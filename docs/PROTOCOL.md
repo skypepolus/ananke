@@ -56,7 +56,9 @@ On input, bare text outside a segment is also text. The older `RS byte SUB`
 ## Sending prompts
 
 The input frontend takes one user turn at a time. It adds the model's chat
-template itself; the client sends only the user's text.
+template itself; the client sends only the user's text. Canonical layouts are
+owned in `include/moirae_chat_templates.h` and mirrored in
+`chat_templates.json` for clients such as Moirai.
 
 ### `--prompt`
 

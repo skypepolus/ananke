@@ -4,6 +4,8 @@ Shared library for the Myth of Er stack: the wire protocol and everything moirae
 
 ```text
 include/   moirae_wire.h    text and framing rules of the wire protocol
+           moirae_chat_templates.h  canonical C prompt layouts
+chat_templates.json          machine-readable catalog for coordinators
 docs/      PROTOCOL.md      specification of the prompt/reply transport
 tools/     *_export/        AOT vocabulary and weight converters
 tests/                      converter tests (run with `make test`)

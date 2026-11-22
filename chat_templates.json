@@ -1,0 +1,19 @@
+{
+  "qwen2.5-32b": {"style": "chatml", "default_system": "You are a helpful assistant.", "thinking": false},
+  "qwen2.5-72b": {"style": "chatml", "default_system": "You are a helpful assistant.", "thinking": false},
+  "deepseek-r1": {"style": "deepseek", "default_system": null, "thinking": true},
+  "deepseek-r1-distill-llama-70b": {"style": "deepseek", "default_system": null, "thinking": true},
+  "deepseek-r1-distill-qwen-32b": {"style": "deepseek", "default_system": null, "thinking": true},
+  "deepseek-v2-lite-chat": {"style": "deepseek_v2", "default_system": null, "thinking": false},
+  "kanana-2-30b-a3b-instruct": {"style": "chatml_no_system", "default_system": null, "thinking": false},
+  "falcon3-10b-instruct": {"style": "falcon", "default_system": null, "thinking": false},
+  "falcon3-10b-instruct-1.58bit": {"style": "falcon", "default_system": null, "thinking": false},
+  "bitnet-b1.58-2b-4t": {"style": "bitnet", "default_system": null, "thinking": false},
+  "bitnet-b1.58-2b-4t-bf16": {"style": "bitnet", "default_system": null, "thinking": false},
+  "jamba-v0.1": {"style": "base", "default_system": null, "thinking": false},
+  "zamba2-7b-instruct": {"style": "chatml_no_system", "default_system": null, "thinking": false},
+  "mamba-codestral-7b": {"style": "mistral", "default_system": null, "thinking": false},
+  "granite-4.0-h-small": {"style": "granite_h", "default_system": "You are a helpful assistant. Please ensure responses are professional, accurate, and safe.", "thinking": false},
+  "granite-4.2-8b": {"style": "chatml", "default_system": null, "thinking": true},
+  "granite-4.2-30b": {"style": "chatml", "default_system": null, "thinking": true}
+}

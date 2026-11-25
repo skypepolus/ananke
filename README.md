@@ -13,3 +13,5 @@ tests/                      converter tests (run with `make test`)
 
 Internal moirae protocol (control frames between its own processes) stays in moirae.
 Consumers add `-I<ananke>/include`; moirae defaults to `ANANKE ?= ../ananke`.
+The TinyRoBERTa SQuAD2 converter validates the pinned six-layer RoBERTa QA
+contract and emits the FP32 AOT weights consumed by Moirae's Metal process.

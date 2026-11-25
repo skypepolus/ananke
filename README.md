@@ -15,3 +15,35 @@ Internal moirae protocol (control frames between its own processes) stays in moi
 Consumers add `-I<ananke>/include`; moirae defaults to `ANANKE ?= ../ananke`.
 The TinyRoBERTa SQuAD2 converter validates the pinned six-layer RoBERTa QA
 contract and emits the FP32 AOT weights consumed by Moirae's Metal process.
+
+`tools/aot_install.py` installs the supported auxiliary models end to end:
+it requires explicit SPDX license acceptance, resumes interrupted downloads,
+verifies each pinned file SHA-256, reports download and tensor conversion
+progress, writes AOT weights atomically, and removes source checkpoints after
+successful conversion. Run it through Moirae's `make auxiliary_weights`.
+For sharded Granite-H checkpoints, the installer can stream each tensor over
+verified HTTPS ranges instead of downloading a 5–10 GB shard:
+
+```bash
+python3 tools/aot_install.py mamba-codestral-7b \
+  --prefix ~/.moirae --precision fp16
+```
+
+Use `--precision` values supported by the selected converter and provide the
+model's SPDX license with `--accept-license apache-2.0`. The target currently
+supports pinned `mamba-codestral-7b` and `granite-4.0-h-small` sharded
+checkpoints, plus DeepSeek-V2-Lite, Kanana-2 30B, and
+DeepSeek-R1-Distill-Qwen-32B through their native converter contracts. Custom
+repository licenses require accepting the explicit model-specific license
+identifier printed by the installer. It records the Hugging Face LFS SHA-256 for every shard in the
+local `aot-manifest.json`; interrupted small downloads resume, and large shard
+tensor ranges retry independently without keeping source weights.
+Sharded conversion's peak model-source storage is therefore only the small
+index/config/tokenizer metadata, plus the final temporary and installed AOT
+file. Network traffic may revisit a shard when AOT targets interleave across
+shards; total bandwidth is traded for bounded disk use. The full Codestral
+FP16 stream was verified as byte-identical to the local converter output
+(`579` tensors, `902973ae…` SHA-256), and all five native greedy oracle cases
+passed with the streamed AOT selected explicitly. Live header-only validation
+also accepted all `5,291` DeepSeek-V2-Lite, `18,625` Kanana-2, and `771`
+DeepSeek-R1-Qwen tensor contracts across `4`, `13`, and `8` shards.

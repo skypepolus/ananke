@@ -344,7 +344,7 @@ def shard_header(path):
     return 8 + length, header
 
 
-def layout(input_dir, precision="fp16", model="granite-h-small"):
+def layout(input_dir, precision="fp16", model="granite-h-small", provider=None):
     weight_map = json_file(input_dir / "model.safetensors.index.json").get("weight_map")
     if not isinstance(weight_map, dict):
         raise ValueError("missing Safetensors weight_map")
@@ -357,9 +357,13 @@ def layout(input_dir, precision="fp16", model="granite-h-small"):
     for source_name, shard_name in weight_map.items():
         if shard_name not in headers:
             path = input_dir / shard_name
-            if not path.is_file():
+            if provider is not None:
+                data_start, header = provider.header(shard_name)
+                headers[shard_name] = (path, data_start, header)
+            elif not path.is_file():
                 raise ValueError(f"missing indexed shard {path}")
-            headers[shard_name] = (path, *shard_header(path))
+            else:
+                headers[shard_name] = (path, *shard_header(path))
         path, data_start, header = headers[shard_name]
         tensor = header.get(source_name)
         # A target may be stacked from several checkpoint tensors: (name, position, count).
@@ -397,37 +401,43 @@ def layout(input_dir, precision="fp16", model="granite-h-small"):
     return sorted(entries, key=lambda entry: entry["target"])
 
 
-def write_tensor(sources, destination, entry, chunk):
+def write_tensor(sources, destination, entry, chunk, provider=None):
     for part in entry["parts"]:
-        source = sources.get(part["path"])
-        if source is None:
-            source = sources[part["path"]] = part["path"].open("rb")
-        source.seek(part["data_start"] + part["offset"])
-        width = 2 if part["dtype"] == "BF16" else 4
-        remaining = part["elements"] * width
-        while remaining:
-            raw = source.read(min(remaining, chunk))
-            if not raw:
-                raise ValueError(f"short payload for {part['source']}")
-            if part["dtype"] == "BF16":
-                fp32 = (np.frombuffer(raw, dtype="<u2").astype("<u4") << 16).view("<f4")
-            else:
-                fp32 = np.frombuffer(raw, dtype="<f4")
-            if entry["type"] == Q8_0:
-                destination.write(q8_0.quantize(fp32).tobytes())
-            elif entry["requantized"]:
-                destination.write(q8_0.dequantize(q8_0.quantize(fp32)).astype("<f2").tobytes())
-            else:
-                destination.write(fp32.astype("<f2" if entry["type"] == F16 else "<f4").tobytes())
-            remaining -= len(raw)
+        source = (provider.open(part["path"].name) if provider is not None
+                  else sources.get(part["path"]))
+        try:
+            if provider is None and source is None:
+                source = sources[part["path"]] = part["path"].open("rb")
+            source.seek(part["data_start"] + part["offset"])
+            width = 2 if part["dtype"] == "BF16" else 4
+            remaining = part["elements"] * width
+            while remaining:
+                raw = source.read(min(remaining, chunk))
+                if not raw:
+                    raise ValueError(f"short payload for {part['source']}")
+                if part["dtype"] == "BF16":
+                    fp32 = (np.frombuffer(raw, dtype="<u2").astype("<u4") << 16).view("<f4")
+                else:
+                    fp32 = np.frombuffer(raw, dtype="<f4")
+                if entry["type"] == Q8_0:
+                    destination.write(q8_0.quantize(fp32).tobytes())
+                elif entry["requantized"]:
+                    destination.write(q8_0.dequantize(q8_0.quantize(fp32)).astype("<f2").tobytes())
+                else:
+                    destination.write(fp32.astype("<f2" if entry["type"] == F16 else "<f4").tobytes())
+                remaining -= len(raw)
+        finally:
+            if provider is not None:
+                source.close()
 
 
-def convert(input_dir, output, chunk_mib=64, precision="fp16", model="granite-h-small"):
+def convert(input_dir, output, chunk_mib=64, precision="fp16", model="granite-h-small",
+            provider=None, progress=None):
     config = json_file(input_dir / "config.json")
     for key, expected in MODELS[model][0].items():
         if key not in config or config[key] != expected:
             raise ValueError(f"unsupported config: {key}={config.get(key)!r}, expected {expected!r}")
-    entries = layout(input_dir, precision, model)
+    entries = layout(input_dir, precision, model, provider)
     if chunk_mib <= 0:
         raise ValueError("chunk-mib must be positive")
     offset = align(HEADER_SIZE + ENTRY_SIZE * len(entries))
@@ -444,10 +454,12 @@ def convert(input_dir, output, chunk_mib=64, precision="fp16", model="granite-h-
             out.write(struct.pack("<40sIIQQ", name, entry["type"], 0, entry["aot_offset"], entry["size"]))
         opened, position = {}, out.tell()
         try:
-            for entry in entries:
+            for index, entry in enumerate(entries, 1):
                 out.write(b"\0" * (entry["aot_offset"] - position))
-                write_tensor(opened, out, entry, chunk_mib * 1024 * 1024)
+                write_tensor(opened, out, entry, chunk_mib * 1024 * 1024, provider)
                 position = out.tell()
+                if progress is not None:
+                    progress(entry["target"], index, len(entries))
             out.write(b"\0" * (offset - position))
         finally:
             for source in opened.values():

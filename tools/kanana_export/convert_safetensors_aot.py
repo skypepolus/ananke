@@ -186,7 +186,7 @@ def shard_header(path):
     return 8 + length, header
 
 
-def layout(input_dir, precision="fp16"):
+def layout(input_dir, precision="fp16", provider=None):
     index = json_file(input_dir / "model.safetensors.index.json")
     weight_map = index.get("weight_map")
     if not isinstance(weight_map, dict):
@@ -197,9 +197,13 @@ def layout(input_dir, precision="fp16"):
             raise ValueError("non-string Safetensors index entry")
         if shard_name not in headers:
             path = input_dir / shard_name
-            if not path.is_file():
+            if provider is not None:
+                data_start, header = provider.header(shard_name)
+                headers[shard_name] = (path, data_start, header)
+            elif not path.is_file():
                 raise ValueError(f"missing indexed shard {path}")
-            headers[shard_name] = (path, *shard_header(path))
+            else:
+                headers[shard_name] = (path, *shard_header(path))
         path, data_start, header = headers[shard_name]
         tensor = header.get(source_name)
         if not isinstance(tensor, dict) or tensor.get("dtype") != "BF16":
@@ -248,9 +252,9 @@ def write_tensor(source, destination, entry, chunk):
         remaining -= len(raw)
 
 
-def convert(input_dir, output, chunk_mib=64, precision="fp16"):
+def convert(input_dir, output, chunk_mib=64, precision="fp16", provider=None, progress=None):
     validate_config(json_file(input_dir / "config.json"))
-    entries = layout(input_dir, precision)
+    entries = layout(input_dir, precision, provider)
     if chunk_mib <= 0:
         raise ValueError("chunk-mib must be positive")
     offset = align(HEADER_SIZE + ENTRY_SIZE * len(entries))
@@ -267,11 +271,18 @@ def convert(input_dir, output, chunk_mib=64, precision="fp16"):
             out.write(struct.pack("<40sIIQQ", name, entry["type"], 0, entry["aot_offset"], entry["size"]))
         opened, position = {}, out.tell()
         try:
-            for entry in entries:
+            for index, entry in enumerate(entries, 1):
                 out.write(b"\0" * (entry["aot_offset"] - position))
-                source = opened.setdefault(entry["path"], entry["path"].open("rb"))
-                write_tensor(source, out, entry, chunk_mib * 1024 * 1024)
+                source = (provider.open(entry["path"].name) if provider is not None
+                          else opened.setdefault(entry["path"], entry["path"].open("rb")))
+                try:
+                    write_tensor(source, out, entry, chunk_mib * 1024 * 1024)
+                finally:
+                    if provider is not None:
+                        source.close()
                 position = out.tell()
+                if progress is not None:
+                    progress(entry["target"], index, len(entries))
             out.write(b"\0" * (offset - position))
         finally:
             for source in opened.values():

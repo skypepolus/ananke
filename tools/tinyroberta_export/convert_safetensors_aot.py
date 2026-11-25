@@ -55,7 +55,7 @@ def tensors():
     yield "qa_outputs.bias", (2,)
 
 
-def convert(model_dir, output):
+def convert(model_dir, output, progress=None):
     model_dir, output = Path(model_dir), Path(output)
     config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
     for key, expected in CONFIG.items():
@@ -74,7 +74,8 @@ def convert(model_dir, output):
         with os.fdopen(fd, "wb") as target, safe_open(str(source_path), framework="numpy") as source:
             target.write(HEADER.pack(MAGIC, 1, 0, digest.digest(), bytes(16)))
             payload_digest = hashlib.sha256()
-            for name, shape in tensors():
+            items = list(tensors())
+            for index, (name, shape) in enumerate(items, 1):
                 tensor = source.get_tensor(name)
                 if tensor.shape != shape or tensor.dtype != np.float32:
                     raise ValueError("invalid tensor shape or dtype: " + name)
@@ -83,6 +84,8 @@ def convert(model_dir, output):
                 data = np.asarray(tensor, dtype="<f4", order="C").tobytes()
                 target.write(data)
                 payload_digest.update(data)
+                if progress is not None:
+                    progress(name, index, len(items))
             target.seek(0)
             target.write(HEADER.pack(MAGIC, 1, 0, digest.digest(), payload_digest.digest()[:16]))
             target.flush()

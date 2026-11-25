@@ -133,7 +133,7 @@ def read_safetensors_header(path: Path) -> dict:
     return header
 
 
-def read_layout(input_dir: Path) -> list[dict]:
+def read_layout(input_dir: Path, provider=None) -> list[dict]:
     index = load_json(input_dir / "model.safetensors.index.json")
     weight_map = index.get("weight_map")
     if not isinstance(weight_map, dict) or not weight_map:
@@ -146,9 +146,13 @@ def read_layout(input_dir: Path) -> list[dict]:
             raise ValueError("Safetensors weight_map contains a non-string entry")
         if shard_name not in headers:
             shard_path = input_dir / shard_name
-            if not shard_path.is_file():
+            if provider is not None:
+                data_start, header = provider.header(shard_name)
+                headers[shard_name] = (shard_path, header)
+            elif not shard_path.is_file():
                 raise ValueError(f"Missing indexed shard: {shard_path}")
-            headers[shard_name] = (shard_path, read_safetensors_header(shard_path))
+            else:
+                headers[shard_name] = (shard_path, read_safetensors_header(shard_path))
         shard_path, header = headers[shard_name]
         source = header.get(source_name)
         if not isinstance(source, dict):
@@ -190,6 +194,7 @@ def read_layout(input_dir: Path) -> list[dict]:
             "source_name": source_name,
             "target_name": target,
             "shard_path": shard_path,
+            "data_start": (data_start if provider is not None else None),
             "source_offset": offsets[0],
             "source_size": source_size,
             "matrix": is_matrix(target),
@@ -221,7 +226,10 @@ def convert_values(fp32, matrix: bool):
 
 
 def write_converted_tensor(source, destination, entry: dict, chunk_bytes: int) -> None:
-    source.seek(header_data_start(entry["shard_path"]) + entry["source_offset"])
+    data_start = entry.get("data_start")
+    if data_start is None:
+        data_start = header_data_start(entry["shard_path"])
+    source.seek(data_start + entry["source_offset"])
     remaining = entry["source_size"]
     row_bytes = entry["row_values"] * 2
     if row_bytes:  # read whole rows, so that each can be padded
@@ -240,11 +248,12 @@ def write_converted_tensor(source, destination, entry: dict, chunk_bytes: int) -
         destination.write(convert_values(np.zeros(entry["tail_pad"], dtype="<f4"), entry["matrix"]).tobytes())
 
 
-def convert(input_dir: Path, output: Path, chunk_bytes: int) -> None:
+def convert(input_dir: Path, output: Path, chunk_bytes: int, provider=None,
+            progress=None) -> None:
     if chunk_bytes <= 0 or chunk_bytes % (2 * q8_0.BLOCK_VALUES):
         raise ValueError("chunk size must be a positive multiple of 64 bytes")
     validate_config(load_json(input_dir / "config.json"))
-    layout = read_layout(input_dir)
+    layout = read_layout(input_dir, provider)
 
     current_offset = align_offset(HEADER_SIZE + len(layout) * TENSOR_ENTRY_SIZE)
     for entry in layout:
@@ -277,15 +286,22 @@ def convert(input_dir: Path, output: Path, chunk_bytes: int) -> None:
         current_position = destination.tell()
         sources = {}
         try:
-            for entry in layout:
+            for index, entry in enumerate(layout, 1):
                 padding = entry["offset"] - current_position
                 destination.write(b"\0" * padding)
-                source = sources.get(entry["shard_path"])
-                if source is None:
-                    source = entry["shard_path"].open("rb")
-                    sources[entry["shard_path"]] = source
-                write_converted_tensor(source, destination, entry, chunk_bytes)
+                source = (provider.open(entry["shard_path"].name) if provider is not None
+                          else sources.get(entry["shard_path"]))
+                try:
+                    if source is None:
+                        source = entry["shard_path"].open("rb")
+                        sources[entry["shard_path"]] = source
+                    write_converted_tensor(source, destination, entry, chunk_bytes)
+                finally:
+                    if provider is not None:
+                        source.close()
                 current_position = destination.tell()
+                if progress is not None:
+                    progress(entry["target_name"], index, len(layout))
             destination.write(b"\0" * (current_offset - current_position))
         finally:
             for source in sources.values():

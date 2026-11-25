@@ -1,0 +1,507 @@
+#!/usr/bin/env python3
+"""Download, verify, convert, and install pinned auxiliary Moirae models."""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import ssl
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+import struct
+
+
+ROOT = Path(__file__).resolve().parent
+MODELS = {
+    "all-MiniLM-L6-v2": {
+        "repo_id": "sentence-transformers/all-MiniLM-L6-v2",
+        "revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+        "license": "apache-2.0",
+        "converter": ROOT / "minilm_export/convert_safetensors_aot.py",
+        "files": {
+            "config.json": "953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41",
+            "config_sentence_transformers.json": "061ca9d39661d6c6d6de5ba27f79a1cd5770ea247f8d46412a68a498dc5ac9f3",
+            "sentence_bert_config.json": "fc1993fde0a95c24ec6c022539d41cf6e2f7c9721e5415d6fb6897472a9cd4b7",
+            "modules.json": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
+            "1_Pooling/config.json": "4be450dde3b0273bb9787637cfbd28fe04a7ba6ab9d36ac48e92b11e350ffc23",
+            "model.safetensors": "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db",
+            "tokenizer.json": "be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037",
+            "tokenizer_config.json": "acb92769e8195aabd29b7b2137a9e6d6e25c476a4f15aa4355c233426c61576b",
+            "special_tokens_map.json": "303df45a03609e4ead04bc3dc1536d0ab19b5358db685b6f3da123d05ec200e3",
+            "vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+            "README.md": "dcd602d2fd35c203a247304a06fec6654a12f7941b739f9221a064fe8dc3b7f0",
+        },
+        "runtime_files": (
+            "README.md", "config.json", "config_sentence_transformers.json",
+            "sentence_bert_config.json", "modules.json", "1_Pooling/config.json",
+            "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "vocab.txt",
+        ),
+    },
+    "deepset-tinyroberta-squad2": {
+        "repo_id": "deepset/tinyroberta-squad2",
+        "revision": "12b287c9df677e28b07f0a023850dba68c997dbf",
+        "license": "cc-by-4.0",
+        "converter": ROOT / "tinyroberta_export/convert_safetensors_aot.py",
+        "files": {
+            "config.json": "7ce4cd7a367750fda5a31ac623632463a07f853fc65b1079c27ff4e8bb52ad67",
+            "merges.txt": "fe36cab26d4f4421ed725e10a2e9ddb7f799449c603a96e7f29b5a3c82a95862",
+            "model.safetensors": "39955cbf5f636762a2ef642b718c8c6e172d153c94a13de40b37efd00822cd80",
+            "special_tokens_map.json": "378eb3bf733eb16e65792d7e3fda5b8a4631387ca04d2015199c4d4f22ae554d",
+            "tokenizer.json": "33465117406b9007673e8ba283f7f1383d9b5094df947481af60eec94ed7d7bd",
+            "tokenizer_config.json": "3b77521115e4231e4f4c7f7786ddc1e14710c90aae66ca2d8c92f5e1b0ca516c",
+            "vocab.json": "ed19656ea1707df69134c4af35c8ceda2cc9860bf2c3495026153a133670ab5e",
+            "README.md": "2cd55504a4280ed9492272f1a2b28c704e9e45289dcb2489cda8534e12fa5925",
+        },
+        "runtime_files": (
+            "README.md", "config.json", "merges.txt", "special_tokens_map.json",
+            "tokenizer.json", "tokenizer_config.json", "vocab.json",
+        ),
+    },
+}
+SHARDED_MODELS = {
+    "mamba-codestral-7b": {
+        "repo_id": "mistralai/Mamba-Codestral-7B-v0.1",
+        "revision": "4f086c08c1e0f07bdc50ca25125dbbf7475d21da",
+        "license": "apache-2.0",
+        "converter": ROOT / "granite_h_export/convert_safetensors_aot.py",
+        "converter_model": "codestral-mamba",
+        "runtime_files": (
+            "README.md", "config.json", "tokenizer.json",
+            "tokenizer_config.json", "special_tokens_map.json",
+        ),
+    },
+    "granite-4.0-h-small": {
+        "repo_id": "ibm-granite/granite-4.0-h-small",
+        "revision": "b8c0982bab7fde4eb48110f5a069527c008fab39",
+        "license": "apache-2.0",
+        "converter": ROOT / "granite_h_export/convert_safetensors_aot.py",
+        "converter_model": "granite-h-small",
+        "runtime_files": (
+            "README.md", "config.json", "tokenizer.json",
+            "tokenizer_config.json", "special_tokens_map.json",
+        ),
+    },
+    "deepseek-v2-lite-chat": {
+        "repo_id": "deepseek-ai/DeepSeek-V2-Lite-Chat",
+        "revision": "85864749cd611b4353ce1decdb286193298f64c7",
+        "license": "deepseek-v2-model-license",
+        "converter": ROOT / "deepseek_v2_export/convert_safetensors_aot.py",
+        "converter_kind": "deepseek-v2",
+        "runtime_files": (
+            "README.md", "config.json", "tokenizer.json",
+            "tokenizer_config.json", "special_tokens_map.json",
+        ),
+    },
+    "kanana-2-30b-a3b-instruct": {
+        "repo_id": "kakaocorp/kanana-2-30b-a3b-instruct",
+        "revision": "bf0054a93f220c3da6a429450bac1fbfa64989cc",
+        "license": "kanana-license",
+        "converter": ROOT / "kanana_export/convert_safetensors_aot.py",
+        "converter_kind": "kanana",
+        "runtime_files": (
+            "README.md", "config.json", "tokenizer.json",
+            "tokenizer_config.json", "special_tokens_map.json",
+        ),
+    },
+    "deepseek-r1-distill-qwen-32b": {
+        "repo_id": "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B",
+        "revision": "711ad2ea6aa40cfca18895e8aca02ab92df1a746",
+        "license": "mit",
+        "converter": ROOT / "qwen_export/convert_deepseek_safetensors_aot.py",
+        "converter_kind": "qwen",
+        "runtime_files": (
+            "README.md", "config.json", "tokenizer.json",
+            "tokenizer_config.json", "special_tokens_map.json",
+        ),
+    },
+}
+CHUNK_SIZE = 1024 * 1024
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for block in iter(lambda: source.read(CHUNK_SIZE), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _progress(label, current, total):
+    percent = 100 if total <= 0 else min(100, current * 100 / total)
+    width = 28
+    filled = int(width * percent / 100)
+    print("\r%s [%s%s] %3.0f%%" % (
+        label[:36].ljust(36), "#" * filled, "-" * (width - filled), percent),
+        end="" if current < total else "\n", file=sys.stderr, flush=True)
+
+
+def _download(url, destination, expected_hash, retries=3):
+    if expected_hash and destination.exists() and _sha256(destination) == expected_hash:
+        return
+    partial = Path(str(destination) + ".part")
+    if expected_hash and partial.exists() and _sha256(partial) == expected_hash:
+        os.replace(partial, destination)
+        return
+    cafile = os.environ.get("SSL_CERT_FILE")
+    if not cafile and Path("/etc/ssl/cert.pem").exists():
+        cafile = "/etc/ssl/cert.pem"
+    context = ssl.create_default_context(cafile=cafile)
+    for attempt in range(retries):
+        start = partial.stat().st_size if partial.exists() else 0
+        headers = {"Range": "bytes=%d-" % start}
+        token = os.environ.get("HF_TOKEN")
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        request = Request(url, headers=headers)
+        try:
+            with urlopen(request, timeout=60, context=context) as response, open(
+                    partial, "ab" if start and response.status == 206 else "wb") as output:
+                if start and response.status != 206:
+                    start = 0
+                remaining = response.headers.get("Content-Range")
+                total = (int(remaining.rsplit("/", 1)[1])
+                         if remaining and "/" in remaining else
+                         start + int(response.headers.get("Content-Length", 0)))
+                while True:
+                    block = response.read(CHUNK_SIZE)
+                    if not block:
+                        break
+                    output.write(block)
+                    start += len(block)
+                    _progress(destination.name, start, total)
+                output.flush()
+                os.fsync(output.fileno())
+        except (HTTPError, OSError) as exc:
+            if attempt + 1 == retries:
+                raise RuntimeError("download failed after retries: %s (%s)" % (
+                    url, exc)) from exc
+            time.sleep(2 ** attempt)
+            continue
+        break
+    if expected_hash and _sha256(partial) != expected_hash:
+        partial.unlink(missing_ok=True)
+        raise ValueError("download checksum mismatch: %s" % destination.name)
+    os.replace(partial, destination)
+
+
+def _ssl_context():
+    cafile = os.environ.get("SSL_CERT_FILE")
+    if not cafile and Path("/etc/ssl/cert.pem").exists():
+        cafile = "/etc/ssl/cert.pem"
+    return ssl.create_default_context(cafile=cafile)
+
+
+def _hub_json(url):
+    headers = {}
+    if os.environ.get("HF_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["HF_TOKEN"]
+    with urlopen(Request(url, headers=headers), timeout=60,
+                 context=_ssl_context()) as response:
+        return json.load(response)
+
+
+def _hub_manifest(spec):
+    value = _hub_json("https://huggingface.co/api/models/%s/revision/%s?blobs=true" %
+                      (spec["repo_id"], spec["revision"]))
+    if value.get("sha") != spec["revision"]:
+        raise ValueError("Hugging Face revision changed while resolving model")
+    files = {}
+    for sibling in value.get("siblings", []):
+        name = sibling.get("rfilename")
+        lfs = sibling.get("lfs") or {}
+        if name:
+            files[name] = {"sha256": lfs.get("sha256"), "size": sibling.get("size")}
+    return value, files
+
+
+def _fetch_range(url, start, count, retries=3):
+    token = os.environ.get("HF_TOKEN")
+    for attempt in range(retries):
+        headers = {"Range": "bytes=%d-%d" % (start, start + count - 1)}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        try:
+            with urlopen(Request(url, headers=headers), timeout=120,
+                         context=_ssl_context()) as response:
+                if response.status not in (200, 206):
+                    raise OSError("range request returned HTTP %d" % response.status)
+                if start > 0 and response.status != 206:
+                    raise OSError("server ignored range request")
+                content_range = response.headers.get("Content-Range")
+                if response.status == 206 and (
+                        not content_range or not content_range.startswith(
+                            "bytes %d-" % start)):
+                    raise OSError("range response starts at the wrong offset")
+                raw = response.read(count)
+                if len(raw) != count:
+                    raise OSError("short range response")
+                return raw
+        except (HTTPError, OSError):
+            if attempt + 1 == retries:
+                raise
+            time.sleep(2 ** attempt)
+
+
+class RemoteShard:
+    def __init__(self, url, size):
+        self.url = url
+        self.size = size
+        self.position = 0
+
+    def seek(self, offset):
+        if not 0 <= offset <= self.size:
+            raise OSError("range seek outside shard")
+        self.position = offset
+        return offset
+
+    def read(self, count=-1):
+        if self.position >= self.size:
+            return b""
+        count = self.size - self.position if count < 0 else min(count, self.size - self.position)
+        raw = _fetch_range(self.url, self.position, count)
+        self.position += len(raw)
+        return raw
+
+    def close(self):
+        pass
+
+
+class HubShardProvider:
+    def __init__(self, spec, files):
+        self.spec = spec
+        self.files = files
+
+    def url(self, name):
+        return "https://huggingface.co/%s/resolve/%s/%s" % (
+            self.spec["repo_id"], self.spec["revision"], quote(name, safe="/"))
+
+    def header(self, name):
+        raw = _fetch_range(self.url(name), 0, 8)
+        length = struct.unpack("<Q", raw)[0]
+        if length <= 0 or length > min(self.files[name]["size"] - 8, 128 * 1024 * 1024):
+            raise ValueError("invalid Safetensors header length for %s" % name)
+        header = json.loads(_fetch_range(self.url(name), 8, length))
+        return 8 + length, header
+
+    def open(self, name):
+        return RemoteShard(self.url(name), self.files[name]["size"])
+
+
+def _atomic_copy(source, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".%s-" % destination.name, dir=destination.parent)
+    os.close(fd)
+    try:
+        shutil.copyfile(source, temporary)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _atomic_json(value, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".%s-" % destination.name, dir=destination.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            json.dump(value, output, indent=2, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _converter(path):
+    spec = importlib.util.spec_from_file_location("ananke_converter", path)
+    if spec is None or spec.loader is None:
+        raise ValueError("could not load converter: %s" % path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def install(name, prefix, accepted_licenses):
+    spec = MODELS[name]
+    if spec["license"] not in accepted_licenses:
+        raise ValueError("license %s not accepted for %s; use --accept-license %s" % (
+            spec["license"], name, spec["license"]))
+    prefix = prefix.expanduser()
+    model_dir = prefix / "models" / name
+    output = prefix / "weights" / (name + ".aot")
+    source_dir = prefix / ".aot-downloads" / name
+    source_dir.mkdir(parents=True, exist_ok=True)
+    for relative, expected in spec["files"].items():
+        destination = source_dir / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/%s/resolve/%s/%s" % (
+            spec["repo_id"], spec["revision"], quote(relative, safe="/"))
+        print("Downloading %s (%s)" % (name, relative), file=sys.stderr)
+        _download(url, destination, expected)
+    converter = _converter(spec["converter"])
+    total = len(list(converter.tensors()))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    print("Converting %s" % name, file=sys.stderr)
+    converter.convert(source_dir, output,
+                      lambda tensor, done, count: _progress("tensor %d/%d %s" %
+                                                           (done, count, tensor),
+                                                           done, total))
+    for relative in spec["runtime_files"]:
+        _atomic_copy(source_dir / relative, model_dir / relative)
+    _atomic_json({
+        "repo_id": spec["repo_id"],
+        "revision": spec["revision"],
+        "license": spec["license"],
+        "license_accepted": True,
+        "source_sha256": spec["files"],
+        "aot_sha256": _sha256(output),
+    }, model_dir / "aot-manifest.json")
+    for obsolete_source in ("model.safetensors", "pytorch_model.bin"):
+        candidate = model_dir / obsolete_source
+        if candidate.exists():
+            candidate.unlink()
+    shutil.rmtree(source_dir)
+    try:
+        (prefix / ".aot-downloads").rmdir()
+    except OSError:
+        pass
+    print("Installed %s AOT weights and runtime metadata under %s" % (name, prefix))
+
+
+def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
+    spec = SHARDED_MODELS[name]
+    if spec["license"] not in accepted_licenses:
+        raise ValueError("license %s not accepted for %s; use --accept-license %s" % (
+            spec["license"], name, spec["license"]))
+    metadata, files = _hub_manifest(spec)
+    repository_license = metadata.get("cardData", {}).get("license")
+    if (repository_license not in (None, spec["license"], "other")
+            or (spec["license"].endswith("-license") and repository_license != "other")):
+        raise ValueError("model repository license changed; review before proceeding")
+    index_name = "model.safetensors.index.json"
+    index = files.get(index_name)
+    if index is None:
+        raise ValueError("model does not publish %s" % index_name)
+    prefix = prefix.expanduser()
+    source_dir = prefix / ".aot-downloads" / name
+    source_dir.mkdir(parents=True, exist_ok=True)
+    small_files = [index_name, *spec["runtime_files"]]
+    source_hashes = {}
+    for relative in small_files:
+        if relative not in files:
+            continue
+        destination = source_dir / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        expected = files[relative]["sha256"]
+        url = "https://huggingface.co/%s/resolve/%s/%s" % (
+            spec["repo_id"], spec["revision"], quote(relative, safe="/"))
+        _download(url, destination, expected)
+        source_hashes[relative] = _sha256(destination)
+    weight_map = json.loads((source_dir / index_name).read_text(
+        encoding="utf-8"))["weight_map"]
+    shard_names = sorted(set(weight_map.values()))
+    for shard_name in shard_names:
+        item = files.get(shard_name)
+        if item is None or not item.get("sha256") or not item.get("size"):
+            raise ValueError("missing verified LFS metadata for %s" % shard_name)
+        source_hashes[shard_name] = item["sha256"]
+    converter = _converter(spec["converter"])
+    output = prefix / "weights" / (name + "-" + precision + ".aot")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    provider = HubShardProvider(spec, files)
+    print("Streaming %s over %d verified shards" % (name, len(shard_names)), file=sys.stderr)
+    fd, temporary = tempfile.mkstemp(prefix=".%s-" % output.name, dir=output.parent)
+    os.close(fd)
+    temporary = Path(temporary)
+    try:
+        progress = lambda tensor, done, count: _progress(
+            "tensor %d/%d %s" % (done, count, tensor), done, count)
+        kind = spec.get("converter_kind", "granite-h")
+        if kind == "granite-h":
+            converter.convert(source_dir, temporary, 64, precision,
+                              spec["converter_model"], provider=provider, progress=progress)
+        elif kind in ("deepseek-v2", "kanana"):
+            converter.convert(source_dir, temporary, 64, precision,
+                              provider=provider, progress=progress)
+        elif kind == "qwen":
+            converter.PRECISION = precision
+            converter.convert(source_dir, temporary, 64 * 1024 * 1024,
+                              provider=provider, progress=progress)
+        else:
+            raise ValueError("unsupported sharded converter kind: %s" % kind)
+        os.chmod(temporary, 0o600)
+        with temporary.open("rb") as completed:
+            os.fsync(completed.fileno())
+        os.replace(temporary, output)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+    model_dir = prefix / "models" / name
+    for relative in spec["runtime_files"]:
+        source = source_dir / relative
+        if source.exists():
+            _atomic_copy(source, model_dir / relative)
+    _atomic_json({
+        "repo_id": spec["repo_id"], "revision": spec["revision"],
+        "license": spec["license"], "license_accepted": True,
+        "source_sha256": source_hashes, "precision": precision,
+        "streamed_shards": True,
+        "aot_sha256": _sha256(output),
+    }, model_dir / "aot-manifest.json")
+    shutil.rmtree(source_dir)
+    try:
+        (prefix / ".aot-downloads").rmdir()
+    except OSError:
+        pass
+    print("Installed %s AOT weights and metadata under %s" % (name, prefix))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", choices=("all", *MODELS, *SHARDED_MODELS))
+    parser.add_argument("--prefix", type=Path, default=Path("~/.moirae"))
+    parser.add_argument("--accept-license", action="append", default=[],
+                        help="accepted SPDX ID; repeat for multiple models")
+    parser.add_argument("--precision", choices=("fp16", "q8_0", "q8_0-as-fp16"),
+                        default="fp16")
+    args = parser.parse_args()
+    selected = MODELS if args.model == "all" else {
+        args.model: MODELS[args.model] if args.model in MODELS else SHARDED_MODELS[args.model]}
+    accepted = {value.lower() for value in args.accept_license}
+    if sys.stdin.isatty() and len(accepted) < len({spec["license"] for spec in selected.values()}):
+        for spec in {item["license"]: item for item in selected.values()}.values():
+            if spec["license"] in accepted:
+                continue
+            answer = input(
+                "Accept %s model license %s for local conversion and use? [y/N] " % (
+                    spec["repo_id"], spec["license"])).strip().lower()
+            if answer in ("y", "yes"):
+                accepted.add(spec["license"])
+    args.prefix.expanduser().mkdir(parents=True, exist_ok=True)
+    for spec in selected.values():
+        print("Model %s at %s: %s (%s)" % (
+            spec["repo_id"], spec["revision"], spec["license"],
+            "https://huggingface.co/%s" % spec["repo_id"]), file=sys.stderr)
+    try:
+        for name in selected:
+            if name in MODELS:
+                install(name, args.prefix, accepted)
+            else:
+                install_sharded(name, args.prefix, accepted, args.precision)
+    except (OSError, RuntimeError, ValueError) as exc:
+        parser.exit(1, "aot-install: %s\n" % exc)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

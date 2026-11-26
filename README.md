@@ -17,6 +17,8 @@ Internal moirae protocol (control frames between its own processes) stays in moi
 Consumers add `-I<ananke>/include`; moirae defaults to `ANANKE ?= ../ananke`.
 `make tokenizer` builds `build/libananke-tokenizer.a`. The shared tokenizer
 uses static working storage and is not reentrant; serialize concurrent calls.
+RWKV-7 instead uses the separately documented sparse trie in
+`docs/RWKV7_AOT.md`.
 The TinyRoBERTa SQuAD2 converter validates the pinned six-layer RoBERTa QA
 contract and emits the FP32 AOT weights consumed by Moirae's Metal process.
 
@@ -37,7 +39,9 @@ Use `--precision` values supported by the selected converter and provide the
 model's SPDX license with `--accept-license apache-2.0`. The target currently
 supports pinned `mamba-codestral-7b` and `granite-4.0-h-small` sharded
 checkpoints, plus DeepSeek-V2-Lite, Kanana-2 30B, and
-DeepSeek-R1-Distill-Qwen-32B through their native converter contracts. Custom
+DeepSeek-R1-Distill-Qwen-32B through their native converter contracts, and
+`rwkv7-1.5b-20260805` through its dedicated `RWKVAOT7` weight and `RWKT`
+tokenizer contracts. Custom
 repository licenses require accepting the explicit model-specific license
 identifier printed by the installer. It records the Hugging Face LFS SHA-256 for every shard in the
 local `aot-manifest.json`; interrupted small downloads resume, and large shard

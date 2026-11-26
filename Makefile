@@ -7,6 +7,8 @@ test: tokenizer
 	$(PYTHON) tests/test_convert_deepseek_safetensors_aot.py
 	$(PYTHON) tests/test_convert_deepseek_v2_safetensors_aot.py
 	$(PYTHON) tests/test_convert_kanana_safetensors_aot.py
+	$(PYTHON) tests/test_rwkv7_converter.py
+	$(PYTHON) tests/test_rwkv7_tokenizer.py
 	$(PYTHON) tests/test_tinyroberta_converter.py
 	$(PYTHON) tests/test_aot_install.py
 

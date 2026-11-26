@@ -121,6 +121,31 @@ SHARDED_MODELS = {
             "tokenizer_config.json", "special_tokens_map.json",
         ),
     },
+    "rwkv7-1.5b-20260805": {
+        "repo_id": "RWKV/RWKV7-1.5B-20260805",
+        "revision": "bfb3a69a63e6681f729651c357f13ce0c774ea9c",
+        "license": "apache-2.0",
+        "converter": ROOT / "rwkv7_export/convert_safetensors_aot.py",
+        "tokenizer_converter": ROOT /
+            "rwkv7_export/convert_tokenizer_aot.py",
+        "converter_kind": "rwkv7",
+        "files": {
+            "config.json":
+                "e4e63cfac48f183f9057974df3d4e4b349008d6cb302ca0b7d5763aa57e2d082",
+            "model.safetensors":
+                "84ccbb857c84e00cefc48b233937ada79c411e491df25fb21aed23237f39a14f",
+            "release-manifest.json":
+                "f6eed5699eccb32b2a701cbf74ee4c01ee3ec25d8f1141b2e97abb591d0a9686",
+            "tokenizer.json":
+                "1c0bc8e5f355de60a4587a1e9abb9aa4ef65508ff59641344e7f9f10f76feacf",
+            "tokenizer_config.json":
+                "bdff25092e1b40e063569af50ccc6775ba2785a18d1a29d0a80c029d4556f9ee",
+        },
+        "runtime_files": (
+            "config.json", "release-manifest.json", "tokenizer.json",
+            "tokenizer_config.json",
+        ),
+    },
 }
 CHUNK_SIZE = 1024 * 1024
 
@@ -391,31 +416,47 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
         raise ValueError("model repository license changed; review before proceeding")
     index_name = "model.safetensors.index.json"
     index = files.get(index_name)
-    if index is None:
+    if index is None and spec.get("converter_kind") != "rwkv7":
         raise ValueError("model does not publish %s" % index_name)
     prefix = prefix.expanduser()
     source_dir = prefix / ".aot-downloads" / name
     source_dir.mkdir(parents=True, exist_ok=True)
-    small_files = [index_name, *spec["runtime_files"]]
+    small_files = ([index_name] if index is not None else [])
+    small_files.extend(spec["runtime_files"])
     source_hashes = {}
     for relative in small_files:
         if relative not in files:
             continue
         destination = source_dir / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        expected = files[relative]["sha256"]
+        expected = spec.get("files", {}).get(
+            relative, files[relative]["sha256"]
+        )
         url = "https://huggingface.co/%s/resolve/%s/%s" % (
             spec["repo_id"], spec["revision"], quote(relative, safe="/"))
         _download(url, destination, expected)
         source_hashes[relative] = _sha256(destination)
-    weight_map = json.loads((source_dir / index_name).read_text(
-        encoding="utf-8"))["weight_map"]
-    shard_names = sorted(set(weight_map.values()))
+    pinned = spec.get("files", {})
+    missing = [
+        relative for relative in spec["runtime_files"] + ("model.safetensors",)
+        if relative in pinned and relative not in files
+    ]
+    if missing:
+        raise ValueError("model is missing pinned file %s" % missing[0])
+    if index is not None:
+        weight_map = json.loads((source_dir / index_name).read_text(
+            encoding="utf-8"))["weight_map"]
+        shard_names = sorted(set(weight_map.values()))
+    else:
+        shard_names = ["model.safetensors"]
     for shard_name in shard_names:
         item = files.get(shard_name)
         if item is None or not item.get("sha256") or not item.get("size"):
             raise ValueError("missing verified LFS metadata for %s" % shard_name)
-        source_hashes[shard_name] = item["sha256"]
+        pinned_hash = pinned.get(shard_name, item["sha256"])
+        if item["sha256"] != pinned_hash:
+            raise ValueError("pinned checksum changed for %s" % shard_name)
+        source_hashes[shard_name] = pinned_hash
     converter = _converter(spec["converter"])
     output = prefix / "weights" / (name + "-" + precision + ".aot")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -438,6 +479,12 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
             converter.PRECISION = precision
             converter.convert(source_dir, temporary, 64 * 1024 * 1024,
                               provider=provider, progress=progress)
+        elif kind == "rwkv7":
+            converter.convert(
+                source_dir, temporary, 64, precision,
+                spec["files"]["model.safetensors"],
+                provider=provider, progress=progress,
+            )
         else:
             raise ValueError("unsupported sharded converter kind: %s" % kind)
         os.chmod(temporary, 0o600)
@@ -448,15 +495,25 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
         if temporary.exists():
             temporary.unlink()
     model_dir = prefix / "models" / name
+    model_dir.mkdir(parents=True, exist_ok=True)
     for relative in spec["runtime_files"]:
         source = source_dir / relative
         if source.exists():
             _atomic_copy(source, model_dir / relative)
+    if spec.get("tokenizer_converter"):
+        tokenizer_converter = _converter(spec["tokenizer_converter"])
+        tokenizer_output = model_dir / "tokenizer.aot"
+        tokenizer_size = tokenizer_converter.convert(
+            source_dir / "tokenizer.json", tokenizer_output
+        )
+        if tokenizer_size != tokenizer_output.stat().st_size:
+            raise ValueError("RWKV tokenizer converter reported the wrong size")
     _atomic_json({
         "repo_id": spec["repo_id"], "revision": spec["revision"],
         "license": spec["license"], "license_accepted": True,
         "source_sha256": source_hashes, "precision": precision,
-        "streamed_shards": True,
+        "streamed_shards": index is not None,
+        "streamed_weights": True,
         "aot_sha256": _sha256(output),
     }, model_dir / "aot-manifest.json")
     shutil.rmtree(source_dir)

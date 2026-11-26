@@ -244,6 +244,64 @@ class AotInstallTests(unittest.TestCase):
                     INSTALLER.install_sharded(name, Path(directory), {license_id})
                 converter.convert.assert_called_once()
 
+    def test_rwkv_installer_streams_monolithic_checkpoint_and_tokenizer(self):
+        name = "rwkv7-1.5b-20260805"
+        spec = INSTALLER.SHARDED_MODELS[name]
+        metadata = {"sha": spec["revision"],
+                    "cardData": {"license": "apache-2.0"}}
+        files = {
+            "model.safetensors": {
+                "sha256": spec["files"]["model.safetensors"],
+                "size": 3055418240,
+            },
+        }
+        for relative in spec["runtime_files"]:
+            files[relative] = {
+                "sha256": spec["files"].get(relative),
+                "size": 20,
+            }
+        weight_converter = mock.Mock()
+        tokenizer_converter = mock.Mock()
+
+        def convert_weights(_source, output, *args, **kwargs):
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"aot")
+
+        def convert_tokenizer(_source, output):
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"trie")
+            return 4
+
+        weight_converter.convert.side_effect = convert_weights
+        tokenizer_converter.convert.side_effect = convert_tokenizer
+
+        def download(_url, destination, _expected):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(b"metadata")
+
+        def converter(path):
+            if path == spec["converter"]:
+                return weight_converter
+            if path == spec["tokenizer_converter"]:
+                return tokenizer_converter
+            self.fail("unexpected converter")
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(INSTALLER, "_hub_manifest",
+                                  return_value=(metadata, files)), \
+                mock.patch.object(INSTALLER, "_download",
+                                  side_effect=download), \
+                mock.patch.object(INSTALLER, "_converter",
+                                  side_effect=converter):
+            INSTALLER.install_sharded(
+                name, Path(directory), {"apache-2.0"}
+            )
+            self.assertTrue((Path(directory) / "models" / name /
+                             "tokenizer.aot").exists())
+        args = weight_converter.convert.call_args.args
+        self.assertEqual(args[4], spec["files"]["model.safetensors"])
+        tokenizer_converter.convert.assert_called_once()
+
     def test_converter_reports_tensor_progress(self):
         progress = []
         with tempfile.TemporaryDirectory() as name:

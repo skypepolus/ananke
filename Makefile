@@ -17,3 +17,8 @@ tokenizer:
 	mkdir -p build
 	$(CC) $(CFLAGS) -c src/ananke_bpe.c -o build/ananke_bpe.o
 	ar rcs build/libananke-tokenizer.a build/ananke_bpe.o
+
+rwkv-tokenizer:
+	mkdir -p build
+	$(CC) $(CFLAGS) -c src/ananke_rwkv.c -o build/ananke_rwkv.o
+	ar rcs build/libananke-rwkv-tokenizer.a build/ananke_rwkv.o

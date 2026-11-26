@@ -15,5 +15,6 @@
   "mamba-codestral-7b": {"style": "mistral", "default_system": null, "thinking": false},
   "granite-4.0-h-small": {"style": "granite_h", "default_system": "You are a helpful assistant. Please ensure responses are professional, accurate, and safe.", "thinking": false},
   "granite-4.2-8b": {"style": "chatml_empty_system", "default_system": null, "thinking": true},
-  "granite-4.2-30b": {"style": "chatml_empty_system", "default_system": null, "thinking": true}
+  "granite-4.2-30b": {"style": "chatml_empty_system", "default_system": null, "thinking": true},
+  "rwkv7-1.5b-20260805": {"style": "rwkv", "default_system": null, "thinking": true}
 }

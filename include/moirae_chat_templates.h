@@ -64,4 +64,7 @@
     "\x02" "\x1D""<｜begin▁of▁sentence｜>""\x1A" "\x1D""<｜User｜>""\x1A" "\x1E""%s""\x1A" \
     "\x1D""<｜Assistant｜>""\x1A" "\x1D""<think>""\x1A" "\x1E""\n""\x03"
 
+#define MOIRAE_CHAT_TEMPLATE_RWKV7 \
+    "\x02" "\x1E""User: %s\n\nAssistant: <think></think""\x1A" "\x03"
+
 #endif

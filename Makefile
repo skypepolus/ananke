@@ -1,9 +1,16 @@
 PYTHON ?= python3
+CC ?= cc
+CFLAGS ?= -O2 -std=c99 -Wall -Wextra -pedantic -Iinclude
 
-.PHONY: test
-test:
+.PHONY: test tokenizer
+test: tokenizer
 	$(PYTHON) tests/test_convert_deepseek_safetensors_aot.py
 	$(PYTHON) tests/test_convert_deepseek_v2_safetensors_aot.py
 	$(PYTHON) tests/test_convert_kanana_safetensors_aot.py
 	$(PYTHON) tests/test_tinyroberta_converter.py
 	$(PYTHON) tests/test_aot_install.py
+
+tokenizer:
+	mkdir -p build
+	$(CC) $(CFLAGS) -c src/ananke_bpe.c -o build/ananke_bpe.o
+	ar rcs build/libananke-tokenizer.a build/ananke_bpe.o

@@ -45,13 +45,17 @@ def small_config():
     }
 
 
-def safetensors(tensors):
+def safetensors(tensors, bit_pattern=None):
     cursor = 0
     header = {}
     payload = bytearray()
     for name, shape in tensors.items():
         elements = int(np.prod(shape))
-        values = np.arange(elements, dtype="<u2")
+        values = (
+            np.full(elements, bit_pattern, dtype="<u2")
+            if bit_pattern is not None
+            else np.arange(elements, dtype="<u2")
+        )
         header[name] = {
             "dtype": "BF16",
             "shape": shape,
@@ -92,7 +96,10 @@ class Rwkv7ExportTests(unittest.TestCase):
             root = Path(directory)
             (root / "config.json").write_text(json.dumps(config))
             (root / "model.safetensors").write_bytes(
-                safetensors({name: shape for name, (_, shape) in expected.items()})
+                safetensors(
+                    {name: shape for name, (_, shape) in expected.items()},
+                    bit_pattern=0x3F80,
+                )
             )
             first, second = root / "first.aot", root / "second.aot"
             EXPORT.convert(
@@ -117,6 +124,46 @@ class Rwkv7ExportTests(unittest.TestCase):
             self.assertTrue(
                 all(entry["size"] % 2 == 0 for entry in metadata["tensors"])
             )
+
+    def test_q8_quantizes_only_dense_projection_matrices(self):
+        config = small_config()
+        expected = EXPORT.expected_tensors(config)
+        fingerprint = hashlib.sha256(b"fixture").hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config.json").write_text(json.dumps(config))
+            (root / "model.safetensors").write_bytes(
+                safetensors(
+                    {name: shape for name, (_, shape) in expected.items()},
+                    bit_pattern=0x3F80,
+                )
+            )
+            output = root / "q8.aot"
+            EXPORT.convert(
+                root, output, chunk_mib=1, precision="q8_0",
+                source_fingerprint=fingerprint, strict=False,
+            )
+            _, metadata = EXPORT.parse_aot_header(output)
+            kinds = {entry["name"]: entry["type"]
+                     for entry in metadata["tensors"]}
+            self.assertEqual(
+                kinds["blk.0.attn.key.weight"], "q8_0"
+            )
+            self.assertEqual(
+                kinds["blk.1.ffn.value.weight"], "q8_0"
+            )
+            self.assertEqual(kinds["output.weight"], "fp16")
+            self.assertEqual(kinds["blk.0.attn.w1"], "fp16")
+
+    def test_q8_rejects_ineligible_tensor_rank(self):
+        entries = EXPORT.sorted_entries({
+            "source": {
+                "target": "blk.0.attn.x_r",
+                "shape": [1, 1, 32],
+                "elements": 32,
+            },
+        }, "q8_0")
+        self.assertEqual(entries[0]["type"], EXPORT.FP16)
 
     def test_conversion_rejects_missing_tensor(self):
         config = small_config()

@@ -5,9 +5,13 @@ import argparse
 import hashlib
 import json
 import struct
+import sys
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qwen_export"))
+import q8_0  # noqa: E402
 
 
 PAGE = 16384
@@ -16,6 +20,15 @@ FORMAT_MAGIC = b"RWKVAOT7"
 FORMAT_VERSION = 1
 CONVERTER_VERSION = "rwkv7-aot-1"
 FP16 = 1
+Q8_0 = q8_0.GGML_TYPE_Q8_0
+Q8_SUFFIXES = (
+    ".attn.receptance.weight",
+    ".attn.key.weight",
+    ".attn.value.weight",
+    ".attn.output.weight",
+    ".ffn.key.weight",
+    ".ffn.value.weight",
+)
 
 CONTRACT = {
     "architectures": ["Rwkv7ForCausalLM"],
@@ -262,7 +275,10 @@ def write_tensor(sources, destination, entry, chunk_bytes, provider=None):
             fp32 = (
                 np.frombuffer(raw, dtype="<u2").astype("<u4") << 16
             ).view("<f4")
-            destination.write(fp32.astype("<f2").tobytes())
+            if entry["type"] == Q8_0:
+                destination.write(q8_0.quantize(fp32).tobytes())
+            else:
+                destination.write(fp32.astype("<f2").tobytes())
             remaining -= len(raw)
     finally:
         if provider is not None:
@@ -278,13 +294,20 @@ def validate_fingerprint(source_fingerprint):
         raise ValueError("source fingerprint must be a SHA-256 hex digest") from error
 
 
-def sorted_entries(tensors):
+def sorted_entries(tensors, precision):
     entries = []
     for source_name in sorted(tensors, key=lambda name: tensors[name]["target"]):
         entry = dict(tensors[source_name])
         entry["source"] = source_name
-        entry["type"] = FP16
-        entry["size"] = entry["elements"] * 2
+        quantized = (
+            precision == "q8_0"
+            and entry["target"].endswith(Q8_SUFFIXES)
+        )
+        entry["type"] = Q8_0 if quantized else FP16
+        entry["size"] = (
+            q8_0.quantized_bytes(entry["elements"])
+            if quantized else entry["elements"] * 2
+        )
         entries.append(entry)
     return entries
 
@@ -318,7 +341,7 @@ def model_metadata(config, entries, precision, source_fingerprint, data_offset):
         table.append({
             "name": entry["target"],
             "source_name": entry["source"],
-            "type": "fp16",
+            "type": "q8_0" if entry["type"] == Q8_0 else "fp16",
             "shape": entry["shape"],
             "offset": cursor,
             "size": entry["size"],
@@ -347,16 +370,17 @@ def model_metadata(config, entries, precision, source_fingerprint, data_offset):
 
 def convert(input_dir, output, chunk_mib=64, precision="fp16",
             source_fingerprint=None, provider=None, progress=None, strict=True):
-    if precision != "fp16":
-        raise ValueError("RWKV-7 currently supports only fp16 conversion")
+    if precision not in ("fp16", "q8_0"):
+        raise ValueError("RWKV-7 supports fp16 and q8_0 conversion")
     if chunk_mib <= 0:
         raise ValueError("chunk-mib must be positive")
     validate_fingerprint(source_fingerprint)
     config = json_file(input_dir / "config.json")
     validate_config(config, strict)
-    entries = sorted_entries(source_tensors(
-        input_dir, expected_tensors(config), provider
-    ))
+    entries = sorted_entries(
+        source_tensors(input_dir, expected_tensors(config), provider),
+        precision,
+    )
     metadata = model_metadata(
         config, entries, precision, source_fingerprint, PRELUDE_SIZE
     )
@@ -426,10 +450,13 @@ def main():
         "--source-fingerprint", required=True,
         help="SHA-256 of the pinned model.safetensors source",
     )
+    parser.add_argument(
+        "--precision", choices=("fp16", "q8_0"), default="fp16"
+    )
     args = parser.parse_args()
     try:
         count, size = convert(
-            args.input_dir, args.output, args.chunk_mib, "fp16",
+            args.input_dir, args.output, args.chunk_mib, args.precision,
             args.source_fingerprint,
         )
     except (OSError, ValueError) as error:

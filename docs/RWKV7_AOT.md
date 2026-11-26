@@ -16,8 +16,9 @@ records:
 - the pinned source-model SHA-256.
 
 The current converter validates all 798 tensors from the
-`RWKV/RWKV7-1.5B-20260805` release. Quantized weight types are not part of
-version 1.
+`RWKV/RWKV7-1.5B-20260805` release. Version 1 supports FP16 and selective Q8_0. Q8_0 applies only to dense
+attention/FFN projection matrices; all small control, embedding/output, and
+normalization tensors remain FP16. Recurrent state is always FP32.
 
 ## Tokenizer file
 

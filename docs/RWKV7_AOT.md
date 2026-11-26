@@ -45,4 +45,15 @@ sizes.
 `aot_install.py` accepts the Apache-2.0 RWKV release only after explicit
 license acceptance, validates pinned metadata, and range-streams the
 monolithic Safetensors checkpoint. The tokenizer is installed as
-`tokenizer.aot`; source weights are never retained after successful conversion.
+`tokenizer.aot`, and the pinned eager `inference/runtime.py` is retained as the
+independent Phase 2 oracle source. Source weights are never retained after
+successful conversion.
+
+## Phase 2 reference
+
+`reference.py` reads the weight AOT through mmap and provides the NumPy
+single-token, reset, continuation, and greedy-generation path. The optional
+`capture_official_oracle.py` loads the pinned installed eager runtime through
+PyTorch and emits the same capture schema. Compare captures with
+`compare_oracles.py`; greedy IDs must be exact while hidden, recurrent-state,
+and selected-logit values use the documented numeric tolerance.

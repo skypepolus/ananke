@@ -136,14 +136,16 @@ SHARDED_MODELS = {
                 "84ccbb857c84e00cefc48b233937ada79c411e491df25fb21aed23237f39a14f",
             "release-manifest.json":
                 "f6eed5699eccb32b2a701cbf74ee4c01ee3ec25d8f1141b2e97abb591d0a9686",
+            "inference/runtime.py":
+                "bcaf18b458d0758f4e81ff224218df04a3206b1d5c616760ab80980fec1871e5",
             "tokenizer.json":
                 "1c0bc8e5f355de60a4587a1e9abb9aa4ef65508ff59641344e7f9f10f76feacf",
             "tokenizer_config.json":
                 "bdff25092e1b40e063569af50ccc6775ba2785a18d1a29d0a80c029d4556f9ee",
         },
         "runtime_files": (
-            "config.json", "release-manifest.json", "tokenizer.json",
-            "tokenizer_config.json",
+            "config.json", "inference/runtime.py", "release-manifest.json",
+            "tokenizer.json", "tokenizer_config.json",
         ),
     },
 }

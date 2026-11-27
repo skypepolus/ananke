@@ -255,7 +255,12 @@ reply.
 
 ## Not specified yet
 
-- The reason for a CAN is only on standard error.
+- The reason for a CAN is only on standard error, as text for a person. One reason is stable
+  because clients act on it: a prompt that is too large for the model (too much text, too many
+  tokens, or a history or context that cannot take it) says "Prompt exceeds", "Prompt is too long"
+  or "it is too long" (as in "Message rejected: it is too long"). Moirai answers such a prompt
+  with HTTP 400 `context_length_exceeded` instead of a server error. Every frontend's tests check
+  this.
 - There is no way for a client to cancel a reply that is being generated; only RWKV-7's output
   frontend can, and only after a tool call (`STOP_REPLY`).
 - A client cannot supply its own system prompt or earlier turns; the template

@@ -2,8 +2,10 @@
 
 How a client talks to a Moirae session: the bytes it writes to the input
 frontend, the bytes it reads back, and what the three processes of a session
-say to each other. It applies to every model; the frontends are one program
-built per model.
+say to each other. It applies to every model: the input side is one implementation
+(`moirae/include/input_protocol.h`) that each model's frontend completes with its tokenizer,
+control tokens and chat template, and `moirae/tests/test_input_protocol.py` runs the same cases
+against each family.
 
 ```
             prompt bytes                 control frames               control frames
@@ -45,7 +47,8 @@ Segments, in both directions:
 
 ```
 RS text SUB            text
-GS name SUB            a control token by name (input: --raw only)
+GS name SUB            a control token by name (input: --raw only); the name is UTF-8 and may
+                       contain non-ASCII characters, as in DeepSeek's <｜User｜>
 US digits SUB          a token ID in decimal, 0 allowed (input: --raw only)
 US \xXX SUB            any byte
 ```
@@ -66,7 +69,8 @@ owned in `include/moirae_chat_templates.h` and mirrored in
 <model>_input_frontend --session-id <id> --prompt "<text>"
 ```
 
-One prompt, then exit. `--raw` is described below. The frontend writes one reply byte to standard
+One prompt, then exit. `--raw` is described below. The RWKV-7 frontend also needs
+`--tokenizer <aot>`. The frontend writes one reply byte to standard
 output, ACK, NAK or CAN as described below, and exits with status 0 only
 after ACK. Text containing a byte that is not text, or not UTF-8, gets CAN and an error
 message; nothing is appended.
@@ -118,7 +122,17 @@ whole prompt, with no template: each `RS`/bare text segment is tokenized by
 BPE, `GS name SUB` inserts the named control token (an unknown name is
 rejected) and `US digits SUB` inserts a token ID below the vocabulary size.
 Text that merely looks like a control token, such as `<|im_end|>`, is always
-ordinary text.
+ordinary text, for every model: RWKV's tokenizer does not turn `<|endoftext|>` into token 0 either.
+
+A client that renders a chat template itself and sends it with `--raw` must therefore
+send the template's special tokens (`<|im_start|>`, `<|im_end|>`, `<think>`, `<s>`, `[INST]`, ...)
+as `GS` segments and the messages' text as `RS` segments. Sent as text they are tokenized as
+characters, which the model reads as something else than its end of turn, and it runs on into
+invented turns. The tokens of a prompt sent this way must equal the ones the frontend's own
+template makes for the same message. `--raw` adds nothing: for RWKV, which starts a history with
+`<|endoftext|>`, a new session's prompt begins with `GS <|endoftext|> SUB`, and `<tool_call>` and
+`</tool_call>` are accepted by name (the model has them as text, and the output frontend
+reports them as control tokens).
 
 ## Reading replies
 
@@ -156,15 +170,20 @@ reply = STX { RS text SUB | GS name SUB | US \xXX SUB } ( ETX | ETB | CAN )
 ### Turn-taking
 
 One turn is: send a message, receive ACK, read the reply up to its end byte.
-The backend releases the history just after it sends the end of a reply, so a
+The backend releases the history after it sends the end of a reply, so a
 message sent the instant the end byte is read can still be answered NAK;
-retry it. In 24 such attempts on three models none was.
+retry it. Usually the wait is a moment (in 24 such attempts on three models
+none was), but a backend that saves its state first holds the history longer:
+RWKV-7 writes about 13 MB after every reply, and Mamba-Codestral writes 268 MB
+once the history is half full.
 
 ## Between the processes
 
 Each session has a directory `~/.moirae/session/<id>/` holding the token
 history (`history.tokens`, 32-bit token IDs), its metadata (`context.meta`),
-and two datagram sockets: `backend.sock` and `output.sock`.
+and two datagram sockets: `backend.sock` and `output.sock`. A recurrent model also keeps its
+state there (`rwkv.state`, `mamba.state`). The sockets are Unix datagram sockets, so the path
+of the session directory has to fit the platform's limit (about 104 bytes on macOS).
 
 ### Control frame
 
@@ -176,7 +195,7 @@ Every datagram is one 24-byte frame, little-endian, packed
 | 0 | 4 | command |
 | 4 | 8 | session ID |
 | 12 | 4 | token count, or token ID |
-| 16 | 8 | offset into the history, in tokens |
+| 16 | 8 | offset into the history, in tokens, counted from its start (after a reset, from the reset) |
 
 Frames whose session ID is not the receiver's are ignored.
 
@@ -186,6 +205,7 @@ Frames whose session ID is not the receiver's are ignored.
 | `ECHO_TOKEN` | `0x02` | backend → output | one generated token is at `offset` |
 | `FREE_SESSION` | `0x04` | | defined, not used |
 | `SHUTDOWN` | `0x08` | tool → backend, backend → output | stop |
+| `STOP_REPLY` | `0x100` | output → backend | RWKV-7 only (`rwkv7_protocol.h`): end the reply now, after a completed tool call |
 | `ECHO_EOS` | `0x10` | backend → output | reply ended by the model; token ID given (ETX) |
 | `ECHO_BEGIN` | `0x20` | backend → output | a reply starts (STX) |
 | `ECHO_TRUNCATED` | `0x40` | backend → output | reply cut off (ETB) |
@@ -211,6 +231,16 @@ ACK and NAK reliable:
 4. The backend sets the final status (`READY`, `CONTEXT_FULL`, `HISTORY_FULL`
    or `ERROR`) and releases the history (owner → none).
 
+**Starting the history over.** A model whose saved state already covers the whole history has no
+use for its tokens: RWKV-7 saves its state after every reply, and Mamba-Codestral saves it when
+the history is half full. For these the input frontend writes the next prompt at offset 0
+instead of at the end, and increments `history_epoch` in the metadata, once the history is half
+full (RWKV-7) or the saved state covers it (Mamba-Codestral). `SUBMIT_PROMPT` then carries
+offset 0. The backend sees the new epoch, keeps its state, and counts from 0. The end offset
+moves before the epoch, so a frontend that dies between the two leaves a session the backend
+refuses to start rather than one it would read wrongly. A model that keeps an attention cache
+does not do this.
+
 ### Shutdown
 
 `<model>_shutdown --session-id <id>` sends `SHUTDOWN` to the backend and
@@ -223,6 +253,7 @@ reply.
 ## Not specified yet
 
 - The reason for a CAN is only on standard error.
-- There is no way to cancel a reply that is being generated.
+- There is no way for a client to cancel a reply that is being generated; only RWKV-7's output
+  frontend can, and only after a tool call (`STOP_REPLY`).
 - A client cannot supply its own system prompt or earlier turns; the template
   is fixed per model.

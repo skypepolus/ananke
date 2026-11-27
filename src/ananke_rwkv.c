@@ -63,6 +63,11 @@ static const RwkvTokenizerHeader *validated(
     return header;
 }
 
+uint32_t ananke_rwkv_vocab_size(const void *tokenizer_map, size_t tokenizer_size) {
+    const RwkvTokenizerHeader *header = validated(tokenizer_map, tokenizer_size);
+    return header ? header->vocab_size : 0;
+}
+
 int ananke_rwkv_token_bytes(
     const void *tokenizer_map, size_t tokenizer_size, uint32_t token_id,
     const uint8_t **bytes, size_t *byte_count
@@ -126,7 +131,8 @@ int ananke_rwkv_tokenize(
             if (child >= header->node_count) break;
             node = child;
             ++position;
-            if (nodes[node].token >= 0) {
+            /* Token 0 is <|endoftext|>: text that spells it is ordinary text (PROTOCOL.md). */
+            if (nodes[node].token > 0) {
                 longest_token = nodes[node].token;
                 longest_end = position;
             }

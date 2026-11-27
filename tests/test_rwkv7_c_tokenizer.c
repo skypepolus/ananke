@@ -32,6 +32,16 @@ int main(int argc, char **argv) {
         mapping, (size_t)info.st_size, tokens[0], &bytes, &length
     ) == 0);
     assert(length == 5 && memcmp(bytes, "Hello", 5) == 0);
+
+    /* Text that spells the end-of-text token is ordinary text, never token 0. */
+    const char *spelled = "a<|endoftext|>b";
+    count = ananke_rwkv_tokenize(
+        mapping, (size_t)info.st_size, spelled, (int)strlen(spelled), tokens, 32
+    );
+    assert(count > 3);
+    for (int index = 0; index < count; ++index) assert(tokens[index] != 0);
+    assert(ananke_rwkv_vocab_size(mapping, (size_t)info.st_size) == 65536);
+    assert(ananke_rwkv_vocab_size(mapping, 16) == 0);
     free(mapping);
     puts("RWKV-7 C tokenizer parity passed");
     return 0;

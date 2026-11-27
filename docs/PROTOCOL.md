@@ -264,7 +264,14 @@ reply.
   tokens, or a history or context that cannot take it) says "Prompt exceeds", "Prompt is too long"
   or "it is too long" (as in "Message rejected: it is too long"). Moirai answers such a prompt
   with HTTP 400 `context_length_exceeded` instead of a server error. Every frontend's tests check
-  this.
+  this. A session whose context or history is full (status 4 or 5) refuses every prompt the same
+  way ("Prompt exceeds the context window: the session's context is full"), whatever the prompt
+  holds, unless the model starts its history over by itself (RWKV-7, Mamba-Codestral).
+- A reply that ends with ETB because the context filled leaves its session full, and the reply
+  does not say which limit ended it. A gateway that compacts reads the status word of the engine's
+  `context.meta` (the magic `MOIRAE01`, the layout version 4, and at byte 52 the status: 4 context
+  full, 5 history full) before it sends the next prompt, and summarizes then. Do not rely on any
+  other field of that file.
 - There is no way for a client to cancel a reply that is being generated; only RWKV-7's output
   frontend can, and only after a tool call (`STOP_REPLY`).
 - A client cannot supply its own system prompt or earlier turns; the template

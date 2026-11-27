@@ -102,8 +102,11 @@ int ananke_rwkv_tokenize(
     const RwkvTokenizerHeader *header = validated(
         tokenizer_map, tokenizer_size
     );
-    if (!header || !text || !token_out || text_len < 0 ||
-        (uint32_t)text_len > ANANKE_RWKV_MAX_TEXT) return -1;
+    if (header && text_len >= 0 && (uint32_t)text_len > ANANKE_RWKV_MAX_TEXT) {
+        fprintf(stderr, "[Tokenizer] Prompt exceeds the token limit.\n");  /* what ananke_bpe.c says */
+        return -1;
+    }
+    if (!header || !text || !token_out || text_len < 0) return -1;
     const RwkvNode *nodes =
         (const RwkvNode *)((const uint8_t *)tokenizer_map +
                            header->nodes_offset);
@@ -141,7 +144,11 @@ int ananke_rwkv_tokenize(
                 longest_end = position;
             }
         }
-        if (longest_token < 0 || count >= max_tokens) return -1;
+        if (longest_token >= 0 && count >= max_tokens) {
+            fprintf(stderr, "[Tokenizer] Prompt exceeds the token limit.\n");
+            return -1;
+        }
+        if (longest_token < 0) return -1;
         token_out[count++] = (uint32_t)longest_token;
         offset = longest_end;
     }

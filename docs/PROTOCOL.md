@@ -156,10 +156,14 @@ reply = STX { RS text SUB | GS name SUB | US \xXX SUB } ( ETX | ETB | CAN )
 - Other control tokens the model generates, such as `<think>`, are written as
   `GS name SUB`, the same segment the input side uses, so a program can tell
   them from text that merely looks like one.
-- For a person, the output frontend writes those tokens as text in ANSI
-  colour escapes (`ESC [ 3x m … ESC [ 0 m`) instead. It does so when standard
-  output is a terminal; `--color` and `--no-color` override that. The reply
-  delimiters and escapes are the same in both modes.
+- Colour is a developer's convenience for reading a reply in a terminal, never part of the
+  protocol between a program and the output frontend. Only when standard output is a terminal, or
+  with `--color`, the frontend writes control tokens as ANSI colour escapes
+  (`ESC [ 3x m … ESC [ 0 m`) and text bare, instead of `GS name SUB` and `RS text SUB`. A program
+  that reads the reply, such as a gateway, must start the frontend with `--no-color` (a pipe is not
+  a terminal, but say so anyway) and must not parse colour output: it carries no `GS` segments, so
+  a program cannot tell a control token from text. The reply delimiters and escapes are the same
+  in both modes.
 - Text is written as `RS text SUB` (bare with `--color`). A byte that is not
   text is written `US \xXX SUB`; an incomplete UTF-8 tail is held until the
   next token and written as `\xXX` if it never completes.

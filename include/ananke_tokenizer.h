@@ -7,11 +7,10 @@
 #include "ananke_vocab.h"
 
 /*
- * The most text, in bytes, one call takes. A model build names its context window in tokens
- * (MOIRAE_CONTEXT_LIMIT) and gets about four bytes of text for each of them, from 16 KB to 1 MB,
- * so a prompt that fits the context window fits the call. The tokenizer's working memory grows
- * with it (about 270 bytes per byte of text, untouched until used), which is why it is a build
- * setting and not one size for every model. Define it yourself to override.
+ * The text limit a model build should allow, in bytes: about four bytes of text for each token of
+ * its context window (MOIRAE_CONTEXT_LIMIT), from 16 KB to 1 MB, so a prompt that fits the context
+ * window fits one call. The library itself has no fixed limit: it takes what its working buffer
+ * holds. Define ANANKE_BPE_MAX_TEXT yourself to override.
  */
 #ifndef ANANKE_BPE_MAX_TEXT
 #ifdef MOIRAE_CONTEXT_LIMIT
@@ -23,17 +22,28 @@
 #endif
 #endif
 
-/* ANANKE_BPE_MAX_TEXT as the library was built, which may differ from a caller's view of the macro. */
-int ananke_bpe_max_text(void);
+/*
+ * Working memory for ananke_bpe_tokenize, owned by the caller: a static array, or an anonymous
+ * mmap whose pages cost nothing until used (about 130 bytes per byte of text, so 130 MB of address
+ * space for the 1 MB limit). It must be writable and suitably aligned for 32-bit integers; the
+ * library aligns it to 16 bytes inside, so allow ANANKE_BPE_WORK_FIXED for that and its own
+ * bookkeeping. A call with text longer than the buffer holds fails; it never overruns.
+ */
+#define ANANKE_BPE_WORK_PER_BYTE 130u
+#define ANANKE_BPE_WORK_FIXED 4096u
+#define ANANKE_BPE_WORK_SIZE(max_text) \
+    ((size_t)(max_text) * ANANKE_BPE_WORK_PER_BYTE + ANANKE_BPE_WORK_FIXED)
 
 /*
  * Tokenizes UTF-8 text with the pre-tokenizer rules and BPE merges stored in
- * a version 2 AOT vocabulary. Uses static working memory and is not reentrant.
- * Returns the number of tokens written, or -1 on invalid/corrupt input.
+ * a version 2 AOT vocabulary, using `work` (work_size bytes, see above) for working memory and
+ * allocating nothing itself. Not reentrant: it keeps pointers into the block between calls.
+ * Returns the number of tokens written, or -1 on invalid/corrupt input or text that does not fit.
  */
 int ananke_bpe_tokenize(const void *vocab_map, size_t vocab_size,
                         const char *text, int text_len,
-                        uint32_t *token_out, uint32_t max_tokens);
+                        uint32_t *token_out, uint32_t max_tokens,
+                        void *work, size_t work_size);
 
 /* Backward-compatible name used by existing Moirae frontends. */
 #define moirae_bpe_tokenize ananke_bpe_tokenize

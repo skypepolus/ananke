@@ -323,7 +323,7 @@ static uint32_t character_token(uint32_t cp) {
         if (tokenizer.decomp[2 * mid] == cp)
             return tokenizer.decomp[2 * mid + 1];
         if (tokenizer.decomp[2 * mid] < cp) low = mid + 1;
-        else high = mid - 1;
+        else high = mid;
     }
     return EMPTY;
 }

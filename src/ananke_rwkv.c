@@ -63,6 +63,10 @@ static const RwkvTokenizerHeader *validated(
     return header;
 }
 
+uint32_t ananke_rwkv_max_text(void) {
+    return ANANKE_RWKV_MAX_TEXT;
+}
+
 uint32_t ananke_rwkv_vocab_size(const void *tokenizer_map, size_t tokenizer_size) {
     const RwkvTokenizerHeader *header = validated(tokenizer_map, tokenizer_size);
     return header ? header->vocab_size : 0;

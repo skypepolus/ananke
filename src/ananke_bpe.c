@@ -2,6 +2,7 @@
  * Shared byte-level BPE tokenizer driven by an Ananke AOT vocabulary.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ananke_tokenizer.h"
@@ -17,7 +18,6 @@ static int numeric_byte(uint8_t b) {
 }
 #define EMPTY UINT32_MAX
 #define RAW_BYTE 0x110000u
-#define MAX_CP (4 * ANANKE_BPE_MAX_TEXT)
 
 typedef struct __attribute__((packed)) {
     char magic[4];
@@ -52,10 +52,40 @@ static struct {
     int failed;
 } tokenizer;
 
-static uint32_t cps[MAX_CP + 1], scratch[MAX_CP];
-static Frame stack[MAX_CP + 64];
-static uint8_t word[4 * MAX_CP];
-static uint32_t symbols[4 * MAX_CP], ranks[4 * MAX_CP], merged[4 * MAX_CP];
+/*
+ * Working memory, sized for the text being tokenized and kept for the next call: code points (four
+ * times the bytes of text, which covers any normalization), the pre-tokenizer's backtracking stack,
+ * and symbols. A model build allows up to a megabyte of text, so it is allocated on demand
+ * (untouched pages cost nothing) rather than statically.
+ */
+static uint32_t *cps, *scratch, *symbols, *ranks, *merged;
+static Frame *stack;
+static uint8_t *word;
+static size_t max_cp, stack_capacity;
+
+static int reserve(size_t text_len) {
+    size_t want = 4 * text_len + 64;
+    if (want <= max_cp) return 0;
+    free(cps); free(scratch); free(stack); free(word); free(symbols); free(ranks); free(merged);
+    cps = malloc((want + 1) * sizeof *cps);
+    scratch = malloc(want * sizeof *scratch);
+    stack = malloc((want + 64) * sizeof *stack);
+    word = malloc(4 * want);
+    symbols = malloc(4 * want * sizeof *symbols);
+    ranks = malloc(4 * want * sizeof *ranks);
+    merged = malloc(4 * want * sizeof *merged);
+    if (!cps || !scratch || !stack || !word || !symbols || !ranks || !merged) {
+        free(cps); free(scratch); free(stack); free(word); free(symbols); free(ranks); free(merged);
+        cps = scratch = symbols = ranks = merged = NULL;
+        stack = NULL;
+        word = NULL;
+        max_cp = stack_capacity = 0;
+        return -1;
+    }
+    max_cp = want;
+    stack_capacity = want + 64;
+    return 0;
+}
 
 static int fail(const char *message) {
     if (!tokenizer.failed) fprintf(stderr, "[Tokenizer] %s\n", message);
@@ -130,7 +160,7 @@ static int nfc(int n) {
     int m = 0;
     for (int i = 0; i < n; ++i) {
         uint32_t cp = cps[i];
-        if (m + 4 > MAX_CP) return fail("Text is too long to normalize.");
+        if ((size_t)m + 4 > max_cp) return fail("Text is too long to normalize.");
         if (cp >= 0xAC00 && cp < 0xD7A4) {
             uint32_t s = cp - 0xAC00;
             scratch[m++] = 0x1100 + s / 588;
@@ -201,7 +231,7 @@ static int32_t run(uint32_t pc, int32_t pos, int32_t end, uint32_t base) {
             if (ok) { ++pos; pc += 3; }
             break;
         case OP_SPLIT:
-            if (sp >= sizeof(stack) / sizeof(stack[0])) {
+            if (sp >= stack_capacity) {
                 fail("Pre-tokenizer stack overflow."); return -1;
             }
             stack[sp++] = (Frame){p[pc + 2], pos};
@@ -233,10 +263,11 @@ static void emit(uint32_t token) {
     tokenizer.out[tokenizer.count++] = token;
 }
 
-static void pair_rank(uint32_t i, uint32_t n) {
+/* The rank of the merge of symbols[i] and symbols[j] into ranks[i] and merged[i], or EMPTY. */
+static void rank_pair(uint32_t i, uint32_t j) {
     ranks[i] = EMPTY;
-    if (i + 1 >= n) return;
-    uint32_t a = symbols[i], b = symbols[i + 1];
+    if (j == EMPTY) return;
+    uint32_t a = symbols[i], b = symbols[j];
     uint32_t mask = tokenizer.header->merge_slots - 1;
     uint32_t hash = (a * 0x9E3779B1u) ^ (b * 0x85EBCA77u);
     hash ^= hash >> 15;
@@ -363,25 +394,91 @@ static void metaspace_text(int n) {
     merge_and_emit(count);
 }
 
-static void merge_and_emit(uint32_t n) {
-    for (uint32_t i = 0; i < n; ++i) pair_rank(i, n);
-    for (;;) {
-        uint32_t best = EMPTY, at = 0;
-        for (uint32_t i = 0; i + 1 < n; ++i)
-            if (ranks[i] < best) { best = ranks[i]; at = i; }
-        if (best == EMPTY) break;
-        symbols[at] = merged[at];
-        memmove(symbols + at + 1, symbols + at + 2,
-                (n - at - 2) * sizeof(uint32_t));
-        memmove(ranks + at + 1, ranks + at + 2,
-                (n - at - 2) * sizeof(uint32_t));
-        memmove(merged + at + 1, merged + at + 2,
-                (n - at - 2) * sizeof(uint32_t));
-        --n;
-        if (at) pair_rank(at - 1, n);
-        pair_rank(at, n);
+/*
+ * Merges the n symbols by rank, lowest first and leftmost among equals, and emits what is left. The
+ * symbols form a linked list and the candidate merges a heap, so it takes O(n log n): a whole
+ * SentencePiece text is one piece, and a quadratic scan would take minutes on a large file. Heap
+ * entries are not removed when a neighbour changes; they carry the stamp of their left symbol and
+ * are skipped when it no longer matches.
+ */
+typedef struct { uint32_t rank, index, stamp; } Candidate;
+
+static struct {
+    uint32_t *next, *prev, *stamp;
+    Candidate *heap;
+    size_t capacity, size;
+} merging;
+
+static int candidate_before(const Candidate *a, const Candidate *b) {
+    return a->rank < b->rank || (a->rank == b->rank && a->index < b->index);
+}
+
+static void heap_push(Candidate c) {
+    size_t at = merging.size++;
+    while (at > 0) {
+        size_t parent = (at - 1) / 2;
+        if (!candidate_before(&c, &merging.heap[parent])) break;
+        merging.heap[at] = merging.heap[parent];
+        at = parent;
     }
-    for (uint32_t i = 0; i < n && !tokenizer.failed; ++i) emit(symbols[i]);
+    merging.heap[at] = c;
+}
+
+static Candidate heap_pop(void) {
+    Candidate top = merging.heap[0], last = merging.heap[--merging.size];
+    size_t at = 0;
+    for (;;) {
+        size_t child = 2 * at + 1;
+        if (child >= merging.size) break;
+        if (child + 1 < merging.size && candidate_before(&merging.heap[child + 1], &merging.heap[child])) ++child;
+        if (!candidate_before(&merging.heap[child], &last)) break;
+        merging.heap[at] = merging.heap[child];
+        at = child;
+    }
+    if (merging.size) merging.heap[at] = last;
+    return top;
+}
+
+static void queue_pair(uint32_t i) {
+    rank_pair(i, merging.next[i]);
+    if (ranks[i] != EMPTY) heap_push((Candidate){ranks[i], i, merging.stamp[i]});
+}
+
+static void merge_and_emit(uint32_t n) {
+    if (n > merging.capacity) {
+        free(merging.next); free(merging.prev); free(merging.stamp); free(merging.heap);
+        merging.next = malloc((size_t)n * sizeof *merging.next);
+        merging.prev = malloc((size_t)n * sizeof *merging.prev);
+        merging.stamp = malloc((size_t)n * sizeof *merging.stamp);
+        merging.heap = malloc(3 * (size_t)n * sizeof *merging.heap);
+        merging.capacity = merging.next && merging.prev && merging.stamp && merging.heap ? n : 0;
+        if (!merging.capacity) { fail("Out of memory while merging."); return; }
+    }
+    merging.size = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        merging.next[i] = i + 1 < n ? i + 1 : EMPTY;
+        merging.prev[i] = i ? i - 1 : EMPTY;
+        merging.stamp[i] = 0;
+    }
+    for (uint32_t i = 0; i < n; ++i) queue_pair(i);
+    while (merging.size) {
+        Candidate c = heap_pop();
+        uint32_t i = c.index;
+        if (merging.stamp[i] != c.stamp) continue;  /* changed or merged away since it was queued */
+        uint32_t j = merging.next[i], after = merging.next[j];
+        symbols[i] = merged[i];
+        merging.stamp[j] = UINT32_MAX;              /* j no longer exists */
+        merging.next[i] = after;
+        if (after != EMPTY) merging.prev[after] = i;
+        ++merging.stamp[i];
+        queue_pair(i);
+        uint32_t before = merging.prev[i];
+        if (before != EMPTY) {
+            ++merging.stamp[before];
+            queue_pair(before);
+        }
+    }
+    for (uint32_t i = 0; i != EMPTY && n && !tokenizer.failed; i = merging.next[i]) emit(symbols[i]);
 }
 
 static void split(uint32_t stage, int32_t start, int32_t end) {
@@ -396,6 +493,10 @@ static void split(uint32_t stage, int32_t start, int32_t end) {
         pos = gap = match;
     }
     if (gap < end) split(stage + 1, gap, end);
+}
+
+int ananke_bpe_max_text(void) {
+    return ANANKE_BPE_MAX_TEXT;
 }
 
 int ananke_bpe_tokenize(const void *vocab_map, size_t vocab_size,
@@ -422,6 +523,7 @@ int ananke_bpe_tokenize(const void *vocab_map, size_t vocab_size,
         return fail("Vocabulary tokenizer section is corrupt.");
     if (text_len < 0 || text_len > ANANKE_BPE_MAX_TEXT)
         return fail("Text is too long to tokenize.");
+    if (reserve((size_t)text_len) != 0) return fail("Out of memory for the text.");
 
     tokenizer.header = h;
     tokenizer.stages = (const uint32_t *)(base + h->off_stages);

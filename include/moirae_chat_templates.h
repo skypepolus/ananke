@@ -97,4 +97,21 @@
 #define MOIRAE_CHAT_TEMPLATE_RWKV7 \
     "\x02" "\x1E""User: %s\n\nAssistant: <think></think""\x1A" "\x03"
 
+/*
+ * Qwen3.8: ChatML whose system turn opens with the reasoning-effort line the model's chat template adds
+ * while thinking is on (effort "xhigh", the default), and whose generation prompt opens the <think> block.
+ */
+#define MOIRAE_QWEN3_5_EFFORT_XHIGH \
+    "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, " \
+    "consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer."
+#define MOIRAE_QWEN3_5_EFFORT_LOW \
+    "Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the " \
+    "conclusion without unnecessary elaboration."
+
+#define MOIRAE_CHAT_TEMPLATE_QWEN3_5 \
+    "\x02" \
+    "\x1D""<|im_start|>""\x1A" "\x1E""system\n" MOIRAE_QWEN3_5_EFFORT_XHIGH "\x1A" "\x1D""<|im_end|>""\x1A" "\x1E""\n""\x1A" \
+    "\x1D""<|im_start|>""\x1A" "\x1E""user\n%s""\x1A" "\x1D""<|im_end|>""\x1A" "\x1E""\n""\x1A" \
+    "\x1D""<|im_start|>""\x1A" "\x1E""assistant\n""\x1A" "\x1D""<think>""\x1A" "\x1E""\n""\x1A" "\x03"
+
 #endif

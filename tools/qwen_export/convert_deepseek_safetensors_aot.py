@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # for importers that l
 import q8_0  # noqa: E402  (same directory)
 
 PAGE_SIZE_BYTES = 16384
+FP8_E4M3 = "F8_E4M3"
 GGML_TYPE_F32 = 0
 GGML_TYPE_F16 = 1
 HEADER_SIZE = 32
@@ -50,6 +51,19 @@ EXPECTED_CONFIG = {
 
 def align_offset(offset: int) -> int:
     return (offset + PAGE_SIZE_BYTES - 1) & ~(PAGE_SIZE_BYTES - 1)
+
+
+def fp8_e4m3_values():
+    """The 256 values of the FP8 E4M3 format (bias 7, no infinities, NaN only at 0x7F and 0xFF)."""
+    codes = np.arange(256)
+    exponent, mantissa = (codes >> 3) & 15, codes & 7
+    magnitude = np.where(exponent == 0, mantissa / 8 * 2.0 ** -6, (1 + mantissa / 8) * 2.0 ** (exponent - 7.0))
+    magnitude[(exponent == 15) & (mantissa == 7)] = np.nan
+    return np.where(codes & 128, -magnitude, magnitude).astype("<f4")
+
+
+def is_scale(name: str) -> bool:
+    return name.endswith((".weight_scale_inv", ".activation_scale"))
 
 
 def target_name(source_name: str) -> str:
@@ -144,6 +158,8 @@ def read_layout(input_dir: Path, provider=None) -> list[dict]:
     for source_name, shard_name in weight_map.items():
         if not isinstance(source_name, str) or not isinstance(shard_name, str):
             raise ValueError("Safetensors weight_map contains a non-string entry")
+        if is_scale(source_name):
+            continue  # read with the weight it belongs to
         if shard_name not in headers:
             shard_path = input_dir / shard_name
             if provider is not None:
@@ -157,8 +173,10 @@ def read_layout(input_dir: Path, provider=None) -> list[dict]:
         source = header.get(source_name)
         if not isinstance(source, dict):
             raise ValueError(f"{source_name} is absent from {shard_name}")
-        if source.get("dtype") != "BF16":
-            raise ValueError(f"{source_name} must be BF16, got {source.get('dtype')!r}")
+        dtype = source.get("dtype")
+        if dtype not in ("BF16", FP8_E4M3):
+            raise ValueError(f"{source_name} must be BF16 or {FP8_E4M3}, got {dtype!r}")
+        element_bytes = 1 if dtype == FP8_E4M3 else 2
         offsets = source.get("data_offsets")
         shape = source.get("shape")
         if (not isinstance(offsets, list) or len(offsets) != 2 or
@@ -170,8 +188,17 @@ def read_layout(input_dir: Path, provider=None) -> list[dict]:
         element_count = 1
         for dimension in shape:
             element_count *= dimension
-        if source_size != element_count * 2:
-            raise ValueError(f"{source_name} has inconsistent BF16 byte size")
+        if source_size != element_count * element_bytes:
+            raise ValueError(f"{source_name} has inconsistent {dtype} byte size")
+        scale_offset = None
+        if dtype == FP8_E4M3:
+            # One BF16 scale per matrix (weight_block_size is null); the weight is its FP8 value times it.
+            scale_name = source_name[:-len("weight")] + "weight_scale_inv" if source_name.endswith(".weight") else ""
+            scale = header.get(scale_name)
+            if (not isinstance(scale, dict) or scale.get("dtype") != "BF16" or scale.get("shape") != [] or
+                    weight_map.get(scale_name) != shard_name):
+                raise ValueError(f"{source_name} has no BF16 scalar {scale_name} in {shard_name}")
+            scale_offset = scale["data_offsets"][0]
         target = target_name(source_name)
         tail_pad = row_values = row_pad = 0
         if MLP_PADDED_SIZE is not None:
@@ -197,6 +224,8 @@ def read_layout(input_dir: Path, provider=None) -> list[dict]:
             "data_start": (data_start if provider is not None else None),
             "source_offset": offsets[0],
             "source_size": source_size,
+            "element_bytes": element_bytes,
+            "scale_offset": scale_offset,
             "matrix": is_matrix(target),
         })
 
@@ -229,17 +258,32 @@ def write_converted_tensor(source, destination, entry: dict, chunk_bytes: int) -
     data_start = entry.get("data_start")
     if data_start is None:
         data_start = header_data_start(entry["shard_path"])
+    fp8 = entry["scale_offset"] is not None
+    if fp8:
+        source.seek(data_start + entry["scale_offset"])
+        raw_scale = source.read(2)
+        if len(raw_scale) != 2:
+            raise ValueError(f"Short read for the scale of {entry['source_name']}")
+        scale = (np.frombuffer(raw_scale, dtype="<u2").astype("<u4") << 16).view("<f4")[0]
+        if not np.isfinite(scale) or scale <= 0:
+            raise ValueError(f"{entry['source_name']} has an unusable scale {scale}")
+        values = fp8_e4m3_values()
     source.seek(data_start + entry["source_offset"])
     remaining = entry["source_size"]
-    row_bytes = entry["row_values"] * 2
+    row_bytes = entry["row_values"] * entry["element_bytes"]
     if row_bytes:  # read whole rows, so that each can be padded
         chunk_bytes = max(1, chunk_bytes // row_bytes) * row_bytes
     while remaining:
         raw = source.read(min(remaining, chunk_bytes))
         if len(raw) != min(remaining, chunk_bytes):
             raise ValueError(f"Short read for {entry['source_name']}")
-        bf16 = np.frombuffer(raw, dtype="<u2")
-        fp32 = (bf16.astype("<u4") << 16).view("<f4")
+        if fp8:
+            fp32 = values[np.frombuffer(raw, dtype="u1")] * scale
+            if not np.isfinite(fp32).all():
+                raise ValueError(f"{entry['source_name']} holds an FP8 NaN")
+        else:
+            bf16 = np.frombuffer(raw, dtype="<u2")
+            fp32 = (bf16.astype("<u4") << 16).view("<f4")
         if row_bytes:
             fp32 = np.pad(fp32.reshape(-1, entry["row_values"]), ((0, 0), (0, entry["row_pad"]))).reshape(-1)
         destination.write(convert_values(fp32, entry["matrix"]).tobytes())

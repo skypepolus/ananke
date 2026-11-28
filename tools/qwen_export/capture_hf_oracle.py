@@ -23,7 +23,7 @@ os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 
 import numpy as np
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, AutoTokenizer, FineGrainedFP8Config
 
 TOP = 5
 # Engines whose reference must use plain ("eager") attention. With Transformers
@@ -38,7 +38,13 @@ FP32 = {"bitnet", "falcon3", "codestral", "zamba2"}
 TOKENIZERS_LIBRARY = {"zamba2", "jamba"}
 # Extra from_pretrained arguments. Jamba's configuration asks for the mamba_ssm
 # CUDA kernels; without them Transformers needs to be told to use its own code.
-MODEL_ARGUMENTS = {"jamba": {"use_mamba_kernels": False}}
+# Devstral 2's FP8 checkpoint is dequantized on load, with its per-matrix scales.
+MODEL_ARGUMENTS = {
+    "jamba": {"use_mamba_kernels": False},
+    "devstral": {"quantization_config": FineGrainedFP8Config(
+        dequantize=True, activation_scheme="static", weight_block_size=None,
+        modules_to_not_convert=["model.vision_tower", "model.multi_modal_projector", "lm_head"])},
+}
 # Name of the final norm module, for --resident-layers.
 FINAL_NORM = {"jamba": ["model.final_layernorm"]}
 # Engines whose reference is run one token at a time through its cache.
@@ -77,6 +83,14 @@ ENGINES = {
         "<\uff5cbegin\u2581of\u2581sentence\uff5c><\uff5cUser\uff5c>{prompt}"
         "<\uff5cAssistant\uff5c><think>\n",
         (128001, 128009),
+    ),
+    # Devstral 2: the template's default system prompt, taken from the shared catalog.
+    "devstral": (
+        [],
+        "<s>[SYSTEM_PROMPT]" + json.loads((Path(__file__).resolve().parents[2] / "chat_templates.json").read_text())[
+            "devstral-2-123b-instruct-2512"]["default_system"].replace("{", "{{").replace("}", "}}")
+        + "[/SYSTEM_PROMPT][INST]{prompt}[/INST]",
+        (2,),
     ),
     # Thinking mode, the template's default; the frontend opens the <think> block.
     "granite": (
@@ -218,6 +232,7 @@ def main():
                 ended_with_eos = True
                 break
             generated.append(next_token)
+            print(f"step {len(generated)}/{args.max_new_tokens}: token {next_token}", flush=True)
             pending = [next_token]
             token_ids = torch.cat(
                 (token_ids, torch.tensor([[next_token]], dtype=torch.long, device=args.device)), dim=1)

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Convert the larger dense models (80 layers, hidden 8192) into Moirae FP16 or Q8_0 AOT weights.
+"""Convert the larger dense models (70B to 123B) into Moirae FP16 or Q8_0 AOT weights.
 
-These run on the Granite 4.2 engine. Their FP16 weights (about 140 GB) are an
+These run on the Granite 4.2 engine. Their FP16 weights (140 to 250 GB) are an
 intermediate for tools/moirae_quantize.c rather than something to run.
+Devstral 2's FP8 weights are dequantized with their per-matrix scales.
 """
 
 import argparse
@@ -45,6 +46,31 @@ MODELS = {
         "rope_theta": 1000000.0,
     # 29568 is 115.5 K-quant blocks; the engine is built for 29696.
     }, 12, 29696),
+    # Mistral's FP8 checkpoint of Devstral 2. The vision tower is not part of the text model.
+    "devstral-123b": ({
+        "architectures": ["Ministral3ForCausalLM"],
+        "model_type": "ministral3",
+        "hidden_size": 12288,
+        "num_hidden_layers": 88,
+        "num_attention_heads": 96,
+        "head_dim": 128,
+        "hidden_act": "silu",
+        "intermediate_size": 28672,
+        "vocab_size": 131072,
+        "rms_norm_eps": 1e-5,
+        "sliding_window": None,
+        # YaRN as the engine's RoPE kernels implement it (include/granite_config.h).
+        "rope_parameters": {
+            "beta_fast": 4.0, "beta_slow": 1.0, "factor": 64.0, "mscale": 1.0, "mscale_all_dim": 0.0,
+            "original_max_position_embeddings": 4096, "llama_4_scaling_beta": 0.0,
+            "rope_theta": 1000000.0, "rope_type": "yarn", "type": "yarn",
+        },
+        "quantization_config": {
+            "activation_scheme": "static", "dequantize": False, "quant_method": "fp8",
+            "modules_to_not_convert": ["model.vision_tower", "model.multi_modal_projector", "lm_head"],
+            "weight_block_size": None,
+        },
+    }, 9, None),
 }
 
 

@@ -22,9 +22,12 @@ import convert_safetensors_aot as convert  # noqa: E402
 import q8_0  # noqa: E402
 
 
-def load_weights(path, dims):
-    """Every tensor of an AOT file as float32, shaped as the converter's targets are."""
-    data = Path(path).read_bytes()
+def load_weights(path, dims, only=None):
+    """Tensors of an AOT file as float32, shaped as the converter's targets are.
+
+    `only`, a predicate on tensor names, limits what is read (the file is mapped, not loaded).
+    """
+    data = np.memmap(path, dtype="u1", mode="r")
     magic, version, count, _, _, _ = struct.unpack_from("<4sIIIQQ", data, 0)
     if magic != b"AOTW" or version != 1:
         raise ValueError("not a Moirae AOT weights file")
@@ -33,7 +36,9 @@ def load_weights(path, dims):
     for index in range(count):
         name, kind, _, offset, size = struct.unpack_from("<40sIIQQ", data, convert.HEADER_SIZE + index * convert.TENSOR_ENTRY_SIZE)
         name = name.rstrip(b"\0").decode("ascii")
-        raw = data[offset:offset + size]
+        if only is not None and not only(name):
+            continue
+        raw = bytes(data[offset:offset + size])
         if kind == convert.GGML_TYPE_F32:
             values = np.frombuffer(raw, dtype="<f4")
         elif kind == convert.GGML_TYPE_F16:

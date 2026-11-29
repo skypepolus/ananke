@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from . import clone as cloning
-from . import procs, registry, scan, sessions, settings
+from . import install, procs, registry, scan, sessions, settings, tools
 
 
 def default_install(home=None):
@@ -115,7 +115,46 @@ def settings_view(name, home=None):
             "max_prompt_bytes": settings.MAX_PROMPT_BYTES, "managed": state["managed"],
             "builtin_mcp": {server: {"on": state["builtin_mcp"][server], "installed": present[server]}
                             for server in settings.BUILTIN},
+            "tool_calls": state["display"]["tool_calls"],
             "environment": settings.environment(name, paths["moirae"], paths["moirai"])}
+
+
+def set_tool_display(name, on, home=None):
+    """Switches the realtime tool-call display on or off for an installation."""
+    _paths(name, home)
+    return settings.set_display(name, on)
+
+
+def models(name, home=None):
+    """The installable models, with what is installed in installation `name`."""
+    return install.catalog(_paths(name, home)["moirae"])
+
+
+def find_model(name, model, home=None):
+    return install.find(_paths(name, home)["moirae"], model)
+
+
+def start_install(name, model, precisions, accept, quantizer=None, force=False, home=None):
+    """Starts installing `model` into installation `name` (an InstallJob); `accept` is the model's license ID."""
+    paths = _paths(name, home)
+    if name != settings.DEFAULT and _state(registry.get(name)) != "attached":
+        raise registry.RegistryError("%s is not attached" % name)
+    return install.start(model, paths["moirae"], precisions, accept, quantizer, force)
+
+
+def gateways(name, home=None):
+    """The gateways running against installation `name`, with the URLs their event streams are at."""
+    return tools.gateways(name, _paths(name, home))
+
+
+def tool_feed(name, token=None, home=None):
+    """A started ToolFeed on the installation's first gateway (stop it with .stop()), or an error."""
+    running = gateways(name, home)
+    if not running:
+        raise registry.RegistryError("no gateway is running against %s" % name)
+    feed = tools.ToolFeed(running[0]["url"], token)
+    feed.start()
+    return feed
 
 
 def set_default_prompt(name, text, home=None):

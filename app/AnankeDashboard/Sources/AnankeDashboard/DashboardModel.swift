@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -9,6 +10,10 @@ final class DashboardModel: ObservableObject {
     @Published var settings: InstallationSettings?
     @Published var conversations: [Conversation] = []
     @Published var conversationsError = ""
+    @Published var toolEvents: [ToolEvent] = []
+    @Published var toolStatus = "off"
+    private var feedTask: Task<Void, Never>?
+    private var feedKey = ""
     @Published var autoRefresh = true { didSet { schedule() } }
     @Published var interval = 2.0 { didSet { schedule() } }
     @Published var message = ""
@@ -30,6 +35,11 @@ final class DashboardModel: ObservableObject {
         refresh(full: true)
         loadDetail()
         schedule()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            // An install left running would go on writing gigabytes with nobody to see it.
+            MainActor.assumeIsolated { self?.installProcess?.interrupt() }
+        }
     }
 
     private func schedule() {
@@ -70,6 +80,7 @@ final class DashboardModel: ObservableObject {
                     processes = try JSONDecoder().decode([String: ProcessGroup].self, from: data)
                 }
                 updated = Date()
+                syncFeed()    // a gateway may have started or stopped
             } catch {
                 fail(error.localizedDescription)
             }
@@ -114,14 +125,21 @@ final class DashboardModel: ObservableObject {
     /// Reads the selected installation's settings and conversations.
     func loadDetail() {
         guard let backend, let name = selection else { return }
-        settings = nil
+        if !feedKey.hasPrefix(name + "|") {    // another installation: its calls are not these
+            stopFeed()
+            toolEvents = []
+        }
+        if settings?.name != name { settings = nil }
         conversations = []
         conversationsError = ""
         let live = installations.first { $0.name == name }?.isLive ?? (name == "default")
         Task {
             do {
                 let loaded = try await backend.settings(name)
-                if selection == name { settings = loaded }
+                if selection == name {
+                    settings = loaded
+                    syncFeed()
+                }
             } catch {
                 fail(error.localizedDescription)
             }
@@ -196,6 +214,144 @@ final class DashboardModel: ObservableObject {
         } catch {
             fail(error.localizedDescription)
             return nil
+        }
+    }
+
+    // ---- installing model weights ----
+
+    @Published var modelEntries: [ModelEntry] = []
+    @Published var modelsError = ""
+    @Published var installState: InstallState?
+    @Published var installLabel = ""
+    private var installProcess: Process?
+
+    var installing: Bool { installProcess != nil }
+
+    func loadModels() {
+        guard let backend, let name = selection else { return }
+        Task {
+            do {
+                let found = try await backend.models(name)
+                if selection == name { modelEntries = found; modelsError = "" }
+            } catch {
+                modelsError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Starts streaming `entry`'s weights into the selected installation; the caller has shown the license and has the
+    /// user's acceptance of it.
+    func startInstall(_ entry: ModelEntry, precisions: [String]) {
+        guard let backend, let name = selection, installProcess == nil else { return }
+        var arguments = [name, entry.name]
+        for precision in precisions { arguments += ["--precision", precision] }
+        arguments += ["--accept-license", entry.license]
+        installState = nil
+        installLabel = "\(entry.name) into \(name)"
+        do {
+            installProcess = try backend.install(arguments, onState: { [weak self] state in
+                Task { @MainActor in self?.installState = state }
+            }, finish: { [weak self] status, errors in
+                Task { @MainActor in self?.installFinished(status: status, errors: errors, name: entry.name) }
+            })
+            succeed("installing \(installLabel)")
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+
+    /// Interrupts the install; the installer removes what it had half written, then exits.
+    func cancelInstall() {
+        installProcess?.interrupt()
+        message = "cancelling \(installLabel); its partial files are removed"
+    }
+
+    private func installFinished(status: Int32, errors: String, name: String) {
+        installProcess = nil
+        if status == 0 {
+            succeed("installed \(name)")
+        } else if installState?.cancelled == true || status == 130 {
+            succeed("install of \(name) cancelled")
+        } else {
+            let detail = installState?.error.isEmpty == false ? installState!.error : errors
+            fail("install of \(name) failed: \(detail.isEmpty ? "exit status \(status)" : detail)")
+        }
+        loadModels()
+        refresh(full: true)
+    }
+
+    // ---- realtime tool calls ----
+
+    func setToolDisplay(_ on: Bool) {
+        guard let name = selection else { return }
+        change(["display", name, on ? "on" : "off"], done: "tool-call display \(on ? "on" : "off") for \(name)") { [weak self] in
+            self?.loadDetail()
+            self?.refresh(full: true)
+        }
+    }
+
+    func stopFeed(status: String = "off") {
+        feedTask?.cancel()
+        feedTask = nil
+        feedKey = ""
+        toolStatus = status
+    }
+
+    /// Keeps one connection to the selected installation's gateway while the display is switched on, and none otherwise.
+    func syncFeed() {
+        guard let backend, let name = selection else { return }
+        let live = installations.first { $0.name == name }?.isLive ?? (name == "default")
+        guard live, settings?.toolCalls == true else {
+            if feedTask != nil || toolStatus != "off" { stopFeed(); toolEvents = [] }
+            return
+        }
+        Task {
+            let running = (try? await backend.gateways(name)) ?? []
+            guard selection == name, settings?.toolCalls == true else { return }
+            guard let url = running.first?.url else {
+                stopFeed(status: "no gateway is running against \(name)")
+                return
+            }
+            let key = name + "|" + url
+            if key == feedKey, feedTask != nil { return }
+            stopFeed()
+            toolEvents = []
+            feedKey = key
+            feedTask = Task { await follow(url) }
+        }
+    }
+
+    private func follow(_ base: String) async {
+        let token = ProcessInfo.processInfo.environment["ANANKE_GATEWAY_TOKEN"]
+        while !Task.isCancelled {
+            do {
+                toolStatus = "connecting"
+                guard let url = URL(string: base + "/v1/moirai/events") else { return }
+                var request = URLRequest(url: url, timeoutInterval: 60)    // the gateway sends a comment every 15 s
+                request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+                let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    toolStatus = "refused: HTTP \(http.statusCode)" + (http.statusCode == 401 || http.statusCode == 403
+                        ? " (set ANANKE_GATEWAY_TOKEN to the gateway's bearer token)" : "")
+                } else {
+                    toolStatus = "connected"
+                    for try await line in bytes.lines where line.hasPrefix("data:") {
+                        let payload = Data(line.dropFirst(5).trimmingCharacters(in: .whitespaces).utf8)
+                        guard let event = try? JSONDecoder().decode(ToolEvent.self, from: payload),
+                              event.type == "tool_call" || event.type == "tool_result" else { continue }
+                        toolEvents.append(event)
+                        if toolEvents.count > 300 { toolEvents.removeFirst(toolEvents.count - 300) }
+                    }
+                    toolStatus = "disconnected"
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if Task.isCancelled { return }
+                toolStatus = "not connected: \(error.localizedDescription)"
+            }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }
 }

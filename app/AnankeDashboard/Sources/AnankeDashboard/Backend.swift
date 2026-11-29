@@ -77,4 +77,71 @@ struct Backend {
     func conversationPrompt(_ name: String, id: String) async throws -> String {
         String(decoding: try await run(["session-prompt", name, id, "get"]), as: UTF8.self)
     }
+
+    func gateways(_ name: String) async throws -> [GatewayInfo] {
+        try JSONDecoder().decode([GatewayInfo].self, from: try await run(["gateways", name, "--json"]))
+    }
+
+    func models(_ name: String) async throws -> [ModelEntry] {
+        try JSONDecoder().decode([ModelEntry].self, from: try await run(["models", name, "--json"]))
+    }
+
+    /// Starts `install ... --json`, which prints the progress as one JSON state a line. `onState` gets each state and
+    /// `finish` the exit status and what the command wrote to standard error. Interrupt the returned process to
+    /// cancel: the installer removes the partly written files before it exits.
+    func install(_ arguments: [String], onState: @escaping @Sendable (InstallState) -> Void,
+                 finish: @escaping @Sendable (Int32, String) -> Void) throws -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = [script] + ["install"] + arguments + ["--json"]
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        let buffer = LineBuffer()
+        out.fileHandleForReading.readabilityHandler = { handle in
+            for line in buffer.append(handle.availableData) {
+                if let state = try? JSONDecoder().decode(InstallState.self, from: Data(line.utf8)) { onState(state) }
+            }
+        }
+        let errors = LineBuffer()
+        err.fileHandleForReading.readabilityHandler = { handle in _ = errors.append(handle.availableData) }
+        process.terminationHandler = { finished in
+            out.fileHandleForReading.readabilityHandler = nil
+            err.fileHandleForReading.readabilityHandler = nil
+            let rest = out.fileHandleForReading.readDataToEndOfFile()
+            for line in buffer.append(rest) {
+                if let state = try? JSONDecoder().decode(InstallState.self, from: Data(line.utf8)) { onState(state) }
+            }
+            _ = errors.append(err.fileHandleForReading.readDataToEndOfFile())
+            finish(finished.terminationStatus, errors.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        try process.run()
+        return process
+    }
+}
+
+/// Collects bytes and hands back the complete lines (and keeps everything it was given as text).
+final class LineBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = Data()
+    private var all = Data()
+
+    func append(_ data: Data) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        pending.append(data)
+        all.append(data)
+        var lines: [String] = []
+        while let newline = pending.firstIndex(of: 0x0A) {
+            lines.append(String(decoding: pending[pending.startIndex..<newline], as: UTF8.self))
+            pending.removeSubrange(pending.startIndex...newline)
+        }
+        return lines
+    }
+
+    var text: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return String(decoding: all, as: UTF8.self)
+    }
 }

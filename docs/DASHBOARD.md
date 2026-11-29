@@ -1,11 +1,11 @@
-# Ananke dashboard
+./ananke/docs/DASHBOARD.md# Ananke dashboard
 
 A terminal and a native macOS window over one core (`tools/dashboard/`). They show the default installation
 (`~/.moirae`, `~/.moirai`) and the sandboxes registered under `~/.ananke/`, and manage the sandboxes.
 
-Phases 1 and 2 are built: the registry, attach and detach, cloning, process-tree memory, the default system prompt,
-the system prompt of idle conversations, and the built-in MCP selection. Realtime tool calls and streaming AOT
-installation (phase 3) are not built yet.
+All three phases are built: the registry, attach and detach, cloning, process-tree memory (phase 1); the default
+system prompt, the system prompt of idle conversations and the built-in MCP selection (phase 2); realtime tool calls
+and streaming installation of model weights (phase 3).
 
 ## Running
 
@@ -39,6 +39,11 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `run NAME -- COMMAND...` | run a command (a gateway) in that environment |
 | `sessions NAME [--json] [--limit N]` | the newest conversations and which can be edited |
 | `session-prompt NAME ID get\|set\|clear [--file F \| --text T]` | the system prompt of one conversation |
+| `display NAME on\|off` | the realtime tool-call display option |
+| `gateways NAME [--json]` | the gateways running against an installation, with their URLs |
+| `tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]` | follow a gateway's tool calls as they happen |
+| `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
+| `install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force] [--json]` | stream a model's weights into `NAME` |
 | `tui` | the terminal dashboard |
 
 `--home DIR` (or `$ANANKE_HOME`) replaces `~/.ananke`. Failures print `ananke_dash: <reason>` and exit 1.
@@ -109,10 +114,75 @@ In the terminal: `p` edits the default prompt in `$VISUAL` or `$EDITOR` (`vi` ot
 server, `s` opens the conversation list (`e` edits one, `q` returns), `x` shows the `run` command. In the window the
 Settings and Conversations tabs do the same, with a field for the prompt and a copy button for the environment.
 
+## Realtime tool calls (phase 3)
+
+Both gateways publish a `tool_call` and a `tool_result` event on `GET /v1/moirai/events` for every MCP tool call and
+history search of a model (moirai/README.md, "Tool calls"). The display is an option, kept per installation in
+`~/.ananke/settings/<name>.toml` (`[display] tool_calls = true`, which `display NAME on` sets and neither gateway
+reads). While it is on and a gateway runs against the installation, the dashboard holds one connection to that
+gateway's stream and lists the calls: the terminal under the processes (`t` switches it), the window in its Tool calls
+tab. With it off nothing connects. `tools NAME` does the same on a command line and `gateways NAME` shows how the
+gateway is found: from `--host` and `--port` of the process, else the `host` and `port` of its configuration file
+(8080 when neither is given).
+
+A line is the clock time, the call's number and the tool; the call shows its arguments, the result its outcome
+(`ok` or `FAIL`), the seconds it took and the result's text, each cut to 2,000 bytes:
+
+```text
+13:40:02 > #3 local/echo {"text":"hello"}
+13:40:02 ok   #3 local/echo 0.12s {"content":[{"type":"text","text":"echo: hello"}],"isError":false}
+```
+
+Only the calls made while the display is connected are shown; the full record stays in the conversation. If the
+gateway needs a bearer token (`auth_token_env`), give it in `$ANANKE_GATEWAY_TOKEN` (the terminal and the window) or
+`--token-env VAR` (`tools`).
+
+## Installing models (phase 3)
+
+`models NAME` lists what `tools/aot_install.py` can install and what the installation already holds; the terminal
+(`n`) and the window (Models tab) show the same list. `install NAME MODEL` streams a model's weights from Hugging Face
+into the installation's `moirae/` tree, converting them tensor by tensor as they arrive:
+
+| Model | Precisions | Written to |
+| --- | --- | --- |
+| `qwen3.8-27b`, `qwen3.5-27b` | `fp16`, `q4_k_m` | `bin/<model>/fp16/`, `bin/<model>/q4_k_m/`, the vision tower and the vocabulary beside them: what the engines read |
+| the sharded models (Codestral, Granite-H, DeepSeek, Kanana, RWKV-7) | `fp16`, `q8_0` | `weights/<model>-<precision>.aot` and `models/<model>/` |
+| MiniLM, TinyRoBERTa | (fixed) | `weights/<model>.aot` and `models/<model>/` |
+
+**License first.** Nothing starts until the model's license has been accepted. The terminal shows the license and its
+link and asks; the window shows them with a link and a switch that must be on; `install` refuses without
+`--accept-license ID`, which must be the model's own license ID. The installer records the acceptance in the model's
+`aot-manifest.json`.
+
+**Qwen3.5-architecture models.** The checkpoint (about 54 GB for a 27B model) is read with range requests, never stored,
+so a pinned revision of the repository is converted straight to the FP16 AOT file (53.8 GB), with the vision tower
+(0.9 GB) and the vocabulary. Q4_K_M (16.3 GB) is then made from the FP16 file by `moirae_quantize`, which is built with
+`make moirae_quantize` in moirae and found as `--quantizer`, `$MOIRAE_QUANTIZE`, `<prefix>/bin/moirae_quantize` or the
+sibling `moirae/build/`. Asking for Q4_K_M alone removes the FP16 file afterwards (an FP16 file that was there stays).
+A file that is installed is kept unless `--force`. The install checks the free disk space first and refuses if it is
+short, needing about 57 GB for FP16 alone and 73 GB when Q4_K_M is made (the FP16 file is on disk while it is
+quantized, and a Q4_K_M-only install is 17 GB once it is removed). Streaming
+was checked against the real repositories: the headers and tensors read over the network equal the local files', and
+the vision tower and vocabulary it writes are byte for byte those the local converters write. A 54 GB stream took 36
+minutes at the 25 MB/s measured on this machine (parallel range requests did not help); the time is the connection's.
+
+**Progress and cancelling.** `aot_install.py --progress-json` prints one event per line (`plan`, `phase`, `progress`,
+`heartbeat`, `error`, `done`), which the dashboard draws as a bar over all the phases (weighted by how long each
+takes) and the phase's own progress, such as `tensor 288/707`. Q4_K_M reports only the seconds it has run. Cancelling
+(`k` in the terminal, Cancel in the window, Ctrl-C in `install`) sends the installer SIGTERM or SIGINT, which makes it
+remove the partly written files and exit; one that is killed outright leaves a hidden temporary file that the next
+install of the same model removes. Quitting the dashboard cancels a running install.
+
 ## Tests
 
-`tests/test_dashboard.py` and `tests/test_dashboard_settings.py` (part of `make test`) cover the TOML codec (against
+`tests/test_dashboard.py`, `tests/test_dashboard_settings.py`, `tests/test_dashboard_tools.py` and
+`tests/test_dashboard_install.py` (part of `make test`, with `tests/test_aot_install_qwen35.py` for the installer) cover the TOML codec (against
 `tomllib` where available), the registry, scanning, cloning, process attribution with fake `ps` and `footprint`
-output, the command line, the terminal rendering, the settings and the conversation edits (locks, refusals, links). The
-moirai tests `DefaultSystemTests` and `DashboardEditTests` (in `tests/test_gateway.py`) run against both gateways to
-check that they apply the prompt, accept an edited conversation and replay it.
+output, the command line, the terminal rendering, the settings and the conversation edits (locks, refusals, links),
+the event-stream client (against a local server, with reconnecting, refusals and a prompt stop) and install jobs
+(against a stub installer: progress, failure and a cancel that lets the installer clean up). The installer's own test
+builds a tiny Qwen3.5-architecture checkpoint, serves it through a fake Hub and checks that what is streamed is
+byte for byte what the converters write from the files. The moirai tests `DefaultSystemTests` and `DashboardEditTests`
+(in `tests/test_gateway.py`) and `tests/test_tool_events.py` run against both gateways to check that they apply the
+prompt, accept an edited conversation and replay it, and publish the same tool-call events, which the dashboard's
+`tools` command reads.

@@ -118,13 +118,19 @@ struct DetailView: View {
                     Text("Overview").tag("overview")
                     Text("Settings").tag("settings")
                     Text("Conversations").tag("conversations")
+                    Text("Tool calls").tag("tools")
+                    Text("Models").tag("models")
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 620)
                 switch tab {
+                case "models":
+                    ModelsTab(installation: installation)
                 case "settings":
                     SettingsTab(installation: installation)
                 case "conversations":
                     ConversationsTab(installation: installation)
+                case "tools":
+                    ToolsTab(installation: installation)
                 default:
                     if installation.state == "missing" {
                         Label("The directory is not reachable. Is its volume mounted?", systemImage: "externaldrive.trianglebadge.exclamationmark")

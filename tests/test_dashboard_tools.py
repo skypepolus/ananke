@@ -1,0 +1,281 @@
+import http.server
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+from dashboard import api, cli, settings, tools, tui  # noqa: E402
+from test_dashboard import HomeCase  # noqa: E402
+
+CALL = {"type": "tool_call", "sequence": 1, "time": "2026-11-29T13:40:02-06:00", "call": 3, "conversation": "A" * 16,
+        "model": "granite", "tool": "local/echo", "arguments": '{"text":"hi"}', "truncated": False}
+RESULT = dict(CALL, type="tool_result", sequence=2, ok=True, seconds=0.1234, result='{"isError":false}')
+
+
+def frames(*events):
+    out = [": moirai events\n\n"]
+    for event in events:
+        out.append("id: %d\nevent: %s\ndata: %s\n\n" % (event["sequence"], event["type"], json.dumps(event)))
+    return "".join(out).encode()
+
+
+class EventServer:
+    """Serves GET /v1/moirai/events like a gateway: `rounds` is a list of byte strings, one per connection."""
+
+    def __init__(self, rounds, hold=0.0, status=200):
+        self.rounds, self.hold, self.status = list(rounds), hold, status
+        self.connections = 0
+        self.requests = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                outer.requests.append((self.path, self.headers.get("Authorization")))
+                outer.connections += 1
+                if outer.status != 200:
+                    self.send_response(outer.status)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = outer.rounds.pop(0) if outer.rounds else b": nothing\n\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                    time.sleep(outer.hold)
+                except OSError:
+                    pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def wait_for(condition, seconds=5):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class StreamTest(unittest.TestCase):
+    def test_parse_stream_reads_events_and_skips_comments(self):
+        text = frames(CALL, RESULT).decode() + ": keepalive\n\nevent: broken\ndata: {nope\n\n"
+        parsed = list(tools.parse_stream(io.StringIO(text)))
+        self.assertEqual([(name, data["call"]) for name, data in parsed], [("tool_call", 3), ("tool_result", 3)])
+        self.assertEqual(list(tools.parse_stream([b"data: {\"type\": \"x\"}\n", b"\n"])), [("x", {"type": "x"})])
+
+    def test_lines(self):
+        self.assertEqual(tools.format_event(CALL), '13:40:02 > #3 local/echo {"text":"hi"}')
+        self.assertEqual(tools.format_event(RESULT), '13:40:02 ok   #3 local/echo 0.12s {"isError":false}')
+        self.assertIn("FAIL", tools.format_event(dict(RESULT, ok=False)))
+        self.assertTrue(tools.is_tool_event(CALL))
+        self.assertFalse(tools.is_tool_event({"type": "wakeup"}))
+
+    def test_the_port_comes_from_the_command_or_the_configuration(self):
+        self.assertEqual(tools._port_of("/x/moirai --config c.json --port 9001"), ("127.0.0.1", 9001))
+        self.assertEqual(tools._port_of("moirai --host 10.0.0.2 --port 7"), ("10.0.0.2", 7))
+        self.assertEqual(tools._port_of("moirai --host 0.0.0.0 --port 7"), ("127.0.0.1", 7))
+        self.assertEqual(tools._port_of("moirai --config /nowhere.json"), ("127.0.0.1", tools.DEFAULT_PORT))
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "c.json"
+            path.write_text(json.dumps({"host": "127.0.0.2", "port": 8123}))
+            self.assertEqual(tools._port_of("python -m moirai --config %s" % path), ("127.0.0.2", 8123))
+            self.assertEqual(tools._port_of("python -m moirai --config %s --port 5" % path), ("127.0.0.2", 5))
+
+    def test_events_url(self):
+        self.assertEqual(tools.events_url("http://h:1/"), "http://h:1/v1/moirai/events")
+        self.assertTrue(tools.events_url("http://h:1", "abcdef0123456789").endswith("?conversation=ABCDEF0123456789"))
+        with self.assertRaises(tools.FeedError):
+            tools.events_url("http://h:1", "nope")
+
+
+class FeedTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(tools, "RETRY_SECONDS", 0.05)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_collects_tool_events_and_reports_its_state(self):
+        server = EventServer([frames(CALL, {"type": "wakeup", "sequence": 3}, RESULT)], hold=2)
+        self.addCleanup(server.close)
+        feed = tools.ToolFeed(server.url + "/v1/moirai/events", token="secret")
+        feed.start()
+        self.addCleanup(feed.stop)
+        self.assertTrue(wait_for(lambda: len(feed.snapshot()[0]) == 2))
+        events, status = feed.snapshot()
+        self.assertEqual([e["type"] for e in events], ["tool_call", "tool_result"])    # the wake-up is not shown
+        self.assertEqual(status, "connected")
+        self.assertEqual(server.requests[0][1], "Bearer secret")
+
+    def test_it_reconnects_and_stops_promptly(self):
+        server = EventServer([frames(CALL), frames(RESULT)], hold=0.2)
+        self.addCleanup(server.close)
+        feed = tools.ToolFeed(server.url + "/v1/moirai/events")
+        feed.start()
+        self.assertTrue(wait_for(lambda: len(feed.snapshot()[0]) == 2), feed.snapshot())
+        self.assertGreaterEqual(server.connections, 2)
+        server.hold = 30
+        server.rounds = [b": quiet\n\n"]
+        wait_for(lambda: server.connections >= 3)
+        started = time.time()
+        feed.stop()
+        feed.join(timeout=5)
+        self.assertFalse(feed.is_alive())
+        self.assertLess(time.time() - started, 3)
+
+    def test_a_refusal_says_why(self):
+        server = EventServer([], status=401)
+        self.addCleanup(server.close)
+        feed = tools.ToolFeed(server.url + "/v1/moirai/events")
+        feed.start()
+        self.addCleanup(feed.stop)
+        self.assertTrue(wait_for(lambda: "bearer token" in feed.snapshot()[1]), feed.snapshot())
+
+    def test_no_gateway_listening(self):
+        feed = tools.ToolFeed("http://127.0.0.1:1/v1/moirai/events")
+        feed.start()
+        self.addCleanup(feed.stop)
+        self.assertTrue(wait_for(lambda: feed.snapshot()[1].startswith("not connected")), feed.snapshot())
+
+
+class DisplaySettingTest(HomeCase):
+    def test_the_option_is_kept_beside_the_mcp_selection(self):
+        self.assertFalse(settings.load("default")["display"]["tool_calls"])
+        settings.set_builtin("default", {"clock": True}, force=True)
+        settings.set_display("default", True)
+        state = settings.load("default")
+        self.assertTrue(state["display"]["tool_calls"])
+        self.assertTrue(state["builtin_mcp"]["clock"])
+        settings.set_builtin("default", {"reflection": True}, force=True)
+        self.assertTrue(settings.load("default")["display"]["tool_calls"])       # saving the MCP selection keeps it
+        self.assertTrue(settings.summary("default")["tool_calls"])
+        settings.set_display("default", False)
+        self.assertTrue(settings.load("default")["managed"])
+        self.assertFalse(settings.summary("default")["tool_calls"])
+
+    def test_the_option_alone_does_not_choose_an_mcp_selection(self):
+        settings.set_display("default", True)
+        self.assertFalse(settings.load("default")["managed"])
+        self.assertNotIn("MOIRAI_BUILTIN_MCP", settings.environment("default", Path("/a"), Path("/b")))
+
+
+class CliToolsTest(HomeCase):
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            code = cli.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_display_and_follow(self):
+        self.assertEqual(self.run_cli("display", "default", "on")[0], 0)
+        self.assertTrue(settings.load("default")["display"]["tool_calls"])
+        server = EventServer([frames(CALL, RESULT)], hold=0.5)
+        self.addCleanup(server.close)
+        code, out, err = self.run_cli("tools", "default", "--url", server.url, "--count", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines(), [tools.format_event(CALL), tools.format_event(RESULT)])
+        self.assertIn("following " + server.url, err)
+
+    def test_follow_options(self):
+        server = EventServer([frames(CALL), frames(CALL)], hold=0.3)
+        self.addCleanup(server.close)
+        with mock.patch.dict(os.environ, {"MY_TOKEN": "tok"}):
+            code, out, _ = self.run_cli("tools", "default", "--url", server.url, "--json", "--count", "1",
+                                        "--conversation", "aaaaaaaaaaaaaaaa", "--token-env", "MY_TOKEN")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["tool"], "local/echo")
+        self.assertEqual(server.requests[0], ("/v1/moirai/events?conversation=AAAAAAAAAAAAAAAA", "Bearer tok"))
+        self.assertEqual(self.run_cli("tools", "default", "--url", server.url, "--token-env", "UNSET_TOKEN_VAR")[0], 1)
+        self.assertEqual(self.run_cli("tools", "default", "--url", "http://127.0.0.1:1")[0], 1)
+
+    def test_without_a_gateway(self):
+        with mock.patch.object(api.tools, "gateways", return_value=[]):
+            code, _, err = self.run_cli("tools", "default")
+        self.assertEqual(code, 1)
+        self.assertIn("no gateway is running", err)
+
+
+class TuiToolsTest(HomeCase):
+    def state(self):
+        state = tui.State(self.root)
+        state.scan = {"installations": [{
+            "name": "default", "state": "default", "path": "/m", "cloned_from": "",
+            "settings": {"prompt": False, "managed": False, "builtin_mcp": [], "tool_calls": True},
+            "moirae": None, "moirai": None}]}
+        return state
+
+    def test_tool_calls_are_listed_under_the_processes(self):
+        state = self.state()
+        state.feed = mock.Mock()
+        state.feed.snapshot.return_value = ([CALL, dict(RESULT, ok=False)], "connected")
+        text = "\n".join(t for t, _ in tui.render(state, 110, 30))
+        self.assertIn("tool calls (connected)", text)
+        self.assertIn("> #3 local/echo", text)
+        self.assertIn("FAIL", text)
+        self.assertIn("tool calls: shown", text)
+        state.feed = None
+        state.feed_note = "no gateway is running against default"
+        self.assertIn("tool calls (no gateway is running against default)",
+                      "\n".join(t for t, _ in tui.render(state, 110, 30)))
+        state.scan["installations"][0]["settings"]["tool_calls"] = False
+        self.assertNotIn("tool calls (", "\n".join(t for t, _ in tui.render(state, 110, 30)))
+        self.assertIn("t tools", tui.render(state, 100, 30)[-1][0])
+
+    def test_the_feed_follows_the_gateway_and_the_option(self):
+        state = self.state()
+        started = []
+
+        class Feed:
+            def __init__(self, url, token=None):
+                self.url, self.stopped = url, False
+                started.append(self)
+
+            def start(self):
+                pass
+
+            def stop(self):
+                self.stopped = True
+
+        with mock.patch.object(tui.tools, "ToolFeed", Feed), \
+                mock.patch.object(api, "gateways", return_value=[{"url": "http://127.0.0.1:9"}]):
+            state.sync_feed()
+            state.sync_feed()
+            self.assertEqual([f.url for f in started], ["http://127.0.0.1:9"])      # one connection, not two
+            with mock.patch.object(api, "gateways", return_value=[{"url": "http://127.0.0.1:10"}]):
+                state.sync_feed()
+            self.assertTrue(started[0].stopped)
+            self.assertEqual(started[1].url, "http://127.0.0.1:10")
+            state.scan["installations"][0]["settings"]["tool_calls"] = False
+            state.sync_feed()
+            self.assertTrue(started[1].stopped)
+            self.assertIsNone(state.feed)
+        with mock.patch.object(api, "gateways", return_value=[]):
+            state.scan["installations"][0]["settings"]["tool_calls"] = True
+            state.sync_feed()
+            self.assertIn("no gateway", state.feed_note)
+            self.assertIsNone(state.feed)
+
+
+if __name__ == "__main__":
+    unittest.main()

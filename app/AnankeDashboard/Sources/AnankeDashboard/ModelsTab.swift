@@ -1,0 +1,146 @@
+import SwiftUI
+
+/// The models that can be installed, with what each installation already holds, and the install itself: the license is
+/// shown first and nothing starts until the user has accepted it.
+struct ModelsTab: View {
+    @EnvironmentObject var model: DashboardModel
+    var installation: Installation
+    @State private var choosing: ModelEntry?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Models").font(.title3.bold())
+                Spacer()
+                Button { model.loadModels() } label: { Label("Reload", systemImage: "arrow.clockwise") }
+            }
+            Text("Weights are streamed from Hugging Face and converted as they arrive, so the 54 GB checkpoint of a " +
+                 "27B model is never stored. They are written into \(installation.path).")
+                .font(.callout).foregroundStyle(.secondary)
+            if model.installing || model.installState != nil { progress }
+            if !model.modelsError.isEmpty {
+                Label(model.modelsError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+            if !installation.isLive {
+                Label("Attach the sandbox to install models into it.", systemImage: "externaldrive.badge.plus")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(model.modelEntries) { entry in
+                row(entry)
+                Divider()
+            }
+        }
+        .onAppear { model.loadModels() }
+        .sheet(item: $choosing) { entry in InstallSheet(entry: entry).environmentObject(model) }
+    }
+
+    var progress: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Installing \(model.installLabel)").font(.headline)
+                Spacer()
+                if model.installing { Button("Cancel") { model.cancelInstall() } }
+                else { Button("Dismiss") { model.installState = nil } }
+            }
+            ProgressView(value: model.installState?.overall ?? 0)
+            Text(model.installState?.line ?? "starting").font(.caption.monospaced()).foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    func row(_ entry: ModelEntry) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(entry.name).font(.headline)
+                    ForEach(entry.installed, id: \.self) { precision in
+                        Text(precision).font(.caption).padding(.horizontal, 6)
+                            .background(Color.green.opacity(0.25), in: Capsule())
+                    }
+                }
+                Text("\(entry.repoId) · \(entry.license)" +
+                     (entry.downloadBytes > 0 ? " · \(formatBytes(entry.downloadBytes)) to stream" : ""))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(entry.installed.isEmpty ? "Install…" : "Add or rebuild…") { choosing = entry }
+                .disabled(model.installing || !installation.isLive)
+        }
+    }
+}
+
+struct InstallSheet: View {
+    @EnvironmentObject var model: DashboardModel
+    @Environment(\.dismiss) var dismiss
+    var entry: ModelEntry
+    @State private var accepted = false
+    @State private var fp16 = false
+    @State private var q4 = true
+
+    private var choosesPrecision: Bool { entry.kind == "qwen35" }
+
+    private var precisions: [String] {
+        choosesPrecision ? [fp16 ? "fp16" : nil, q4 ? "q4_k_m" : nil].compactMap { $0 } : []
+    }
+
+    private var diskBytes: Int64 {
+        guard choosesPrecision else { return entry.downloadBytes }
+        var total = entry.sizes["vision"] ?? 0
+        if fp16 || q4 { total += (entry.sizes["fp16"] ?? 0) }          // Q4_K_M is made from the FP16 file
+        if q4 { total += (entry.sizes["q4_k_m"] ?? 0) }
+        return total
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Install \(entry.name)").font(.title2.bold())
+            Text("\(entry.repoId) at revision \(entry.revision.prefix(10))").font(.callout.monospaced())
+                .foregroundStyle(.secondary)
+            if choosesPrecision {
+                GroupBox("What to keep") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("FP16 (\(formatBytes(entry.sizes["fp16"] ?? 0)))", isOn: $fp16)
+                        Toggle("Q4_K_M (\(formatBytes(entry.sizes["q4_k_m"] ?? 0)), made from the FP16 file, which is removed " +
+                               "afterwards unless FP16 is kept)", isOn: $q4)
+                            .disabled(entry.quantizer == false)
+                        if entry.quantizer == false {
+                            Label("Q4_K_M needs moirae_quantize: run `make moirae_quantize` in moirae.",
+                                  systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            Text("The download is about \(formatBytes(entry.downloadBytes)) and takes as long as the connection needs; " +
+                 "it needs roughly \(formatBytes(diskBytes)) of free disk space while it runs. You can cancel it: the " +
+                 "partly written files are removed.").font(.callout)
+            GroupBox("License") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(entry.repoId) is distributed under the \(entry.license) license.")
+                    HStack {
+                        if let url = URL(string: entry.licenseUrl.isEmpty ? entry.repoUrl : entry.licenseUrl) {
+                            Link("Read the license", destination: url)
+                        }
+                        if let url = URL(string: entry.repoUrl) { Link("Model page", destination: url) }
+                    }
+                    Toggle("I have read the \(entry.license) license and accept it for downloading, converting and using " +
+                           "these weights.", isOn: $accepted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Install") {
+                    model.startInstall(entry, precisions: precisions)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!accepted || (choosesPrecision && precisions.isEmpty))
+            }
+        }
+        .padding().frame(width: 600)
+        .onAppear { q4 = entry.quantizer != false; fp16 = !q4 }
+    }
+}

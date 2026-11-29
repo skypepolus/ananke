@@ -5,7 +5,9 @@
 Keys: up/down select, r auto-refresh on/off, i refresh interval, g refresh now, c clone the default installation
 into a sandbox, a attach a sandbox, d detach, f forget, p edit the default system prompt, m turn a built-in MCP server
 on or off, x show how to run a gateway with these settings, s conversations (e edits the system prompt of one that no
-gateway has open), q quit.
+gateway has open), t show or hide the realtime tool calls of the selected installation's gateway (a bearer token, if
+the gateway needs one, is read from $ANANKE_GATEWAY_TOKEN), n the models that can be installed (i installs one after
+you accept its license, k cancels), q quit.
 """
 from __future__ import annotations
 
@@ -16,7 +18,8 @@ import subprocess
 import tempfile
 import time
 
-from . import api, procs, registry, sessions, settings
+from . import api, procs, registry, sessions, settings, tools
+from . import install as installing
 from . import clone as cloning
 from .cli import human
 
@@ -37,7 +40,14 @@ class State:
         self.message = ""
         self.scanned = 0.0
         self.refreshed = 0.0
-        self.view = "main"          # "main" or "sessions"
+        self.view = "main"          # "main", "sessions" or "models"
+        self.models = []
+        self.model = 0
+        self.job = None             # the InstallJob while weights are being installed
+        self.job_model = self.job_target = ""
+        self.feed = None            # the ToolFeed while the display is on and a gateway runs
+        self.feed_url = None
+        self.feed_note = ""
         self.conversations = []
         self.conversation = 0
 
@@ -63,6 +73,59 @@ class State:
         if force or not self.scan["installations"] or time.time() - self.scanned > SCAN_EVERY:
             self.read_scan()
         self.read_processes()
+        self.sync_feed()
+
+    def sync_feed(self):
+        """Keeps one connection to the selected installation's gateway while its tool-call display is on."""
+        entry = self.current()
+        wanted = None
+        if entry is not None and (entry.get("settings") or {}).get("tool_calls") and entry["state"] in (
+                "default", "attached"):
+            try:
+                running = api.gateways(entry["name"], self.home)
+            except (registry.RegistryError, OSError):
+                running = []
+            wanted = running[0]["url"] if running else None
+            self.feed_note = "" if running else "no gateway is running against %s" % entry["name"]
+        else:
+            self.feed_note = ""
+        if wanted != self.feed_url:
+            if self.feed is not None:
+                self.feed.stop()
+            self.feed = None
+            self.feed_url = wanted
+            if wanted:
+                self.feed = tools.ToolFeed(wanted, os.environ.get("ANANKE_GATEWAY_TOKEN"))
+                self.feed.start()
+
+    def close(self):
+        if self.feed is not None:
+            self.feed.stop()
+            self.feed = None
+        if self.job is not None and self.job.is_alive():
+            self.job.cancel()
+            self.job.join(timeout=30)
+
+    def poll_job(self):
+        """Notices that the install has ended: says how, and rescans what is installed."""
+        if self.job is None or self.job.is_alive():
+            return
+        state = self.job.state()
+        self.message = ("! install of %s failed: %s" % (self.job_model, state["error"]) if state["error"] else
+                        "install of %s cancelled" % self.job_model if state["cancelled"] else
+                        "installed %s into %s" % (self.job_model, self.job_target))
+        self.job = None
+        self.read_scan()
+        if self.view == "models":
+            self.read_models()
+
+    def read_models(self):
+        entry = self.current()
+        try:
+            self.models = api.models(entry["name"], self.home) if entry is not None else []
+        except (registry.RegistryError, OSError) as error:
+            self.models, self.message = [], "! %s" % error
+        self.model = min(self.model, max(0, len(self.models) - 1))
 
 
 def _paths(entry, home):
@@ -88,7 +151,51 @@ def render(state, width, height):
     """The screen as [(text, attribute)]; attribute is "", "title", "selected", "dim", "warn" or "ok"."""
     if state.view == "sessions":
         return _render_sessions(state, width, height)
+    if state.view == "models":
+        return _render_models(state, width, height)
     return _render_main(state, width, height)
+
+
+def _bar(fraction, width=30):
+    filled = int(width * max(0.0, min(1.0, fraction)))
+    return "[" + "#" * filled + "-" * (width - filled) + "]"
+
+
+def _job_lines(state, width):
+    """The running install as two lines (none when nothing is installing)."""
+    if state.job is None:
+        return []
+    progress = state.job.state()
+    return [(_fit(" installing %s into %s  %s %3d%%" % (state.job_model, state.job_target,
+                                                        _bar(progress["overall"]), round(100 * progress["overall"])),
+                  width), "ok"),
+            (_fit("   %s   (k cancels)" % installing.describe(progress), width), "dim")]
+
+
+def _render_models(state, width, height):
+    entry = state.current()
+    lines = [(_fit(" Models for %s: weights streamed from Hugging Face into %s" % (
+        entry["name"] if entry else "-", entry["path"] if entry else "-"), width), "title")]
+    lines += _job_lines(state, width) or [("", "")]
+    lines.append((_fit("   %-30s %-14s %-24s %s" % ("model", "installed", "license", "download"), width), "dim"))
+    for index, item in enumerate(state.models):
+        sizes = item.get("sizes") or {}
+        text = "%s %-30s %-14s %-24s %s" % (">" if index == state.model else " ", item["name"],
+                                            ",".join(item["installed"]) or "-", item["license"],
+                                            "%.0f GB" % (sizes["download"] / 1e9) if sizes.get("download") else "")
+        lines.append((_fit(text, width), "selected" if index == state.model else ""))
+    if 0 <= state.model < len(state.models):
+        item = state.models[state.model]
+        lines.append(("", ""))
+        lines.append((_fit(" %s at %s" % (item["repo_url"], item["revision"][:10]), width), ""))
+        lines.append((_fit(" license %s: %s" % (item["license"], item["license_url"] or item["repo_url"]), width), ""))
+        sizes = item.get("sizes") or {}
+        if item["kind"] == "qwen35":
+            lines.append((_fit(" FP16 %.1f GB, Q4_K_M %.1f GB, vision %.1f GB; the checkpoint is streamed, never stored" % (
+                sizes["fp16"] / 1e9, sizes["q4_k_m"] / 1e9, sizes["vision"] / 1e9), width), "dim"))
+            if not item.get("quantizer"):
+                lines.append((" Q4_K_M needs moirae_quantize (make moirae_quantize in moirae)", "warn"))
+    return _footer(state, width, height, lines, " up/down select  i install  k cancel  g refresh  q back")
 
 
 def _footer(state, width, height, lines, keys):
@@ -104,7 +211,8 @@ def _settings_line(entry):
     info = entry.get("settings") or {}
     chosen = ("none on" if not info.get("builtin_mcp") else ", ".join(info["builtin_mcp"])) if info.get("managed") \
         else "not chosen (the configuration file decides)"
-    return "   system prompt: %s    built-in MCP: %s" % ("set" if info.get("prompt") else "none", chosen)
+    return "   system prompt: %s    built-in MCP: %s    tool calls: %s" % (
+        "set" if info.get("prompt") else "none", chosen, "shown" if info.get("tool_calls") else "hidden")
 
 
 def _render_sessions(state, width, height):
@@ -139,7 +247,7 @@ def _render_main(state, width, height):
     clock = time.strftime("%H:%M:%S", time.localtime(state.refreshed)) if state.refreshed else "-"
     auto = "auto-refresh %ds" % state.interval if state.auto else "auto-refresh off"
     lines.append((_fit(" Ananke dashboard    %s    updated %s" % (auto, clock), width), "title"))
-    lines.append(("", ""))
+    lines += _job_lines(state, width) or [("", "")]
     lines.append((_fit("   %-14s %-9s %6s %5s %10s %6s %10s  %s" % ("installation", "state", "models", "conv.", "weights",
                                                                   "procs", "footprint", "path"), width), "dim"))
     for index, entry in enumerate(state.scan["installations"]):
@@ -187,8 +295,20 @@ def _render_main(state, width, height):
                 _process_lines(root, 2, lines, width)
         else:
             lines.append(("   no process runs here", "dim"))
+        if (entry.get("settings") or {}).get("tool_calls"):
+            lines.append(("", ""))
+            events, status = state.feed.snapshot() if state.feed is not None else ([], state.feed_note or "off")
+            lines.append((_fit("   tool calls (%s)" % status, width), "dim"))
+            room = max(3, height - len(lines) - 4)
+            for event in events[-room:]:
+                text = "     " + tools.format_event(event)
+                lines.append((_fit(text, width), "warn" if event.get("type") == "tool_result" and not event.get("ok")
+                              else ""))
+            if not events:
+                lines.append(("     nothing yet: the display shows calls made while it is open", "dim"))
     return _footer(state, width, height, lines,
-                   " r auto  i interval  c clone  a attach  d detach  f forget  p prompt  m mcp  s convs  x run  q quit")
+                   " r auto i rate c clone a attach d detach f forget p prompt m mcp s convs t tools n models "
+                   "q quit")
 
 
 def _prompt(screen, label, default=""):
@@ -279,6 +399,18 @@ def _act(state, screen, key):
             state.message = "%s is now %s for %s (a gateway reads this when it starts)" % (
                 server, "off" if view["builtin_mcp"][server]["on"] else "on", entry["name"])
             state.read_scan()
+        elif key == ord("n") and entry is not None:
+            if entry["state"] not in ("default", "attached"):
+                state.message = "! %s is %s; attach it to install models there" % (entry["name"], entry["state"])
+            else:
+                state.view, state.model, state.message = "models", 0, ""
+                state.read_models()
+        elif key == ord("t") and entry is not None:
+            on = not (entry.get("settings") or {}).get("tool_calls")
+            api.set_tool_display(entry["name"], on, state.home)
+            state.message = "tool-call display %s for %s" % ("on" if on else "off", entry["name"])
+            state.read_scan()
+            state.sync_feed()
         elif key == ord("x") and entry is not None:
             api.gateway_environment(entry["name"], state.home)
             state.message = "run: ananke_dash.py run %s -- moirai --config FILE   (or python -m moirai ...)" % entry["name"]
@@ -315,6 +447,39 @@ def _edit_text(screen, text):
             os.unlink(handle.name)
         except OSError:
             pass
+
+
+def _install_selected(state, screen):
+    """i in the models list: ask what to install and for the license, then start the install."""
+    entry = state.current()
+    if not (0 <= state.model < len(state.models)) or entry is None:
+        return
+    item = state.models[state.model]
+    try:
+        if state.job is not None:
+            state.message = "! %s is being installed; k cancels it" % state.job_model
+            return
+        precisions = None
+        if item["kind"] == "qwen35":
+            answer = _prompt(screen, "precision: 1 FP16, 2 Q4_K_M (made from FP16), 3 both [2]:")[:1] or "2"
+            precisions = {"1": ["fp16"], "2": ["q4_k_m"], "3": ["fp16", "q4_k_m"]}.get(answer)
+            if precisions is None:
+                return
+        elif item["kind"] == "sharded":
+            answer = _prompt(screen, "precision: fp16 or q8_0 [fp16]:") or "fp16"
+            if answer not in ("fp16", "q8_0"):
+                state.message = "! precision is fp16 or q8_0"
+                return
+            precisions = [answer]
+        if not _confirm(screen, "accept the %s license of %s (%s)?" % (
+                item["license"], item["repo_id"], item["license_url"] or item["repo_url"])):
+            state.message = "license not accepted; nothing was installed"
+            return
+        state.job = api.start_install(entry["name"], item["name"], precisions, item["license"], None, False, state.home)
+        state.job_model, state.job_target = item["name"], entry["name"]
+        state.message = "installing %s into %s" % (item["name"], entry["name"])
+    except (registry.RegistryError, installing.InstallError, OSError) as error:
+        state.message = "! %s" % error
 
 
 def _act_session(state, screen):
@@ -369,8 +534,26 @@ def _main(screen, home):
                 except curses.error:
                     pass
         screen.refresh()
-        screen.timeout(int(state.interval * 1000) if state.auto else -1)
+        screen.timeout(500 if state.feed is not None or state.job is not None else
+                       (int(state.interval * 1000) if state.auto else -1))
         key = screen.getch()
+        state.poll_job()
+        if state.view == "models":
+            if key in (ord("q"), 27):
+                state.view = "main"
+            elif key == curses.KEY_UP:
+                state.model = max(0, state.model - 1)
+            elif key in (curses.KEY_DOWN, ord("j")):
+                state.model = min(len(state.models) - 1, state.model + 1)
+            elif key == ord("i"):
+                _install_selected(state, screen)
+            elif key == ord("k"):
+                if state.job is not None:
+                    state.job.cancel()
+                    state.message = "cancelling %s; its partial files are removed" % state.job_model
+            elif key == ord("g"):
+                state.read_models()
+            continue
         if state.view == "sessions":
             if key in (ord("q"), 27):
                 state.view = "main"
@@ -390,13 +573,17 @@ def _main(screen, home):
                     state.message = "! %s" % error
             continue
         if key in (ord("q"), 27):
+            state.close()
             return 0
         if key == -1:
-            state.refresh()
+            if state.auto and time.time() - state.refreshed >= state.interval:
+                state.refresh()    # a timeout only redraws while the tool-call feed asks for faster ticks
         elif key in (curses.KEY_UP, ord("k")):
             state.selected = max(0, state.selected - 1)
+            state.sync_feed()
         elif key in (curses.KEY_DOWN, ord("j")):
             state.selected = min(len(state.names()) - 1, state.selected + 1)
+            state.sync_feed()
         elif key == ord("r"):
             state.auto = not state.auto
             state.message = "auto-refresh %s" % ("on" if state.auto else "off")
@@ -406,7 +593,8 @@ def _main(screen, home):
         elif key == ord("g"):
             state.refresh(force=True)
             state.message = "refreshed"
-        elif key in (ord("c"), ord("a"), ord("d"), ord("f"), ord("p"), ord("m"), ord("x"), ord("s")):
+        elif key in (ord("c"), ord("a"), ord("d"), ord("f"), ord("p"), ord("m"), ord("x"), ord("s"), ord("t"),
+                     ord("n")):
             _act(state, screen, key)
         elif key == curses.KEY_RESIZE:
             pass

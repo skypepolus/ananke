@@ -107,10 +107,16 @@ class Dimensions:
 
 
 class Checkpoint:
-    """Safetensors shards of a checkpoint, read tensor by tensor."""
+    """Safetensors shards of a checkpoint, read tensor by tensor.
 
-    def __init__(self, directory):
+    Local files by default. With a `provider` (tools/aot_install.py's HubShardProvider, or anything with
+    `header(shard) -> (data_start, header)` and `open(shard) -> file with seek/read/close`) the shards are read
+    over the network, tensor by tensor, and never stored; the index and config.json are still read from `directory`.
+    """
+
+    def __init__(self, directory, provider=None):
         self.directory = Path(directory)
+        self.provider = provider
         index_path = self.directory / "model.safetensors.index.json"
         if index_path.is_file():
             weight_map = load_json(index_path).get("weight_map")
@@ -121,17 +127,22 @@ class Checkpoint:
             shards = ["model.safetensors"]
         self.tensors = {}
         for shard in shards:
-            path = self.directory / shard
-            if not path.is_file():
-                raise ValueError(f"Missing shard: {path}")
-            with path.open("rb") as file:
-                (size,) = struct.unpack("<Q", file.read(8))
-                if not 0 < size <= path.stat().st_size - 8:
-                    raise ValueError(f"{path} has an invalid Safetensors header size")
-                header = json.loads(file.read(size))
+            if provider is not None:
+                path = shard
+                start, header = provider.header(shard)
+            else:
+                path = self.directory / shard
+                if not path.is_file():
+                    raise ValueError(f"Missing shard: {path}")
+                with path.open("rb") as file:
+                    (size,) = struct.unpack("<Q", file.read(8))
+                    if not 0 < size <= path.stat().st_size - 8:
+                        raise ValueError(f"{path} has an invalid Safetensors header size")
+                    header = json.loads(file.read(size))
+                start = 8 + size
             for name, info in header.items():
                 if name != "__metadata__":
-                    self.tensors[name] = (path, 8 + size, info)
+                    self.tensors[name] = (path, start, info)
 
     def __contains__(self, name):
         return name in self.tensors
@@ -161,7 +172,7 @@ class Checkpoint:
             total *= dimension
         count = total - first if count is None else count
         width = DTYPE_BYTES[info["dtype"]]
-        with path.open("rb") as file:
+        with (self.provider.open(path) if self.provider is not None else path.open("rb")) as file:
             file.seek(start + info["data_offsets"][0] + first * width)
             raw = file.read(count * width)
         if len(raw) != count * width:
@@ -302,12 +313,12 @@ def encode(values, target, precision):
     return values.astype("<f2").tobytes()
 
 
-def convert(input_dir, output, precision="fp16", chunk_values=32 * 1024 * 1024, progress=None):
+def convert(input_dir, output, precision="fp16", chunk_values=32 * 1024 * 1024, progress=None, provider=None):
     input_dir, output = Path(input_dir), Path(output)
     if precision not in PRECISIONS:
         raise ValueError(f"precision must be one of {PRECISIONS}")
     dims = Dimensions(load_json(input_dir / "config.json"))
-    checkpoint = Checkpoint(input_dir)
+    checkpoint = Checkpoint(input_dir, provider)
     targets = build_targets(dims, checkpoint)
     if chunk_values % q8_0.BLOCK_VALUES:
         raise ValueError("chunk size must be a multiple of 32 values")

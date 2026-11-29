@@ -57,20 +57,35 @@ def _write(path, data):
     os.replace(temporary, path)
 
 
+def _data(name):
+    try:
+        return tomlio.loads(toml_path(name).read_text(encoding="utf-8"))
+    except (OSError, tomlio.TomlError):
+        return {}
+
+
 def load(name):
-    """{"managed": bool, "builtin_mcp": {server: bool}}; `managed` is whether the selection was ever saved."""
+    """{"managed": bool, "builtin_mcp": {server: bool}, "display": {"tool_calls": bool}}; `managed` is whether the
+    MCP selection was ever saved."""
     selection = {server: False for server in BUILTIN}
     managed = False
-    try:
-        data = tomlio.loads(toml_path(name).read_text(encoding="utf-8"))
-    except (OSError, tomlio.TomlError):
-        data = {}
+    data = _data(name)
     section = data.get("builtin_mcp")
     if isinstance(section, dict):
         managed = True
         for server in BUILTIN:
             selection[server] = section.get(server) is True
-    return {"managed": managed, "builtin_mcp": selection}
+    display = data.get("display")
+    return {"managed": managed, "builtin_mcp": selection,
+            "display": {"tool_calls": isinstance(display, dict) and display.get("tool_calls") is True}}
+
+
+def set_display(name, tool_calls):
+    """Switches the realtime tool-call display (the dashboard's own option, not a gateway's) on or off."""
+    data = _data(name)
+    data["display"] = {"tool_calls": bool(tool_calls)}
+    _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))
+    return bool(tool_calls)
 
 
 def installed(moirai_root):
@@ -96,7 +111,9 @@ def set_builtin(name, changes, moirai_root=None, force=False):
                                     % ("moirai-" + server, moirai_root, server))
     current = load(name)["builtin_mcp"]
     current.update(changes)
-    _write(toml_path(name), tomlio.dumps({"builtin_mcp": current}).encode("utf-8"))
+    data = _data(name)
+    data["builtin_mcp"] = current
+    _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))
     return current
 
 
@@ -155,7 +172,7 @@ def environment(name, moirae_root, moirai_root):
 
 def summary(name):
     state = load(name)
-    return {"prompt": has_prompt(name), "managed": state["managed"],
+    return {"prompt": has_prompt(name), "managed": state["managed"], "tool_calls": state["display"]["tool_calls"],
             "builtin_mcp": [server for server in BUILTIN if state["builtin_mcp"][server]]}
 
 

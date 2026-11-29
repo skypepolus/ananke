@@ -57,3 +57,9 @@ FP16 stream was verified as byte-identical to the local converter output
 passed with the streamed AOT selected explicitly. Live header-only validation
 also accepted all `5,291` DeepSeek-V2-Lite, `18,625` Kanana-2, and `771`
 DeepSeek-R1-Qwen tensor contracts across `4`, `13`, and `8` shards.
+
+The same installer streams `qwen3.8-27b` and `qwen3.5-27b` straight into `<prefix>/bin/<model>/` as FP16 and, with
+`moirae_quantize`, Q4_K_M weights, plus the vision tower and vocabulary (`--precision fp16 --precision q4_k_m`,
+`--accept-license apache-2.0`). It reads a pinned revision with range requests, so the 54 GB checkpoint is never
+stored, and reports progress as JSON lines with `--progress-json`; [docs/DASHBOARD.md](docs/DASHBOARD.md) describes
+the terminal and window front ends that drive it.

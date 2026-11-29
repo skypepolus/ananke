@@ -95,12 +95,14 @@ struct InstallationSettings: Codable, Hashable {
     var managed: Bool
     var builtinMcp: [String: McpState]
     var environment: [String: String]
+    var toolCalls: Bool
 
     enum CodingKeys: String, CodingKey {
         case name, prompt, managed, environment
         case promptFile = "prompt_file"
         case maxPromptBytes = "max_prompt_bytes"
         case builtinMcp = "builtin_mcp"
+        case toolCalls = "tool_calls"
     }
 
     static let servers = ["clock", "timers", "reflection"]
@@ -117,6 +119,39 @@ func shellQuote(_ text: String) -> String {
     "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
+// `ananke_dash.py gateways NAME --json`
+
+struct GatewayInfo: Codable, Hashable {
+    var pid: Int
+    var url: String
+}
+
+/// A `tool_call` or `tool_result` event of a gateway (GET /v1/moirai/events).
+struct ToolEvent: Codable, Identifiable, Hashable {
+    var type: String
+    var sequence: Int
+    var time: String
+    var call: Int
+    var conversation: String
+    var model: String
+    var tool: String
+    var arguments: String?
+    var ok: Bool?
+    var seconds: Double?
+    var result: String?
+    var id: Int { sequence }
+
+    /// The line the terminal shows: the clock time, the call's number, the tool and what it was given or answered.
+    var line: String {
+        let clock = time.count >= 19 ? String(time.dropFirst(11).prefix(8)) : time
+        if type == "tool_call" { return "\(clock) > #\(call) \(tool) \(arguments ?? "")" }
+        return String(format: "%@ %@ #%d %@ %.2fs %@", clock, (ok ?? false) ? "ok  " : "FAIL", call, tool, seconds ?? 0,
+                      result ?? "")
+    }
+
+    var failed: Bool { type == "tool_result" && !(ok ?? false) }
+}
+
 // `ananke_dash.py sessions NAME --json`
 
 struct Conversation: Codable, Identifiable, Hashable {
@@ -131,4 +166,68 @@ struct Conversation: Codable, Identifiable, Hashable {
     var reason: String
 
     var stateLabel: String { active ? "open" : (editable ? "editable" : "fixed") }
+}
+
+// `ananke_dash.py models NAME --json`
+
+struct ModelEntry: Codable, Identifiable, Hashable {
+    var name: String
+    var kind: String            // qwen35, sharded or small
+    var repoId: String
+    var revision: String
+    var license: String
+    var licenseUrl: String
+    var repoUrl: String
+    var installed: [String]
+    var precisions: [String]
+    var sizes: [String: Int64]
+    var quantizer: Bool?
+    var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name, kind, revision, license, installed, precisions, sizes, quantizer
+        case repoId = "repo_id"
+        case licenseUrl = "license_url"
+        case repoUrl = "repo_url"
+    }
+
+    var downloadBytes: Int64 { sizes["download"] ?? 0 }
+}
+
+// One line of `ananke_dash.py install NAME MODEL --json`
+
+struct InstallState: Codable, Hashable {
+    var phase: String
+    var phaseName: String
+    var step: Int
+    var steps: Int
+    var label: String
+    var current: Int
+    var total: Int
+    var fraction: Double
+    var overall: Double
+    var seconds: Double
+    var error: String
+    var finished: Bool
+    var cancelled: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case phase, step, steps, label, current, total, fraction, overall, seconds, error, finished, cancelled
+        case phaseName = "phase_name"
+    }
+
+    var line: String {
+        if !error.isEmpty { return "failed: \(error)" }
+        if cancelled { return "cancelled" }
+        if finished { return "done" }
+        var text = phaseName.isEmpty ? "starting" : phaseName
+        if steps > 0 { text += " (\(step)/\(steps))" }
+        if total > 0 {
+            text += ": \(Int((fraction * 100).rounded()))%"
+            if !label.isEmpty { text += " \(label)" }
+        } else if phase == "quantize" && seconds > 0 {
+            text += ": \(Int(seconds)) s"
+        }
+        return text
+    }
 }

@@ -13,6 +13,11 @@
     python3 tools/ananke_dash.py run NAME -- COMMAND [ARGS...]
     python3 tools/ananke_dash.py sessions NAME [--json] [--limit N]
     python3 tools/ananke_dash.py session-prompt NAME ID get|set|clear [--file F | --text T]
+    python3 tools/ananke_dash.py display NAME on|off
+    python3 tools/ananke_dash.py gateways NAME [--json]
+    python3 tools/ananke_dash.py tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]
+    python3 tools/ananke_dash.py models [NAME] [--json]
+    python3 tools/ananke_dash.py install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force]
     python3 tools/ananke_dash.py tui
 """
 from __future__ import annotations
@@ -24,6 +29,7 @@ import sys
 
 from . import api, registry, sessions, settings
 from . import clone as cloning
+from . import install as installing
 
 
 def human(n):
@@ -102,6 +108,107 @@ def _settings_text(view):
     return "\n".join(lines)
 
 
+def _models_text(found):
+    lines = []
+    for item in found:
+        sizes = item.get("sizes") or {}
+        note = "  %.0f GB download" % (sizes["download"] / 1e9) if sizes.get("download") else ""
+        lines.append("%-30s %-9s %-18s %s%s" % (item["name"], ",".join(item["installed"]) or "-",
+                                                 item["license"], item["repo_id"], note))
+    return "\n".join(lines)
+
+
+def _install(args):
+    """Installs a model, drawing the installer's progress, and cancelling it cleanly on Ctrl-C."""
+    import time
+    entry = api.find_model(args.name, args.model)
+    accepted = args.accept_license
+    if not accepted:
+        if not sys.stdin.isatty():
+            raise installing.InstallError("%s is under the %s license (%s): read it, then give --accept-license %s" % (
+                entry["repo_id"], entry["license"], entry["license_url"] or entry["repo_url"], entry["license"]))
+        print("%s is under the %s license." % (entry["repo_id"], entry["license"]))
+        print("  model: %s\n  license: %s" % (entry["repo_url"], entry["license_url"] or entry["repo_url"]))
+        if input("Accept it, for downloading and converting these weights for your own use? [y/N] ").strip().lower() \
+                not in ("y", "yes"):
+            raise installing.InstallError("the license was not accepted")
+        accepted = entry["license"]
+    job = api.start_install(args.name, args.model, args.precision, accepted, args.quantizer, args.force)
+    tty = sys.stderr.isatty() and not args.json
+    last = None
+    try:
+        while job.is_alive():
+            time.sleep(0.5)
+            state = job.state()
+            if args.json:
+                print(json.dumps(state))
+                sys.stdout.flush()
+            elif tty:
+                sys.stderr.write("\r%3d%%  %s\033[K" % (round(100 * state["overall"]), installing.describe(state)[:100]))
+                sys.stderr.flush()
+            else:
+                key = (state["phase"], int(state["fraction"] * 10))    # a line per phase and per tenth of it
+                if key != last:
+                    print(installing.describe(state))
+                    last = key
+    except KeyboardInterrupt:
+        job.cancel()
+        job.join(timeout=60)
+        if tty:
+            sys.stderr.write("\n")
+        print("ananke_dash: cancelled; the partly written files were removed", file=sys.stderr)
+        return 130
+    job.join()
+    state = job.state()
+    if tty:
+        sys.stderr.write("\n")
+    if args.json:
+        print(json.dumps(state))
+    if state["error"]:
+        print("ananke_dash: install failed: %s" % state["error"], file=sys.stderr)
+        return 1
+    if not args.json:
+        print("installed %s into %s" % (args.model, args.name))
+    return 0
+
+
+def _follow_tools(args):
+    """Prints a gateway's tool calls as they arrive, until interrupted (or --count events)."""
+    import os
+    from . import tools
+    url = args.url
+    if not url:
+        running = api.gateways(args.name)
+        if not running:
+            raise registry.RegistryError("no gateway is running against %s (give --url to follow another)" % args.name)
+        url = running[0]["url"]
+    token = os.environ.get(args.token_env) if args.token_env else None
+    if args.token_env and not token:
+        raise settings.SettingsError("%s is not set" % args.token_env)
+    seen = [0]
+
+    def show(name, event):
+        if not tools.is_tool_event(event):
+            return
+        print(json.dumps(event) if args.json else tools.format_event(event))
+        sys.stdout.flush()
+        seen[0] += 1
+        if args.count and seen[0] >= args.count:
+            raise StopIteration
+
+    try:
+        tools.follow(tools.events_url(url, args.conversation), show, token,
+                     opened=lambda response: print("following %s" % url, file=sys.stderr, flush=True))
+    except StopIteration:
+        return 0
+    except KeyboardInterrupt:
+        return 0
+    except OSError as error:
+        print("ananke_dash: cannot follow %s: %s" % (url, getattr(error, "reason", error)), file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--home", help="the directory of the sandbox registry (default ~/.ananke, or $ANANKE_HOME)")
@@ -152,6 +259,30 @@ def main(argv=None):
     session_prompt.add_argument("id")
     session_prompt.add_argument("action", choices=("get", "set", "clear"))
     _text_source(session_prompt)
+    display = sub.add_parser("display", help="switch the realtime tool-call display on or off")
+    display.add_argument("name")
+    display.add_argument("state", choices=("on", "off"))
+    running = sub.add_parser("gateways", help="the gateways running against an installation")
+    running.add_argument("name")
+    running.add_argument("--json", action="store_true")
+    follow = sub.add_parser("tools", help="follow the tool calls of a running gateway as they happen")
+    follow.add_argument("name")
+    follow.add_argument("--url", help="the gateway's URL (default: the first running against the installation)")
+    follow.add_argument("--conversation", help="only this conversation")
+    follow.add_argument("--token-env", metavar="VAR", help="the environment variable that holds the gateway's bearer token")
+    follow.add_argument("--json", action="store_true", help="one JSON event per line")
+    follow.add_argument("--count", type=int, default=0, help="stop after N events (default: until interrupted)")
+    catalog = sub.add_parser("models", help="the models that can be installed, and what is installed")
+    catalog.add_argument("name", nargs="?", default="default", help="the installation (default: default)")
+    catalog.add_argument("--json", action="store_true")
+    fetch = sub.add_parser("install", help="stream a model's weights from Hugging Face into an installation")
+    fetch.add_argument("name", help="the installation")
+    fetch.add_argument("model")
+    fetch.add_argument("--precision", action="append", help="fp16 or q4_k_m for the Qwen models (repeat for both)")
+    fetch.add_argument("--accept-license", metavar="ID", help="the model's license ID, which you have read")
+    fetch.add_argument("--quantizer", help="moirae_quantize, for q4_k_m")
+    fetch.add_argument("--force", action="store_true", help="rebuild files that are already installed")
+    fetch.add_argument("--json", action="store_true", help="one JSON progress state per line")
     args = parser.parse_args(argv)
     if args.home:
         import os
@@ -224,10 +355,33 @@ def main(argv=None):
                 changed = api.set_conversation_prompt(args.name, args.id, text)
                 print("system prompt %s; the next turn replays the conversation" % ("changed" if changed else
                                                                                    "unchanged"))
+        elif args.command == "display":
+            print("tool-call display %s for %s" % ("on" if api.set_tool_display(args.name, args.state == "on") else "off",
+                                                    args.name))
+        elif args.command == "gateways":
+            found = api.gateways(args.name)
+            if args.json:
+                print(json.dumps(found, indent=1))
+            else:
+                for item in found:
+                    print("pid %d  %s" % (item["pid"], item["url"]))
+                if not found:
+                    print("no gateway is running against %s" % args.name)
+        elif args.command == "tools":
+            return _follow_tools(args)
+        elif args.command == "models":
+            found = api.models(args.name)
+            if args.json:
+                print(json.dumps(found, indent=1))
+            else:
+                print(_models_text(found))
+        elif args.command == "install":
+            return _install(args)
         elif args.command == "tui":
             from . import tui
             return tui.run()
-    except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError) as error:
+    except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError,
+            installing.InstallError) as error:
         print("ananke_dash: %s" % error, file=sys.stderr)
         return 1
     return 0

@@ -115,13 +115,13 @@ def build_targets(dims, checkpoint):
     return targets
 
 
-def convert(input_dir, output, chunk_values=32 * 1024 * 1024, progress=None):
+def convert(input_dir, output, chunk_values=32 * 1024 * 1024, progress=None, provider=None):
     """Writes the vision AOT file and returns its VisionDimensions."""
     import struct
 
     input_dir, output = Path(input_dir), Path(output)
     dims = VisionDimensions(text.load_json(input_dir / "config.json"))
-    checkpoint = text.Checkpoint(input_dir)
+    checkpoint = text.Checkpoint(input_dir, provider)
     targets = build_targets(dims, checkpoint)
     offset = text.align_offset(text.HEADER_SIZE + len(targets) * text.TENSOR_ENTRY_SIZE)
     for target in targets:

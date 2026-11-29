@@ -52,3 +52,31 @@ def make_checkpoint(directory):
     (directory / "config.json").write_text(json.dumps(
         {"model_type": "qwen3_5", "tie_word_embeddings": False, "text_config": config}))
     return model.eval()
+
+
+VISION = dict(depth=2, hidden_size=48, intermediate_size=96, num_heads=4, in_channels=3, patch_size=4,
+              spatial_merge_size=2, temporal_patch_size=2, out_hidden_size=32, num_position_embeddings=16)
+
+
+def make_vision_checkpoint(directory):
+    """A random small vision tower in a checkpoint of its own, as model.visual.* tensors (bf16-rounded).
+
+    Returns the Hugging Face vision model, which the NumPy reference and the Metal tower are checked against.
+    """
+    from transformers import Qwen3_5VisionConfig
+    from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel
+
+    torch.manual_seed(11)
+    model = Qwen3_5VisionModel(Qwen3_5VisionConfig(**VISION)).float()
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if name.endswith("norm1.weight") or name.endswith("norm2.weight") or name == "merger.norm.weight":
+                parameter.copy_(1.0 + torch.randn_like(parameter) * 0.1)
+            else:
+                parameter.copy_(torch.randn_like(parameter) * (0.4 if name.endswith("pos_embed.weight") else 0.15))
+            parameter.copy_(parameter.bfloat16().float())
+    state = {"model.visual." + name: tensor.bfloat16().contiguous() for name, tensor in model.state_dict().items()}
+    save_file(state, str(directory / "model.safetensors"), metadata={"format": "pt"})
+    (directory / "config.json").write_text(json.dumps(
+        {"model_type": "qwen3_5", "vision_config": dict(VISION, model_type="qwen3_5")}))
+    return model.eval()

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Convert a Qwen3.5-architecture checkpoint (Qwen3.8-27B) into Moirae FP16 or Q8_0 AOT weights.
 
-The language model only: the vision tower (model.visual.*) and the multi-token-prediction head
-(mtp.*) are not written. Dimensions come from config.json and are checked against the structure the
+The language model only: the vision tower (model.visual.*, which convert_vision_aot.py writes to a
+file of its own) and the multi-token-prediction head (mtp.*) are not written. Dimensions come from config.json and are checked against the structure the
 engine implements, so a small checkpoint of the same architecture converts the same way.
 
 The AOT file holds what the engine reads, not what the checkpoint stores:

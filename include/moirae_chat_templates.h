@@ -114,4 +114,10 @@
     "\x1D""<|im_start|>""\x1A" "\x1E""user\n%s""\x1A" "\x1D""<|im_end|>""\x1A" "\x1E""\n""\x1A" \
     "\x1D""<|im_start|>""\x1A" "\x1E""assistant\n""\x1A" "\x1D""<think>""\x1A" "\x1E""\n""\x1A" "\x03"
 
+/* Qwen3.5-27B: the same without the reasoning-effort system turn. */
+#define MOIRAE_CHAT_TEMPLATE_QWEN3_5_V35 \
+    "\x02" \
+    "\x1D""<|im_start|>""\x1A" "\x1E""user\n%s""\x1A" "\x1D""<|im_end|>""\x1A" "\x1E""\n""\x1A" \
+    "\x1D""<|im_start|>""\x1A" "\x1E""assistant\n""\x1A" "\x1D""<think>""\x1A" "\x1E""\n""\x1A" "\x03"
+
 #endif

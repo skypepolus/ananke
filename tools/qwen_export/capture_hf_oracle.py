@@ -141,6 +141,14 @@ ENGINES = {
         "final answer.<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n<think>\n",
         (248046, 248044),
     ),
+    # Qwen3.5-27B, the earlier model of the same architecture: its template has no system line (and no reasoning
+    # effort), and opens <think> the same way. The input frontend renders Qwen3.8's template, so these oracles are
+    # submitted as raw prompts (metadata "raw_prompt").
+    "qwen3.5": (
+        [],
+        "<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n<think>\n",
+        (248046, 248044),
+    ),
 }
 
 
@@ -191,7 +199,7 @@ def main():
     prefix, layout, stop_ids = ENGINES[args.engine]
     image_arrays = {}
     if args.image:
-        if args.engine != "qwen3_5":
+        if args.engine not in ("qwen3_5", "qwen3.5"):
             raise SystemExit("--image is for the qwen3_5 engine")
         from PIL import Image
         from transformers import AutoImageProcessor
@@ -209,7 +217,7 @@ def main():
         image_arrays = {"pixel_values": processed["pixel_values"].astype(np.float16),
                         "image_grid_thw": grid.astype(np.uint32)}
     elif args.video:
-        if args.engine != "qwen3_5" or not args.video_frames:
+        if args.engine not in ("qwen3_5", "qwen3.5") or not args.video_frames:
             raise SystemExit("--video is for the qwen3_5 engine and needs --video-frames")
         from transformers import AutoProcessor
         from transformers.video_utils import VideoMetadata
@@ -336,6 +344,7 @@ def main():
         "greedy": True,
         "max_new_tokens": args.max_new_tokens,
         "ended_with_eos": ended_with_eos,
+        "raw_prompt": args.engine == "qwen3.5",
     }
     if args.image:
         metadata["image"] = args.image.name

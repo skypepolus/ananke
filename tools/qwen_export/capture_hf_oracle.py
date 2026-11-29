@@ -169,6 +169,10 @@ def main():
     parser.add_argument("--prompt", default="Hello", help="User message text")
     parser.add_argument("--max-new-tokens", type=int, default=16)
     parser.add_argument("--device", choices=("mps", "cpu"), default="mps")
+    parser.add_argument("--image", type=Path,
+                        help="Qwen3.8 only: a picture the prompt asks about, shown before the text; the oracle "
+                             "also keeps its patches (pixel_values) and grid, which the engine test feeds to "
+                             "the vision tower")
     parser.add_argument("--resident-layers", type=int,
                         help="for a model larger than memory: keep this many decoder layers on "
                              "the device and read the rest from the checkpoint on every pass")
@@ -177,7 +181,26 @@ def main():
         raise SystemExit("--max-new-tokens must be 1..512")
 
     prefix, layout, stop_ids = ENGINES[args.engine]
-    if args.engine in MANUAL_PROMPT:
+    image_arrays = {}
+    if args.image:
+        if args.engine != "qwen3_5":
+            raise SystemExit("--image is for the qwen3_5 engine")
+        from PIL import Image
+        from transformers import AutoImageProcessor
+
+        tokenizer = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True)
+        processed = AutoImageProcessor.from_pretrained(args.model_dir, backend="pil")(
+            images=Image.open(args.image).convert("RGB"), return_tensors="np")
+        grid = processed["image_grid_thw"][0]
+        # The chat template writes one <|image_pad|>; the processor makes one per merged patch.
+        rendered = tokenizer.apply_chat_template(
+            [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": args.prompt}]}],
+            add_generation_prompt=True, tokenize=False)
+        rendered = rendered.replace("<|image_pad|>", "<|image_pad|>" * int(np.prod(grid) // 4))
+        prompt_ids = tokenizer(rendered, add_special_tokens=False)["input_ids"]
+        image_arrays = {"pixel_values": processed["pixel_values"].astype(np.float16),
+                        "image_grid_thw": grid.astype(np.uint32)}
+    elif args.engine in MANUAL_PROMPT:
         from tokenizers import Tokenizer
         tokenizer = Tokenizer.from_file(str(args.model_dir / "tokenizer.json"))
         before, after = MANUAL_PROMPT[args.engine]
@@ -203,7 +226,12 @@ def main():
 
     extra = {"attn_implementation": "eager"} if args.engine in EAGER_ATTENTION else {}
     extra.update(MODEL_ARGUMENTS.get(args.engine, {}))
-    if args.resident_layers is None:
+    if args.image:
+        from transformers import AutoModelForImageTextToText
+
+        model = AutoModelForImageTextToText.from_pretrained(
+            args.model_dir, local_files_only=True, dtype=dtype, low_cpu_mem_usage=True).to(args.device).eval()
+    elif args.resident_layers is None:
         model = AutoModelForCausalLM.from_pretrained(
             args.model_dir, local_files_only=True, dtype=dtype,
             low_cpu_mem_usage=True, **extra).to(args.device).eval()
@@ -230,6 +258,14 @@ def main():
                                    past_key_values=past, use_cache=True)
                     past = output.past_key_values
                 last = output.logits[0, -1].float()
+            elif args.image:
+                # The image tokens are marked 1 and the text 0, which is how the model places each in the rotary
+                # embedding; the generated tokens are text.
+                marks = (token_ids == model.config.image_token_id).int()
+                last = model(input_ids=token_ids, use_cache=False, mm_token_type_ids=marks,
+                             pixel_values=torch.from_numpy(image_arrays["pixel_values"]).to(args.device),
+                             image_grid_thw=torch.from_numpy(image_arrays["image_grid_thw"].astype(np.int64))[None]
+                             .to(args.device)).logits[0, -1].float()
             else:
                 last = model(input_ids=token_ids, use_cache=False).logits[0, -1].float()
             best = torch.topk(last, TOP)
@@ -251,7 +287,7 @@ def main():
         prompt_ids=np.asarray(prompt_ids, dtype=np.uint32),
         generated_ids=np.asarray(generated, dtype=np.uint32),
         top_ids=np.asarray(top_ids, dtype=np.uint32),
-        top_logits=np.asarray(top_logits, dtype=np.float32))
+        top_logits=np.asarray(top_logits, dtype=np.float32), **image_arrays)
     metadata = {
         "user_prompt": args.prompt,
         "rendered_prompt": rendered,
@@ -262,6 +298,8 @@ def main():
         "max_new_tokens": args.max_new_tokens,
         "ended_with_eos": ended_with_eos,
     }
+    if args.image:
+        metadata["image"] = args.image.name
     args.output.with_suffix(args.output.suffix + ".json").write_text(
         json.dumps(metadata, indent=2, ensure_ascii=False) + "\n")
     print(f"Captured HF oracle: {args.output}")

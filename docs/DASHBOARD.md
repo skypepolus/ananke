@@ -99,7 +99,7 @@ these files. The dashboard hands them over in the environment (`env`, or `run`, 
 | `MOIRAI_BUILTIN_MCP` | a selection was saved | exactly the listed built-in servers are on; before any selection the gateway's configuration file decides |
 
 Turning a server on is refused while `moirai-<name>` is not installed in `<moirai>/bin` (`make install`, `--force`
-overrides). `timers` needs wake-ups, which only the Python gateway has; the C gateway refuses to start with it on.
+overrides). `timers` brings the gateway's wake-up scheduler with it (`wakeups`), in either gateway.
 
 **Conversations.** `sessions` lists the newest conversations of an attached installation. One can be edited when no
 gateway has it open (the dashboard must be able to take its `conversation.lock`, as a gateway does, and the shared

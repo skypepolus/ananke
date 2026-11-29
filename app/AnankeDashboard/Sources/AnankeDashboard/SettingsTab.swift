@@ -82,7 +82,7 @@ struct SettingsTab: View {
         if !installed { return "moirai-\(server) is not installed: make build/moirai-\(server), then make install" }
         switch server {
         case "clock": return "the date, the time and time-zone conversion"
-        case "timers": return "timers and alarms that wake a conversation (the Python gateway only)"
+        case "timers": return "timers and alarms that wake a conversation"
         default: return "a scratchpad for draft, compare and revise loops"
         }
     }

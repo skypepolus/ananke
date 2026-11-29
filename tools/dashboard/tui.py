@@ -3,14 +3,20 @@
     python3 tools/ananke_dash.py tui
 
 Keys: up/down select, r auto-refresh on/off, i refresh interval, g refresh now, c clone the default installation
-into a sandbox, a attach a sandbox, d detach, f forget, q quit.
+into a sandbox, a attach a sandbox, d detach, f forget, p edit the default system prompt, m turn a built-in MCP server
+on or off, x show how to run a gateway with these settings, s conversations (e edits the system prompt of one that no
+gateway has open), q quit.
 """
 from __future__ import annotations
 
 import curses
+import os
+import shlex
+import subprocess
+import tempfile
 import time
 
-from . import api, procs, registry
+from . import api, procs, registry, sessions, settings
 from . import clone as cloning
 from .cli import human
 
@@ -31,6 +37,9 @@ class State:
         self.message = ""
         self.scanned = 0.0
         self.refreshed = 0.0
+        self.view = "main"          # "main" or "sessions"
+        self.conversations = []
+        self.conversation = 0
 
     def names(self):
         return [e["name"] for e in self.scan["installations"]]
@@ -77,6 +86,55 @@ def _process_lines(node, depth, out, width):
 
 def render(state, width, height):
     """The screen as [(text, attribute)]; attribute is "", "title", "selected", "dim", "warn" or "ok"."""
+    if state.view == "sessions":
+        return _render_sessions(state, width, height)
+    return _render_main(state, width, height)
+
+
+def _footer(state, width, height, lines, keys):
+    body = lines[:max(1, height - 2)]
+    while len(body) < height - 2:
+        body.append(("", ""))
+    body.append((_fit(" " + state.message, width), "warn" if state.message.startswith("!") else "ok"))
+    body.append((_fit(keys, width), "title"))
+    return body
+
+
+def _settings_line(entry):
+    info = entry.get("settings") or {}
+    chosen = ("none on" if not info.get("builtin_mcp") else ", ".join(info["builtin_mcp"])) if info.get("managed") \
+        else "not chosen (the configuration file decides)"
+    return "   system prompt: %s    built-in MCP: %s" % ("set" if info.get("prompt") else "none", chosen)
+
+
+def _render_sessions(state, width, height):
+    entry = state.current()
+    lines = [(_fit(" Conversations of %s (%d shown)" % (entry["name"] if entry else "-", len(state.conversations)),
+                   width), "title"), ("", "")]
+    lines.append((_fit("   %-16s %-8s %4s  %-26s %s" % ("id", "state", "msgs", "model", "title"), width), "dim"))
+    room = max(1, height - 12)
+    first = max(0, min(state.conversation - room + 1, len(state.conversations) - room))
+    for index in range(first, min(len(state.conversations), first + room)):
+        item = state.conversations[index]
+        chosen = index == state.conversation
+        text = "%s %-16s %-8s %4d  %-26s %s" % (">" if chosen else " ", item["id"],
+                                                 "open" if item["active"] else ("editable" if item["editable"] else "fixed"),
+                                                 item["messages"], item["model"][:26], item["title"])
+        lines.append((_fit(text, width), "selected" if chosen else ("" if item["editable"] else "dim")))
+    if not state.conversations:
+        lines.append(("   no conversations", "dim"))
+    lines.append(("", ""))
+    if 0 <= state.conversation < len(state.conversations):
+        item = state.conversations[state.conversation]
+        lines.append((_fit(" system prompt: %s" % (item["system"].replace("\n", " ") or "none"), width), ""))
+        if item["reason"]:
+            lines.append((_fit(" cannot be edited: %s" % item["reason"], width), "warn"))
+        else:
+            lines.append((" e edits it; the next turn replays the conversation into a new engine session", "dim"))
+    return _footer(state, width, height, lines, " up/down select  e edit system prompt  g refresh  q back")
+
+
+def _render_main(state, width, height):
     lines = []
     clock = time.strftime("%H:%M:%S", time.localtime(state.refreshed)) if state.refreshed else "-"
     auto = "auto-refresh %ds" % state.interval if state.auto else "auto-refresh off"
@@ -107,6 +165,7 @@ def render(state, width, height):
         elif entry["state"] == "detached":
             lines.append(("   detached: press a to attach it again, f to forget it", "dim"))
         moirae = entry.get("moirae")
+        lines.append((_fit(_settings_line(entry), width), ""))
         if moirae:
             lines.append((_fit("   models (%s, %d session(s), %d conversation(s))" % (
                 moirae["path"], moirae["sessions"], entry["moirai"]["conversations"]), width), "dim"))
@@ -128,13 +187,8 @@ def render(state, width, height):
                 _process_lines(root, 2, lines, width)
         else:
             lines.append(("   no process runs here", "dim"))
-    body = lines[:max(1, height - 2)]
-    while len(body) < height - 2:
-        body.append(("", ""))
-    body.append((_fit(" " + state.message, width), "warn" if state.message.startswith("!") else "ok"))
-    body.append((_fit(" up/down select  r auto  i interval  g refresh  c clone  a attach  d detach  f forget  q quit",
-                      width), "title"))
-    return body
+    return _footer(state, width, height, lines,
+                   " r auto  i interval  c clone  a attach  d detach  f forget  p prompt  m mcp  s convs  x run  q quit")
 
 
 def _prompt(screen, label, default=""):
@@ -205,7 +259,83 @@ def _act(state, screen, key):
                 api.forget_sandbox(entry["name"])
                 state.message = "forgot %s" % entry["name"]
                 state.refresh(force=True)
-    except (registry.RegistryError, cloning.CloneError, OSError) as error:
+        elif key == ord("p") and entry is not None:
+            old = api.settings_view(entry["name"], state.home)["prompt"]
+            new = _edit_text(screen, old)
+            if new != old:
+                state.message = ("default system prompt saved for %s; new conversations get it" if
+                                 api.set_default_prompt(entry["name"], new, state.home) else
+                                 "default system prompt of %s removed") % entry["name"]
+                state.read_scan()
+            else:
+                state.message = "system prompt unchanged"
+        elif key == ord("m") and entry is not None:
+            view = api.settings_view(entry["name"], state.home)
+            answer = _prompt(screen, "toggle built-in MCP: c clock, t timers, r reflection:")[:1].lower()
+            server = {"c": "clock", "t": "timers", "r": "reflection"}.get(answer)
+            if server is None:
+                return
+            api.set_builtin_mcp(entry["name"], {server: not view["builtin_mcp"][server]["on"]}, home=state.home)
+            state.message = "%s is now %s for %s (a gateway reads this when it starts)" % (
+                server, "off" if view["builtin_mcp"][server]["on"] else "on", entry["name"])
+            state.read_scan()
+        elif key == ord("x") and entry is not None:
+            api.gateway_environment(entry["name"], state.home)
+            state.message = "run: ananke_dash.py run %s -- moirai --config FILE   (or python -m moirai ...)" % entry["name"]
+        elif key == ord("s") and entry is not None:
+            state.conversations = api.conversations(entry["name"], 200, state.home)
+            state.conversation = 0
+            state.view = "sessions"
+            state.message = ""
+    except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError, OSError) as error:
+        state.message = "! %s" % error
+
+
+def _edit_text(screen, text):
+    """Lets the user edit `text` in $VISUAL or $EDITOR (vi when neither is set) and returns the result."""
+    editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi")
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8", delete=False) as handle:
+        handle.write(text)
+    try:
+        curses.def_prog_mode()
+        curses.endwin()
+        try:
+            status = subprocess.call(editor + [handle.name])
+        finally:
+            curses.reset_prog_mode()
+            screen.refresh()
+        if status != 0:
+            raise settings.SettingsError("the editor exited with status %d; nothing was changed" % status)
+        with open(handle.name, encoding="utf-8") as source:
+            return source.read()
+    except (OSError, UnicodeDecodeError) as error:
+        raise settings.SettingsError("cannot use the editor: %s" % error)
+    finally:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+
+
+def _act_session(state, screen):
+    """e in the conversation list: edit the selected conversation's system prompt."""
+    entry = state.current()
+    if not (0 <= state.conversation < len(state.conversations)):
+        return
+    item = state.conversations[state.conversation]
+    try:
+        if not item["editable"]:
+            state.message = "! cannot be edited: %s" % item["reason"]
+            return
+        old = api.conversation_prompt(entry["name"], item["id"], state.home)
+        new = _edit_text(screen, old)
+        if new == old:
+            state.message = "system prompt unchanged"
+        else:
+            api.set_conversation_prompt(entry["name"], item["id"], new, state.home)
+            state.message = "changed; the next turn of %s replays the conversation" % item["id"]
+        state.conversations = api.conversations(entry["name"], 200, state.home)
+    except (registry.RegistryError, settings.SettingsError, sessions.SessionError, OSError) as error:
         state.message = "! %s" % error
 
 
@@ -241,6 +371,24 @@ def _main(screen, home):
         screen.refresh()
         screen.timeout(int(state.interval * 1000) if state.auto else -1)
         key = screen.getch()
+        if state.view == "sessions":
+            if key in (ord("q"), 27):
+                state.view = "main"
+                state.message = ""
+            elif key in (curses.KEY_UP, ord("k")):
+                state.conversation = max(0, state.conversation - 1)
+            elif key in (curses.KEY_DOWN, ord("j")):
+                state.conversation = min(len(state.conversations) - 1, state.conversation + 1)
+            elif key == ord("e"):
+                _act_session(state, screen)
+            elif key == ord("g"):
+                entry = state.current()
+                try:
+                    state.conversations = api.conversations(entry["name"], 200, state.home)
+                    state.message = "refreshed"
+                except (registry.RegistryError, OSError) as error:
+                    state.message = "! %s" % error
+            continue
         if key in (ord("q"), 27):
             return 0
         if key == -1:
@@ -258,7 +406,7 @@ def _main(screen, home):
         elif key == ord("g"):
             state.refresh(force=True)
             state.message = "refreshed"
-        elif key in (ord("c"), ord("a"), ord("d"), ord("f")):
+        elif key in (ord("c"), ord("a"), ord("d"), ord("f"), ord("p"), ord("m"), ord("x"), ord("s")):
             _act(state, screen, key)
         elif key == curses.KEY_RESIZE:
             pass

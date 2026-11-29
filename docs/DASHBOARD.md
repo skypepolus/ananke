@@ -3,8 +3,9 @@
 A terminal and a native macOS window over one core (`tools/dashboard/`). They show the default installation
 (`~/.moirae`, `~/.moirai`) and the sandboxes registered under `~/.ananke/`, and manage the sandboxes.
 
-Phase 1 (this document) covers the registry, attach and detach, cloning, and process-tree memory. System prompts and
-built-in MCP switches (phase 2), and realtime tool calls and streaming AOT installation (phase 3) are not built yet.
+Phases 1 and 2 are built: the registry, attach and detach, cloning, process-tree memory, the default system prompt,
+the system prompt of idle conversations, and the built-in MCP selection. Realtime tool calls and streaming AOT
+installation (phase 3) are not built yet.
 
 ## Running
 
@@ -31,6 +32,13 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `attach PATH [--name NAME] [--force]` | register a sandbox (or attach a detached one again) |
 | `detach NAME [--force]` | mark a sandbox detached; refused while its processes run, unless `--force` |
 | `forget NAME` | remove the registration |
+| `settings NAME [--json]` | the default system prompt, built-in MCP selection and gateway environment |
+| `prompt NAME get\|set\|clear [--file F \| --text T]` | the default system prompt (`set` reads standard input when piped) |
+| `mcp NAME on\|off SERVER... [--force]` | built-in MCP servers: `clock`, `timers`, `reflection` |
+| `env NAME [--json]` | the variables that point a gateway at the installation, as `export` lines |
+| `run NAME -- COMMAND...` | run a command (a gateway) in that environment |
+| `sessions NAME [--json] [--limit N]` | the newest conversations and which can be edited |
+| `session-prompt NAME ID get\|set\|clear [--file F \| --text T]` | the system prompt of one conversation |
 | `tui` | the terminal dashboard |
 
 `--home DIR` (or `$ANANKE_HOME`) replaces `~/.ananke`. Failures print `ananke_dash: <reason>` and exit 1.
@@ -67,8 +75,44 @@ grouped into trees under their gateway and attributed to an installation by `--s
 `session/`) or by `MOIRAE_PATH` in their environment; processes with neither belong to the default installation. The
 terminal rereads processes at the chosen interval and the trees every 20 s.
 
+## Settings and conversations (phase 2)
+
+Settings belong to an installation, named `default` or by its sandbox, and are kept beside the registry, never in it:
+
+```text
+~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
+~/.ananke/settings/<name>.system.txt    the default system prompt
+```
+
+A clone starts with a copy of the default's settings; forgetting a sandbox leaves its settings. Neither gateway reads
+these files. The dashboard hands them over in the environment (`env`, or `run`, which starts a command with it):
+
+| Variable | Set when | Effect (moirai/README.md, "Settings from the ananke dashboard") |
+| --- | --- | --- |
+| `MOIRAE_PATH`, `MOIRAI_PATH` | always | the installation's trees |
+| `MOIRAI_DEFAULT_SYSTEM_FILE` | a prompt is set | opens every new managed conversation that has no system message; read per conversation, so an edit applies at once |
+| `MOIRAI_BUILTIN_MCP` | a selection was saved | exactly the listed built-in servers are on; before any selection the gateway's configuration file decides |
+
+Turning a server on is refused while `moirai-<name>` is not installed in `<moirai>/bin` (`make install`, `--force`
+overrides). `timers` needs wake-ups, which only the Python gateway has; the C gateway refuses to start with it on.
+
+**Conversations.** `sessions` lists the newest conversations of an attached installation. One can be edited when no
+gateway has it open (the dashboard must be able to take its `conversation.lock`, as a gateway does, and the shared
+lock on the session store) and when it can be replayed: closed cleanly, no unfinished turn, replayable, no tool calls
+and no control tokens except the reasoning markers. An edit rewrites the first message (inserts, replaces or, for
+blank text, removes the system message) and clears the revision and digest of the conversation's engine links, so the
+next turn replays the whole conversation into a new engine session; that costs as much as reading it again. The
+dashboard never edits a conversation a gateway is using, and a gateway never sees a half-written record (the file is
+replaced atomically).
+
+In the terminal: `p` edits the default prompt in `$VISUAL` or `$EDITOR` (`vi` otherwise), `m` toggles a built-in
+server, `s` opens the conversation list (`e` edits one, `q` returns), `x` shows the `run` command. In the window the
+Settings and Conversations tabs do the same, with a field for the prompt and a copy button for the environment.
+
 ## Tests
 
-`tests/test_dashboard.py` (part of `make test`) covers the TOML codec (against `tomllib` where available), the
-registry, scanning, cloning, process attribution with fake `ps` and `footprint` output, the command line and the
-terminal rendering.
+`tests/test_dashboard.py` and `tests/test_dashboard_settings.py` (part of `make test`) cover the TOML codec (against
+`tomllib` where available), the registry, scanning, cloning, process attribution with fake `ps` and `footprint`
+output, the command line, the terminal rendering, the settings and the conversation edits (locks, refusals, links). The
+moirai tests `DefaultSystemTests` and `DashboardEditTests` (in `tests/test_gateway.py`) run against both gateways to
+check that they apply the prompt, accept an edited conversation and replay it.

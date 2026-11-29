@@ -65,4 +65,16 @@ struct Backend {
         if !processes { arguments.append("--no-processes") }
         return try JSONDecoder().decode(Snapshot.self, from: try await run(arguments))
     }
+
+    func settings(_ name: String) async throws -> InstallationSettings {
+        try JSONDecoder().decode(InstallationSettings.self, from: try await run(["settings", name, "--json"]))
+    }
+
+    func conversations(_ name: String) async throws -> [Conversation] {
+        try JSONDecoder().decode([Conversation].self, from: try await run(["sessions", name, "--json", "--limit", "200"]))
+    }
+
+    func conversationPrompt(_ name: String, id: String) async throws -> String {
+        String(decoding: try await run(["session-prompt", name, id, "get"]), as: UTF8.self)
+    }
 }

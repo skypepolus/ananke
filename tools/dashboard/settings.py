@@ -1,0 +1,169 @@
+"""Per-installation settings the dashboard owns: the default system prompt and the built-in MCP servers.
+
+They live beside the sandbox registry, never in it (the registry reads only `~/.ananke/*.toml`):
+
+    ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
+    ~/.ananke/settings/<name>.system.txt    the default system prompt (absent: none)
+
+`<name>` is `default` for the default installation or a sandbox's name. The gateways read them from their
+environment, which `environment()` builds: MOIRAI_DEFAULT_SYSTEM_FILE points at the prompt file, so an edit applies
+to the next new conversation of a running gateway, and MOIRAI_BUILTIN_MCP lists the built-in servers that are on
+(moirai/settings.py and moirai/src/settings.c define both). A `[builtin_mcp]` section that was never written leaves
+MOIRAI_BUILTIN_MCP unset, which leaves a gateway's configuration file alone.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from . import registry, tomlio
+
+BUILTIN = ("clock", "timers", "reflection")
+MAX_PROMPT_BYTES = 64 * 1024
+DEFAULT = "default"
+
+
+class SettingsError(Exception):
+    pass
+
+
+def directory():
+    return registry.home() / "settings"
+
+
+def check_name(name):
+    if name != DEFAULT:
+        registry.check_name(name)
+    return name
+
+
+def toml_path(name):
+    return directory() / (check_name(name) + ".toml")
+
+
+def prompt_path(name):
+    return directory() / (check_name(name) + ".system.txt")
+
+
+def _write(path, data):
+    """Writes bytes to `path` privately and atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as target:
+        target.write(data)
+        target.flush()
+        os.fsync(target.fileno())
+    os.replace(temporary, path)
+
+
+def load(name):
+    """{"managed": bool, "builtin_mcp": {server: bool}}; `managed` is whether the selection was ever saved."""
+    selection = {server: False for server in BUILTIN}
+    managed = False
+    try:
+        data = tomlio.loads(toml_path(name).read_text(encoding="utf-8"))
+    except (OSError, tomlio.TomlError):
+        data = {}
+    section = data.get("builtin_mcp")
+    if isinstance(section, dict):
+        managed = True
+        for server in BUILTIN:
+            selection[server] = section.get(server) is True
+    return {"managed": managed, "builtin_mcp": selection}
+
+
+def installed(moirai_root):
+    """Which built-in MCP programs `make install` has put in <moirai>/bin."""
+    bin_dir = Path(moirai_root) / "bin"
+    return {server: os.access(bin_dir / ("moirai-" + server), os.X_OK) and (bin_dir / ("moirai-" + server)).is_file()
+            for server in BUILTIN}
+
+
+def set_builtin(name, changes, moirai_root=None, force=False):
+    """Turns built-in servers on or off (`changes` is {server: bool}) and returns the new selection.
+
+    Turning one on is refused while its program is not installed, unless `force`.
+    """
+    unknown = [server for server in changes if server not in BUILTIN]
+    if unknown:
+        raise SettingsError("unknown built-in MCP server %s (known: %s)" % (", ".join(unknown), ", ".join(BUILTIN)))
+    if moirai_root is not None and not force:
+        present = installed(moirai_root)
+        for server, on in changes.items():
+            if on and not present[server]:
+                raise SettingsError("%s is not installed under %s/bin (make build/moirai-%s, then make install)"
+                                    % ("moirai-" + server, moirai_root, server))
+    current = load(name)["builtin_mcp"]
+    current.update(changes)
+    _write(toml_path(name), tomlio.dumps({"builtin_mcp": current}).encode("utf-8"))
+    return current
+
+
+def get_prompt(name):
+    try:
+        return prompt_path(name).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeDecodeError) as error:
+        raise SettingsError("cannot read the system prompt: %s" % error)
+
+
+def check_prompt(text):
+    if not isinstance(text, str):
+        raise SettingsError("a system prompt is text")
+    try:
+        data = text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise SettingsError("a system prompt must be valid Unicode text")
+    if len(data) > MAX_PROMPT_BYTES:
+        raise SettingsError("a system prompt is at most %d bytes (this one has %d)" % (MAX_PROMPT_BYTES, len(data)))
+    return data
+
+
+def set_prompt(name, text):
+    """Saves the default system prompt; blank text removes it. Returns whether one is set now."""
+    data = check_prompt(text)
+    path = prompt_path(name)
+    if not text.strip(" \t\r\n"):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return False
+    _write(path, data)
+    return True
+
+
+def has_prompt(name):
+    try:
+        return bool(prompt_path(name).read_text(encoding="utf-8").strip(" \t\r\n"))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def environment(name, moirae_root, moirai_root):
+    """The environment that points a gateway at this installation and applies its settings."""
+    result = {"MOIRAE_PATH": str(moirae_root), "MOIRAI_PATH": str(moirai_root)}
+    if has_prompt(name):
+        result["MOIRAI_DEFAULT_SYSTEM_FILE"] = str(prompt_path(name))
+    state = load(name)
+    if state["managed"]:
+        result["MOIRAI_BUILTIN_MCP"] = ",".join(server for server in BUILTIN if state["builtin_mcp"][server])
+    return result
+
+
+def summary(name):
+    state = load(name)
+    return {"prompt": has_prompt(name), "managed": state["managed"],
+            "builtin_mcp": [server for server in BUILTIN if state["builtin_mcp"][server]]}
+
+
+def copy(source, target):
+    """Copies one installation's settings to another's (a clone starts with its source's)."""
+    for path_of in (toml_path, prompt_path):
+        try:
+            data = path_of(source).read_bytes()
+        except OSError:
+            continue
+        _write(path_of(target), data)

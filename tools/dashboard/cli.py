@@ -6,15 +6,23 @@
     python3 tools/ananke_dash.py attach PATH [--name NAME] [--force]
     python3 tools/ananke_dash.py detach NAME [--force]
     python3 tools/ananke_dash.py forget NAME
+    python3 tools/ananke_dash.py settings NAME [--json]
+    python3 tools/ananke_dash.py prompt NAME get|set|clear [--file F | --text T]
+    python3 tools/ananke_dash.py mcp NAME on|off SERVER... [--force]
+    python3 tools/ananke_dash.py env NAME [--json]
+    python3 tools/ananke_dash.py run NAME -- COMMAND [ARGS...]
+    python3 tools/ananke_dash.py sessions NAME [--json] [--limit N]
+    python3 tools/ananke_dash.py session-prompt NAME ID get|set|clear [--file F | --text T]
     python3 tools/ananke_dash.py tui
 """
 from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import sys
 
-from . import api, registry
+from . import api, registry, sessions, settings
 from . import clone as cloning
 
 
@@ -61,6 +69,39 @@ def _tree_text(data):
     return "\n".join(lines) or "no Moirae or Moirai process is running"
 
 
+def _text_source(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--file", help="read the text from this file (with `set`; default: standard input)")
+    group.add_argument("--text", help="the text itself (with `set`)")
+
+
+def _text(args):
+    """The prompt text for `set`: --text, --file, or standard input when it is piped."""
+    if args.text is not None:
+        return args.text
+    if args.file:
+        try:
+            with open(args.file, encoding="utf-8") as source:
+                return source.read()
+        except (OSError, UnicodeDecodeError) as error:
+            raise settings.SettingsError("cannot read %s: %s" % (args.file, error))
+    if sys.stdin.isatty():
+        raise settings.SettingsError("give --text or --file, or pipe the text in")
+    return sys.stdin.read()
+
+
+def _settings_text(view):
+    lines = ["%s" % view["name"], "  system prompt: %s" % (
+        "%d characters in %s" % (len(view["prompt"]), view["prompt_file"]) if view["prompt"].strip() else "none")]
+    lines.append("  built-in MCP (%s):" % ("chosen" if view["managed"] else "not chosen: the configuration file decides"))
+    for server, info in view["builtin_mcp"].items():
+        lines.append("    %-11s %-3s %s" % (server, "on" if info["on"] else "off",
+                                            "" if info["installed"] else "(program not installed)"))
+    lines.append("  environment:")
+    lines += ["    %s=%s" % item for item in view["environment"].items()]
+    return "\n".join(lines)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--home", help="the directory of the sandbox registry (default ~/.ananke, or $ANANKE_HOME)")
@@ -84,6 +125,33 @@ def main(argv=None):
     forget = sub.add_parser("forget", help="remove a sandbox's registration (its files stay)")
     forget.add_argument("name")
     sub.add_parser("tui", help="the terminal dashboard")
+    show = sub.add_parser("settings", help="the system prompt, built-in MCP selection and gateway environment")
+    show.add_argument("name")
+    show.add_argument("--json", action="store_true")
+    prompt = sub.add_parser("prompt", help="the default system prompt copied into new conversations")
+    prompt.add_argument("name")
+    prompt.add_argument("action", choices=("get", "set", "clear"))
+    _text_source(prompt)
+    mcp = sub.add_parser("mcp", help="turn built-in MCP servers on or off")
+    mcp.add_argument("name")
+    mcp.add_argument("action", choices=("on", "off"))
+    mcp.add_argument("servers", nargs="+", metavar="SERVER", help="one of: " + ", ".join(settings.BUILTIN))
+    mcp.add_argument("--force", action="store_true", help="even if the program is not installed")
+    env = sub.add_parser("env", help="the variables that point a gateway at an installation")
+    env.add_argument("name")
+    env.add_argument("--json", action="store_true")
+    run = sub.add_parser("run", help="run a command (a gateway) in an installation's environment")
+    run.add_argument("name")
+    run.add_argument("words", nargs=argparse.REMAINDER, metavar="-- COMMAND", help="the command and its arguments")
+    listing = sub.add_parser("sessions", help="the conversations of an installation")
+    listing.add_argument("name")
+    listing.add_argument("--json", action="store_true")
+    listing.add_argument("--limit", type=int, default=100, help="the newest N (0: all)")
+    session_prompt = sub.add_parser("session-prompt", help="the system prompt of one conversation that no gateway has open")
+    session_prompt.add_argument("name")
+    session_prompt.add_argument("id")
+    session_prompt.add_argument("action", choices=("get", "set", "clear"))
+    _text_source(session_prompt)
     args = parser.parse_args(argv)
     if args.home:
         import os
@@ -113,10 +181,53 @@ def main(argv=None):
             print(json.dumps(api.detach_sandbox(args.name, args.force).to_dict()))
         elif args.command == "forget":
             print(json.dumps(api.forget_sandbox(args.name).to_dict()))
+        elif args.command == "settings":
+            view = api.settings_view(args.name)
+            if args.json:
+                print(json.dumps(view, indent=1))
+            else:
+                print(_settings_text(view))
+        elif args.command == "prompt":
+            if args.action == "get":
+                sys.stdout.write(api.settings_view(args.name)["prompt"])
+            else:
+                text = "" if args.action == "clear" else _text(args)
+                print("system prompt %s" % ("set" if api.set_default_prompt(args.name, text) else "cleared"))
+        elif args.command == "mcp":
+            changes = {server: args.action == "on" for server in args.servers}
+            selection = api.set_builtin_mcp(args.name, changes, args.force)
+            print("built-in MCP: " + (", ".join(s for s in settings.BUILTIN if selection[s]) or "none"))
+        elif args.command == "env":
+            variables = api.gateway_environment(args.name)
+            if args.json:
+                print(json.dumps(variables, indent=1))
+            else:
+                for key, value in variables.items():
+                    print("export %s=%s" % (key, shlex.quote(value)))
+        elif args.command == "run":
+            api.run_gateway(args.name, args.words[1:] if args.words[:1] == ["--"] else args.words)
+        elif args.command == "sessions":
+            found = api.conversations(args.name, args.limit)
+            if args.json:
+                print(json.dumps(found, indent=1))
+            else:
+                for item in found:
+                    print("%s  %-8s %3d msg  %-28s %s%s" % (
+                        item["id"], "open" if item["active"] else ("editable" if item["editable"] else "fixed"),
+                        item["messages"], item["model"][:28], item["title"],
+                        "" if item["editable"] else "   [%s]" % item["reason"]))
+        elif args.command == "session-prompt":
+            if args.action == "get":
+                sys.stdout.write(api.conversation_prompt(args.name, args.id))
+            else:
+                text = "" if args.action == "clear" else _text(args)
+                changed = api.set_conversation_prompt(args.name, args.id, text)
+                print("system prompt %s; the next turn replays the conversation" % ("changed" if changed else
+                                                                                   "unchanged"))
         elif args.command == "tui":
             from . import tui
             return tui.run()
-    except (registry.RegistryError, cloning.CloneError) as error:
+    except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError) as error:
         print("ananke_dash: %s" % error, file=sys.stderr)
         return 1
     return 0

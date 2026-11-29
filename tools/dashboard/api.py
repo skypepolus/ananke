@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from . import clone as cloning
-from . import procs, registry, scan
+from . import procs, registry, scan, sessions, settings
 
 
 def default_install(home=None):
@@ -45,7 +45,7 @@ def snapshot(home=None, with_processes=True, measure=True, files=False):
         state = "default" if sandbox is None else _state(sandbox)
         entry = {"name": name, "state": state, "path": str(paths["moirae"]) if sandbox is None else str(sandbox.path),
                  "cloned_from": "" if sandbox is None else sandbox.cloned_from,
-                 "created": "" if sandbox is None else sandbox.created}
+                 "created": "" if sandbox is None else sandbox.created, "settings": settings.summary(name)}
         if state in ("default", "attached"):
             entry.update(scan.installation(paths["moirae"], paths["moirai"]))
             if not files:
@@ -75,7 +75,9 @@ def processes_busy(name, home=None):
 
 def clone_default(name, destination, progress=None, home=None):
     paths = default_install(home)
-    return cloning.clone(paths["moirae"], paths["moirai"], destination, name, progress=progress)
+    summary = cloning.clone(paths["moirae"], paths["moirai"], destination, name, progress=progress)
+    settings.copy(settings.DEFAULT, name)    # a clone starts with the default's system prompt and MCP selection
+    return summary
 
 
 def attach_sandbox(path, name=None, force=False):
@@ -93,3 +95,71 @@ def detach_sandbox(name, force=False, home=None):
 
 def forget_sandbox(name):
     return registry.forget(name)
+
+
+# ---- settings, gateway environment, conversations -------------------------------------------------------------
+
+def _paths(name, home=None):
+    trees = installations(home)
+    if name not in trees:
+        raise registry.RegistryError("no sandbox named %s is registered" % name)
+    return trees[name]
+
+
+def settings_view(name, home=None):
+    """What the dashboard shows and edits for one installation."""
+    paths = _paths(name, home)
+    state = settings.load(name)
+    present = settings.installed(paths["moirai"])
+    return {"name": name, "prompt": settings.get_prompt(name), "prompt_file": str(settings.prompt_path(name)),
+            "max_prompt_bytes": settings.MAX_PROMPT_BYTES, "managed": state["managed"],
+            "builtin_mcp": {server: {"on": state["builtin_mcp"][server], "installed": present[server]}
+                            for server in settings.BUILTIN},
+            "environment": settings.environment(name, paths["moirae"], paths["moirai"])}
+
+
+def set_default_prompt(name, text, home=None):
+    _paths(name, home)
+    return settings.set_prompt(name, text)
+
+
+def set_builtin_mcp(name, changes, force=False, home=None):
+    paths = _paths(name, home)
+    return settings.set_builtin(name, changes, paths["moirai"], force)
+
+
+def gateway_environment(name, home=None):
+    """The variables that run a gateway against installation `name` with its settings (only an attached
+    sandbox, or the default, can run one)."""
+    paths = _paths(name, home)
+    if name != settings.DEFAULT:
+        sandbox = registry.get(name)
+        if _state(sandbox) != "attached":
+            raise registry.RegistryError("%s is %s; attach it first" % (name, _state(sandbox)))
+    return settings.environment(name, paths["moirae"], paths["moirai"])
+
+
+def run_gateway(name, command, home=None):
+    """Replaces this process with `command`, run in the environment of installation `name`."""
+    if not command:
+        raise registry.RegistryError("no command to run")
+    environment = dict(os.environ, **gateway_environment(name, home))
+    try:
+        os.execvpe(command[0], command, environment)
+    except OSError as error:
+        raise registry.RegistryError("cannot run %s: %s" % (command[0], error))
+
+
+def conversations(name, limit=100, home=None):
+    paths = _paths(name, home)
+    if name != settings.DEFAULT and _state(registry.get(name)) != "attached":
+        raise registry.RegistryError("%s is not attached" % name)
+    return sessions.conversations(paths["moirai"], limit)
+
+
+def conversation_prompt(name, session_id, home=None):
+    return sessions.get_system(_paths(name, home)["moirai"], session_id)
+
+
+def set_conversation_prompt(name, session_id, text, home=None):
+    return sessions.set_system(_paths(name, home)["moirai"], session_id, text)

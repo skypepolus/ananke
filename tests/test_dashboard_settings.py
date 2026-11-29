@@ -1,0 +1,326 @@
+import fcntl
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+from dashboard import api, cli, registry, sessions, settings  # noqa: E402
+from test_dashboard import HomeCase, make_installation  # noqa: E402
+
+ID = "00000000000000AB"
+
+
+def conversation(moirai_root, session_id=ID, messages=None, **fields):
+    """Writes a conversation record the way the gateways do (a private directory and files)."""
+    directory = Path(moirai_root) / "session" / session_id
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    os.chmod(Path(moirai_root) / "session", 0o700)
+    os.chmod(directory, 0o700)
+    data = {"version": 1, "id": session_id, "title": None, "complete": True, "pending": False,
+            "pending_user": None, "replayable": True, "status": "clean", "links": [
+                {"id": "00000000000000CD", "identity": {"model": "m", "config_hash": "0" * 64, "engine_root": "/x"},
+                 "revision": 4, "digest": "a" * 64}],
+            "messages": messages if messages is not None else [
+                {"role": "system", "content": "Old prompt."}, {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello", "controls": ["think"], "segments": []},
+                {"role": "user", "content": "again"}]}
+    data.update(fields)
+    path = directory / "conversation.json"
+    path.write_text(json.dumps(data))
+    os.chmod(path, 0o600)
+    return path
+
+
+class SettingsTest(HomeCase):
+    def test_prompt_round_trip_and_limits(self):
+        self.assertFalse(settings.has_prompt("default"))
+        self.assertTrue(settings.set_prompt("default", "Be brief.\nAnswer in French.\n"))
+        self.assertEqual(settings.get_prompt("default"), "Be brief.\nAnswer in French.\n")
+        mode = stat.S_IMODE(os.stat(settings.prompt_path("default")).st_mode)
+        self.assertEqual(mode & 0o077, 0)
+        self.assertFalse(settings.set_prompt("default", " \n\t"))        # blank removes it
+        self.assertFalse(settings.prompt_path("default").exists())
+        self.assertFalse(settings.set_prompt("default", ""))           # and removing nothing is fine
+        settings.set_prompt("default", "x" * settings.MAX_PROMPT_BYTES)
+        with self.assertRaisesRegex(settings.SettingsError, "at most"):
+            settings.set_prompt("default", "x" * (settings.MAX_PROMPT_BYTES + 1))
+        with self.assertRaisesRegex(settings.SettingsError, "Unicode"):
+            settings.set_prompt("default", "bad \ud800")
+        with self.assertRaises(registry.RegistryError):
+            settings.prompt_path("../escape")
+
+    def test_environment_follows_what_was_saved(self):
+        moirae, moirai = Path("/m1"), Path("/m2")
+        self.assertEqual(settings.environment("default", moirae, moirai), {"MOIRAE_PATH": "/m1", "MOIRAI_PATH": "/m2"})
+        settings.set_prompt("default", "Hi")
+        settings.set_builtin("default", {"reflection": True, "clock": True})
+        environment = settings.environment("default", moirae, moirai)
+        self.assertEqual(environment["MOIRAI_BUILTIN_MCP"], "clock,reflection")
+        self.assertEqual(Path(environment["MOIRAI_DEFAULT_SYSTEM_FILE"]), settings.prompt_path("default"))
+        settings.set_builtin("default", {"reflection": False, "clock": False})
+        self.assertEqual(settings.environment("default", moirae, moirai)["MOIRAI_BUILTIN_MCP"], "")
+
+    def test_turning_on_needs_the_program(self):
+        moirae, moirai = make_installation(self.root / "tree")
+        with self.assertRaisesRegex(settings.SettingsError, "moirai-clock is not installed"):
+            settings.set_builtin("default", {"clock": True}, moirai)
+        self.assertFalse(settings.load("default")["managed"])
+        program = moirai / "bin" / "moirai-clock"
+        program.write_text("#!/bin/sh\n")
+        program.chmod(0o755)
+        self.assertEqual(settings.installed(moirai), {"clock": True, "timers": False, "reflection": False})
+        self.assertTrue(settings.set_builtin("default", {"clock": True}, moirai)["clock"])
+        settings.set_builtin("default", {"timers": True}, moirai, force=True)
+        with self.assertRaisesRegex(settings.SettingsError, "unknown"):
+            settings.set_builtin("default", {"weather": True})
+
+    def test_a_clone_starts_with_the_defaults_settings(self):
+        settings.set_prompt("default", "Shared prompt")
+        settings.set_builtin("default", {"clock": True})
+        settings.copy("default", "box")
+        self.assertEqual(settings.get_prompt("box"), "Shared prompt")
+        self.assertTrue(settings.load("box")["builtin_mcp"]["clock"])
+        settings.set_prompt("box", "Own prompt")
+        self.assertEqual(settings.get_prompt("default"), "Shared prompt")
+
+    def test_the_registry_does_not_mistake_settings_for_sandboxes(self):
+        settings.set_builtin("default", {"clock": True})
+        settings.set_prompt("default", "x")
+        self.assertEqual(registry.sandboxes(), [])
+
+
+class SessionsTest(HomeCase):
+    def setUp(self):
+        super().setUp()
+        self.moirai = self.root / "moirai"
+
+    def test_listing_says_what_can_be_edited(self):
+        conversation(self.moirai)
+        conversation(self.moirai, "00000000000000AC", status="active")
+        conversation(self.moirai, "00000000000000AD", messages=[
+            {"role": "user", "content": "q"}, {"role": "assistant", "content": "a", "controls": ["<tool_call>"],
+                                               "tool_events": [{"name": "n", "arguments": {}, "result": {}}]}])
+        conversation(self.moirai, "00000000000000AE", replayable=False)
+        found = {c["id"]: c for c in sessions.conversations(self.moirai)}
+        self.assertEqual(len(found), 4)
+        self.assertTrue(found[ID]["editable"])
+        self.assertEqual((found[ID]["system"], found[ID]["model"], found[ID]["messages"]), ("Old prompt.", "m", 4))
+        self.assertEqual(found[ID]["title"], "hi")
+        self.assertIn("not closed", found["00000000000000AC"]["reason"])
+        self.assertIn("tool calls", found["00000000000000AD"]["reason"])
+        self.assertIn("replayed", found["00000000000000AE"]["reason"])
+        self.assertEqual(len(sessions.conversations(self.moirai, limit=2)), 2)
+
+    def test_an_open_conversation_is_reported_and_refused(self):
+        path = conversation(self.moirai)
+        lock = os.open(path.parent / "conversation.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        listed = sessions.conversations(self.moirai)[0]
+        self.assertTrue(listed["active"])
+        self.assertFalse(listed["editable"])
+        with self.assertRaisesRegex(sessions.SessionError, "has the conversation open"):
+            sessions.set_system(self.moirai, ID, "New")
+        self.assertEqual(json.loads(path.read_text())["messages"][0]["content"], "Old prompt.")
+
+    def test_edit_replaces_inserts_and_removes_the_system_message(self):
+        path = conversation(self.moirai)
+        self.assertTrue(sessions.set_system(self.moirai, ID, "New prompt.\nSecond line."))
+        data = json.loads(path.read_text())
+        self.assertEqual(data["messages"][0], {"role": "system", "content": "New prompt.\nSecond line."})
+        self.assertEqual([m["role"] for m in data["messages"]], ["system", "user", "assistant", "user"])
+        self.assertEqual(data["links"][0]["revision"], None)    # no engine session that saw the old prompt resumes
+        self.assertEqual(data["links"][0]["digest"], None)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode) & 0o077, 0)
+        self.assertFalse(sessions.set_system(self.moirai, ID, "New prompt.\nSecond line."))   # nothing changes
+        self.assertTrue(sessions.set_system(self.moirai, ID, "  "))
+        self.assertEqual([m["role"] for m in json.loads(path.read_text())["messages"]], ["user", "assistant", "user"])
+        self.assertFalse(sessions.set_system(self.moirai, ID, ""))
+        self.assertTrue(sessions.set_system(self.moirai, ID, "Inserted."))
+        self.assertEqual(json.loads(path.read_text())["messages"][0]["content"], "Inserted.")
+        self.assertEqual(sessions.get_system(self.moirai, ID), "Inserted.")
+
+    def test_refusals_leave_the_record_alone(self):
+        path = conversation(self.moirai, status="active")
+        before = path.read_text()
+        with self.assertRaisesRegex(sessions.SessionError, "not closed"):
+            sessions.set_system(self.moirai, ID, "New")
+        self.assertEqual(path.read_text(), before)
+        with self.assertRaisesRegex(sessions.SessionError, "16 hexadecimal"):
+            sessions.set_system(self.moirai, "../x", "New")
+        with self.assertRaisesRegex(sessions.SessionError, "no conversation"):
+            sessions.set_system(self.moirai, "00000000000000FF", "New")
+        with self.assertRaisesRegex(Exception, "at most"):
+            sessions.set_system(self.moirai, ID, "x" * (settings.MAX_PROMPT_BYTES + 1))
+
+    def test_a_maintenance_run_blocks_an_edit(self):
+        conversation(self.moirai)
+        lock = os.open(self.moirai / "session" / ".maintenance.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with self.assertRaisesRegex(sessions.SessionError, "session store"):
+            sessions.set_system(self.moirai, ID, "New")
+
+
+class ApiSettingsTest(HomeCase):
+    def test_view_environment_and_sandbox_rules(self):
+        home = self.root / "home"
+        home.mkdir()
+        moirae, moirai = make_installation(self.root / "staging", ("m",))
+        moirae.rename(home / ".moirae")
+        moirai.rename(home / ".moirai")
+        make_installation(self.root / "box", ("m",))
+        registry.attach(self.root / "box", "box")
+        api.set_default_prompt("default", "Default prompt", home)
+        view = api.settings_view("default", home)
+        self.assertEqual(view["prompt"], "Default prompt")
+        self.assertEqual(view["environment"]["MOIRAE_PATH"], str(home / ".moirae"))
+        self.assertFalse(view["builtin_mcp"]["clock"]["installed"])
+        with self.assertRaisesRegex(settings.SettingsError, "not installed"):
+            api.set_builtin_mcp("default", {"clock": True}, home=home)
+        environment = api.gateway_environment("box", home)
+        self.assertEqual(environment["MOIRAI_PATH"], str(self.root / "box" / "moirai"))
+        self.assertNotIn("MOIRAI_DEFAULT_SYSTEM_FILE", environment)
+        api.clone_default("copy", self.root / "copy", home=home)
+        self.assertEqual(api.settings_view("copy", home)["prompt"], "Default prompt")
+        registry.detach("box")
+        with self.assertRaisesRegex(registry.RegistryError, "detached"):
+            api.gateway_environment("box", home)
+        with self.assertRaisesRegex(registry.RegistryError, "no sandbox"):
+            api.settings_view("nope", home)
+        summary = {e["name"]: e["settings"] for e in api.snapshot(home, with_processes=False)["installations"]}
+        self.assertTrue(summary["default"]["prompt"])
+        self.assertTrue(summary["copy"]["prompt"])
+        self.assertFalse(summary["box"]["prompt"])
+
+    def test_run_executes_in_the_installations_environment(self):
+        moirae, moirai = make_installation(self.root / "box")
+        registry.attach(self.root / "box", "box")
+        settings.set_prompt("box", "Hello")
+        with mock.patch.object(api.os, "execvpe") as execute:
+            api.run_gateway("box", ["moirai", "--port", "1"])
+        command, arguments, environment = execute.call_args.args
+        self.assertEqual((command, arguments), ("moirai", ["moirai", "--port", "1"]))
+        self.assertEqual(environment["MOIRAE_PATH"], str(moirae))
+        self.assertEqual(environment["MOIRAI_DEFAULT_SYSTEM_FILE"], str(settings.prompt_path("box")))
+        with self.assertRaisesRegex(registry.RegistryError, "no command"):
+            api.run_gateway("box", [])
+
+
+class CliSettingsTest(HomeCase):
+    def run_cli(self, *args, stdin=None):
+        with mock.patch("builtins.print") as printer, mock.patch("sys.stdout") as stdout:
+            if stdin is not None:
+                with mock.patch("sys.stdin") as source:
+                    source.read.return_value = stdin
+                    source.isatty.return_value = False
+                    code = cli.main(list(args))
+            else:
+                code = cli.main(list(args))
+        written = "".join(call.args[0] for call in stdout.write.call_args_list)
+        return code, [call.args[0] for call in printer.call_args_list if call.args], written
+
+    def test_prompt_commands(self):
+        self.assertEqual(self.run_cli("prompt", "default", "set", "--text", "From the command line")[0], 0)
+        self.assertEqual(self.run_cli("prompt", "default", "get")[2], "From the command line")
+        self.assertEqual(self.run_cli("prompt", "default", "set", stdin="Piped in\n")[0], 0)
+        self.assertEqual(self.run_cli("prompt", "default", "get")[2], "Piped in\n")
+        file = self.root / "prompt.txt"
+        file.write_text("From a file")
+        self.run_cli("prompt", "default", "set", "--file", str(file))
+        self.assertEqual(self.run_cli("prompt", "default", "get")[2], "From a file")
+        self.run_cli("prompt", "default", "clear")
+        self.assertEqual(self.run_cli("prompt", "default", "get")[2], "")
+        self.assertEqual(self.run_cli("prompt", "default", "set", "--file", str(self.root / "missing"))[0], 1)
+
+    def test_settings_env_and_sessions_commands(self):
+        make_installation(self.root / "box")
+        registry.attach(self.root / "box", "box")
+        conversation(self.root / "box" / "moirai")
+        code, out, _ = self.run_cli("settings", "box", "--json")
+        self.assertEqual(json.loads(out[0])["environment"]["MOIRAI_PATH"], str(self.root / "box" / "moirai"))
+        code, out, _ = self.run_cli("env", "box")
+        self.assertTrue(any(line.startswith("export MOIRAI_PATH=") for line in out))
+        code, out, _ = self.run_cli("sessions", "box", "--json")
+        self.assertEqual([c["id"] for c in json.loads(out[0])], [ID])
+        code, out, _ = self.run_cli("session-prompt", "box", ID, "set", "--text", "Changed")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.run_cli("session-prompt", "box", ID, "get")[2], "Changed")
+        self.assertEqual(self.run_cli("session-prompt", "box", "00000000000000FF", "get")[0], 1)
+        self.assertEqual(self.run_cli("mcp", "box", "on", "weather")[0], 1)
+
+
+class TuiSettingsTest(HomeCase):
+    def state(self):
+        from dashboard import tui
+        make_installation(self.root / "box")
+        registry.attach(self.root / "box", "box")
+        state = tui.State(self.root)
+        state.scan = api.snapshot(self.root, with_processes=False)
+        state.selected = 1
+        return tui, state
+
+    def test_main_view_shows_the_settings(self):
+        tui, state = self.state()
+        settings.set_prompt("box", "Hello")
+        settings.set_builtin("box", {"reflection": True}, force=True)
+        state.scan = api.snapshot(self.root, with_processes=False)
+        text = "\n".join(t for t, _ in tui.render(state, 110, 24))
+        self.assertIn("system prompt: set    built-in MCP: reflection", text)
+        self.assertIn("not chosen", "\n".join(t for t, _ in tui.render(self.unchosen(tui), 110, 24)))
+        self.assertIn("q quit", tui.render(state, 100, 24)[-1][0])
+
+    def unchosen(self, tui):
+        state = tui.State(self.root)
+        state.scan = api.snapshot(self.root, with_processes=False)
+        return state
+
+    def test_sessions_view_lists_and_explains(self):
+        tui, state = self.state()
+        conversation(self.root / "box" / "moirai")
+        conversation(self.root / "box" / "moirai", "00000000000000AC", status="active")
+        state.conversations = api.conversations("box", home=self.root)
+        state.view = "sessions"
+        lines = tui.render(state, 100, 24)
+        self.assertEqual(len(lines), 24)
+        text = "\n".join(t for t, _ in lines)
+        self.assertIn("Conversations of box (2 shown)", text)
+        self.assertIn("editable", text)
+        self.assertIn("system prompt: Old prompt.", text)
+        state.conversation = 0    # the newest, which is not closed
+        self.assertIn("cannot be edited:", "\n".join(t for t, _ in tui.render(state, 100, 24)))
+        self.assertTrue(all(len(t) <= 100 for t, _ in tui.render(state, 100, 24)))
+
+    def test_the_editor_round_trip(self):
+        from dashboard import tui
+        script = "sh -c 'cat \"$0\" > /dev/null; printf %s \"$0\" > /dev/null; printf edited > \"$0\"'"
+        with mock.patch.dict(os.environ, {"VISUAL": script}), mock.patch.object(tui.curses, "def_prog_mode"), \
+                mock.patch.object(tui.curses, "endwin"), mock.patch.object(tui.curses, "reset_prog_mode"):
+            self.assertEqual(tui._edit_text(mock.Mock(), "original"), "edited")
+        with mock.patch.dict(os.environ, {"VISUAL": "false"}), mock.patch.object(tui.curses, "def_prog_mode"), \
+                mock.patch.object(tui.curses, "endwin"), mock.patch.object(tui.curses, "reset_prog_mode"):
+            with self.assertRaisesRegex(settings.SettingsError, "exited with status"):
+                tui._edit_text(mock.Mock(), "original")
+
+    def test_editing_a_conversation_from_the_list(self):
+        tui, state = self.state()
+        path = conversation(self.root / "box" / "moirai")
+        state.conversations = api.conversations("box", home=self.root)
+        state.view = "sessions"
+        with mock.patch.object(tui, "_edit_text", return_value="Edited here"):
+            tui._act_session(state, mock.Mock())
+        self.assertEqual(json.loads(path.read_text())["messages"][0]["content"], "Edited here")
+        self.assertIn("replays", state.message)
+        state.conversations = api.conversations("box", home=self.root)
+        with mock.patch.object(tui, "_edit_text", return_value="Edited here"):
+            tui._act_session(state, mock.Mock())
+        self.assertEqual(state.message, "system prompt unchanged")
+
+
+if __name__ == "__main__":
+    unittest.main()

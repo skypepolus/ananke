@@ -5,7 +5,10 @@ import SwiftUI
 final class DashboardModel: ObservableObject {
     @Published var installations: [Installation] = []
     @Published var processes: [String: ProcessGroup] = [:]
-    @Published var selection: String? = "default"
+    @Published var selection: String? = "default" { didSet { if selection != oldValue { loadDetail() } } }
+    @Published var settings: InstallationSettings?
+    @Published var conversations: [Conversation] = []
+    @Published var conversationsError = ""
     @Published var autoRefresh = true { didSet { schedule() } }
     @Published var interval = 2.0 { didSet { schedule() } }
     @Published var message = ""
@@ -25,6 +28,7 @@ final class DashboardModel: ObservableObject {
             fail("tools/ananke_dash.py was not found; set ANANKE_DASH_SCRIPT")
         }
         refresh(full: true)
+        loadDetail()
         schedule()
     }
 
@@ -103,5 +107,95 @@ final class DashboardModel: ObservableObject {
 
     func forget(_ name: String) {
         perform(["forget", name], done: "forgot \(name) (its files stay)")
+    }
+
+    // ---- settings and conversations ----
+
+    /// Reads the selected installation's settings and conversations.
+    func loadDetail() {
+        guard let backend, let name = selection else { return }
+        settings = nil
+        conversations = []
+        conversationsError = ""
+        let live = installations.first { $0.name == name }?.isLive ?? (name == "default")
+        Task {
+            do {
+                let loaded = try await backend.settings(name)
+                if selection == name { settings = loaded }
+            } catch {
+                fail(error.localizedDescription)
+            }
+            guard live else { return }
+            do {
+                let found = try await backend.conversations(name)
+                if selection == name { conversations = found }
+            } catch {
+                if selection == name { conversationsError = error.localizedDescription }
+            }
+        }
+    }
+
+    func reloadConversations() {
+        guard let backend, let name = selection else { return }
+        Task {
+            do {
+                let found = try await backend.conversations(name)
+                if selection == name { conversations = found; conversationsError = "" }
+            } catch {
+                conversationsError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Runs one command that changes a setting, then re-reads what it changed.
+    private func change(_ arguments: [String], done: String, reload: @escaping () -> Void) {
+        guard let backend else { return }
+        Task {
+            do {
+                _ = try await backend.run(arguments)
+                succeed(done)
+            } catch {
+                fail(error.localizedDescription)
+            }
+            reload()
+        }
+    }
+
+    func savePrompt(_ text: String) {
+        guard let name = selection else { return }
+        let command = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ["prompt", name, "clear"] : ["prompt", name, "set", "--text", text]
+        change(command, done: "default system prompt of \(name) saved; new conversations get it") { [weak self] in
+            self?.loadDetail()
+            self?.refresh(full: true)
+        }
+    }
+
+    func setMcp(_ server: String, on: Bool) {
+        guard let name = selection else { return }
+        change(["mcp", name, on ? "on" : "off", server],
+               done: "\(server) is \(on ? "on" : "off") for \(name); a gateway reads this when it starts") { [weak self] in
+            self?.loadDetail()
+            self?.refresh(full: true)
+        }
+    }
+
+    func saveConversationPrompt(id: String, text: String) {
+        guard let name = selection else { return }
+        let command = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ["session-prompt", name, id, "clear"] : ["session-prompt", name, id, "set", "--text", text]
+        change(command, done: "system prompt of \(id) changed; its next turn replays the conversation") { [weak self] in
+            self?.reloadConversations()
+        }
+    }
+
+    func conversationPrompt(id: String) async -> String? {
+        guard let backend, let name = selection else { return nil }
+        do {
+            return try await backend.conversationPrompt(name, id: id)
+        } catch {
+            fail(error.localizedDescription)
+            return nil
+        }
     }
 }

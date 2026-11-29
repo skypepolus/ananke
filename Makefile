@@ -13,6 +13,7 @@ test: tokenizer
 	$(PYTHON) tests/test_tinyroberta_converter.py
 	$(PYTHON) tests/test_aot_install.py
 	$(PYTHON) tests/test_dashboard.py
+	$(PYTHON) tests/test_dashboard_settings.py
 
 tokenizer:
 	mkdir -p build

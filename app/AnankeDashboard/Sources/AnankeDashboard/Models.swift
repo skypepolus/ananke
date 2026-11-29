@@ -79,3 +79,56 @@ struct Snapshot: Codable {
 func formatBytes(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
 }
+
+// `ananke_dash.py settings NAME --json`
+
+struct McpState: Codable, Hashable {
+    var on: Bool
+    var installed: Bool
+}
+
+struct InstallationSettings: Codable, Hashable {
+    var name: String
+    var prompt: String
+    var promptFile: String
+    var maxPromptBytes: Int
+    var managed: Bool
+    var builtinMcp: [String: McpState]
+    var environment: [String: String]
+
+    enum CodingKeys: String, CodingKey {
+        case name, prompt, managed, environment
+        case promptFile = "prompt_file"
+        case maxPromptBytes = "max_prompt_bytes"
+        case builtinMcp = "builtin_mcp"
+    }
+
+    static let servers = ["clock", "timers", "reflection"]
+
+    /// The lines that point a gateway at this installation, ready to paste into a shell.
+    var exports: String {
+        environment.keys.sorted().map { key in
+            "export \(key)=\(shellQuote(environment[key] ?? ""))"
+        }.joined(separator: "\n")
+    }
+}
+
+func shellQuote(_ text: String) -> String {
+    "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+// `ananke_dash.py sessions NAME --json`
+
+struct Conversation: Codable, Identifiable, Hashable {
+    var id: String
+    var title: String
+    var modified: Double
+    var model: String
+    var messages: Int
+    var active: Bool
+    var system: String
+    var editable: Bool
+    var reason: String
+
+    var stateLabel: String { active ? "open" : (editable ? "editable" : "fixed") }
+}

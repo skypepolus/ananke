@@ -108,19 +108,33 @@ struct SidebarRow: View {
 struct DetailView: View {
     var installation: Installation
     var group: ProcessGroup?
+    @State private var tab = "overview"
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
-                if installation.state == "missing" {
-                    Label("The directory is not reachable. Is its volume mounted?", systemImage: "externaldrive.trianglebadge.exclamationmark")
-                        .foregroundStyle(.orange)
-                } else if installation.state == "detached" {
-                    Label("Detached: attach it again to use it, or forget it.", systemImage: "eject").foregroundStyle(.secondary)
+                Picker("", selection: $tab) {
+                    Text("Overview").tag("overview")
+                    Text("Settings").tag("settings")
+                    Text("Conversations").tag("conversations")
                 }
-                if let moirae = installation.moirae { modelTable(moirae) }
-                processes
+                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+                switch tab {
+                case "settings":
+                    SettingsTab(installation: installation)
+                case "conversations":
+                    ConversationsTab(installation: installation)
+                default:
+                    if installation.state == "missing" {
+                        Label("The directory is not reachable. Is its volume mounted?", systemImage: "externaldrive.trianglebadge.exclamationmark")
+                            .foregroundStyle(.orange)
+                    } else if installation.state == "detached" {
+                        Label("Detached: attach it again to use it, or forget it.", systemImage: "eject").foregroundStyle(.secondary)
+                    }
+                    if let moirae = installation.moirae { modelTable(moirae) }
+                    processes
+                }
             }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)

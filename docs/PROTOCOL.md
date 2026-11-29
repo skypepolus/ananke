@@ -34,7 +34,7 @@ shared history, and small datagrams say which part of it to read.
 | `0x17` | ETB | | | the reply was cut off |
 | `0x18` | CAN | | message rejected | the backend failed |
 | `0x1A` | SUB | ends a segment | | ends a segment |
-| `0x1C` | FS | a picture (`--raw`, models that take pictures) | | |
+| `0x1C` | FS | a picture or video (`--raw`, models that take them) | | |
 | `0x1D` | GS | control token (`--raw`) | | a control token starts |
 | `0x1E` | RS | text starts | | text starts |
 | `0x1F` | US | token ID (`--raw`) or `\xXX` byte | | `\xXX` byte |
@@ -52,19 +52,35 @@ GS name SUB            a control token by name (input: --raw only); the name is 
                        contain non-ASCII characters, as in DeepSeek's <｜User｜>
 US digits SUB          a token ID in decimal, 0 allowed (input: --raw only)
 US \xXX SUB            any byte
-FS name SUB            a picture (input: --raw only, models that take pictures): name is 1-64 characters
+FS name SUB            a picture or video (input: --raw only, models that take them): name is 1-64 characters
                        of [A-Za-z0-9._-], not starting with a dot
 ```
 
-**Pictures.** The client first writes the picture's bytes (PNG, JPEG or any format macOS ImageIO decodes,
-at most 64 MiB) to `<MOIRAE_PATH>/session/<id>/images/incoming/<name>`, a regular file (a symbolic link is
-refused). `FS name SUB` then stands where the model's template puts the picture. The frontend decodes it,
-resizes it as the model's image processor does, and puts the picture's tokens in the message
-(for Qwen3.8: `<|vision_start|>`, one `<|image_pad|>` per 2 × 2 patches, `<|vision_end|>`; the
-client must not send those itself). It writes the patches to `<session>/images/<history index of the first pad>.patches`
-for the backend and removes the incoming file. A picture it cannot use (unreadable, an aspect ratio beyond 200,
-too many pictures, a window it does not fit) rejects the whole message with CAN and appends nothing. A
-frontend of a model without pictures rejects `FS`.
+**Pictures and videos.** The client first writes the file's bytes to
+`<MOIRAE_PATH>/session/<id>/images/incoming/<name>`, a regular file (a symbolic link is refused; at most 64 MiB).
+`FS name SUB` then stands where the model's template puts the picture or video; the frontend tells which it is by
+what the file holds.
+
+A picture is any format macOS ImageIO decodes. The frontend resizes it as the model's image processor does, and
+puts the picture's tokens in the message (for Qwen3.8: `<|vision_start|>`, one `<|image_pad|>` per 2 × 2 patches,
+`<|vision_end|>`; the client must not send those itself). It writes the patches to
+`<session>/images/<history index of the first pad>.patches` for the backend and removes the incoming file.
+
+A video (MP4, QuickTime; AVFoundation reads it, the sound is ignored) is sampled and resized as the model's video
+processor does: 2 frames a second (at least 4, at most 768 frames), no frame more than 768 merged patches and all
+of them together within 24 Mi pixels, so a long clip is read at a lower size. Every two frames make one group of
+patches, and the message gets, as Hugging Face's Qwen3VLProcessor writes it for Qwen3.8,
+`<|vision_start|>`, then for each group the time (text, `<0.5 seconds>`, the average of the two frames' times),
+`<|vision_start|>`, one `<|video_pad|>` per 2 × 2 patches, `<|vision_end|>`, and a last `<|vision_end|>`. The patches
+of all the groups are one file, named after the first pad, whose header has `grid_t` set to the number of groups;
+the backend runs the vision tower over the groups (each attends to itself) and takes each run of `<|video_pad|>`
+tokens as one picture for the rotary positions. `MOIRAE_QWEN_VIDEO_FPS`, `MOIRAE_QWEN_VIDEO_MAX_FRAMES` and
+`MOIRAE_QWEN_VIDEO_MAX_TOKENS` (the cap per frame) change the sampling of the frontend. A video turned by its display
+transform is shown upright.
+
+A file it cannot use (unreadable, an aspect ratio beyond 200, a video of one frame, too many files, a window it
+does not fit) rejects the whole message with CAN and appends nothing. A frontend of a model without pictures
+rejects `FS`.
 
 On input, bare text outside a segment is also text. The older `RS byte SUB`
 (one byte, any value except NUL) is still accepted on input.

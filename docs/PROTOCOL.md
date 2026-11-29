@@ -186,7 +186,7 @@ once the history is half full.
 
 ## Between the processes
 
-Each session has a directory `~/.moirae/session/<id>/` holding the token
+Each session has a directory `~/.moirae/session/<id>/` (under `$MOIRAE_PATH` instead, when it is set) holding the token
 history (`history.tokens`, 32-bit token IDs), its metadata (`context.meta`),
 and two datagram sockets: `backend.sock` and `output.sock`. A recurrent model also keeps its
 state there (`rwkv.state`, `mamba.state`). The sockets are Unix datagram sockets, so the path

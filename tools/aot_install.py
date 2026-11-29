@@ -529,7 +529,8 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=("all", *MODELS, *SHARDED_MODELS))
-    parser.add_argument("--prefix", type=Path, default=Path("~/.moirae"))
+    parser.add_argument("--prefix", type=Path, default=Path(os.environ.get("MOIRAE_PATH") or "~/.moirae"),
+                        help="default: $MOIRAE_PATH, else ~/.moirae")
     parser.add_argument("--accept-license", action="append", default=[],
                         help="accepted SPDX ID; repeat for multiple models")
     parser.add_argument("--precision", choices=("fp16", "q8_0", "q8_0-as-fp16"),

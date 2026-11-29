@@ -133,6 +133,14 @@ ENGINES = {
         "<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n",
         (2,),
     ),
+    # Qwen3.8 in thinking mode, the template's default: the reasoning-effort line, then an opened <think>.
+    "qwen3_5": (
+        [],
+        "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key "
+        "assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the "
+        "final answer.<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n<think>\n",
+        (248046, 248044),
+    ),
 }
 
 

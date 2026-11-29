@@ -34,6 +34,7 @@ shared history, and small datagrams say which part of it to read.
 | `0x17` | ETB | | | the reply was cut off |
 | `0x18` | CAN | | message rejected | the backend failed |
 | `0x1A` | SUB | ends a segment | | ends a segment |
+| `0x1C` | FS | a picture (`--raw`, models that take pictures) | | |
 | `0x1D` | GS | control token (`--raw`) | | a control token starts |
 | `0x1E` | RS | text starts | | text starts |
 | `0x1F` | US | token ID (`--raw`) or `\xXX` byte | | `\xXX` byte |
@@ -51,7 +52,19 @@ GS name SUB            a control token by name (input: --raw only); the name is 
                        contain non-ASCII characters, as in DeepSeek's <｜User｜>
 US digits SUB          a token ID in decimal, 0 allowed (input: --raw only)
 US \xXX SUB            any byte
+FS name SUB            a picture (input: --raw only, models that take pictures): name is 1-64 characters
+                       of [A-Za-z0-9._-], not starting with a dot
 ```
+
+**Pictures.** The client first writes the picture's bytes (PNG, JPEG or any format macOS ImageIO decodes,
+at most 64 MiB) to `<MOIRAE_PATH>/session/<id>/images/incoming/<name>`, a regular file (a symbolic link is
+refused). `FS name SUB` then stands where the model's template puts the picture. The frontend decodes it,
+resizes it as the model's image processor does, and puts the picture's tokens in the message
+(for Qwen3.8: `<|vision_start|>`, one `<|image_pad|>` per 2 × 2 patches, `<|vision_end|>`; the
+client must not send those itself). It writes the patches to `<session>/images/<history index of the first pad>.patches`
+for the backend and removes the incoming file. A picture it cannot use (unreadable, an aspect ratio beyond 200,
+too many pictures, a window it does not fit) rejects the whole message with CAN and appends nothing. A
+frontend of a model without pictures rejects `FS`.
 
 On input, bare text outside a segment is also text. The older `RS byte SUB`
 (one byte, any value except NUL) is still accepted on input.

@@ -173,6 +173,14 @@ def main():
                         help="Qwen3.8 only: a picture the prompt asks about, shown before the text; the oracle "
                              "also keeps its patches (pixel_values) and grid, which the engine test feeds to "
                              "the vision tower")
+    parser.add_argument("--video", type=Path,
+                        help="Qwen3.8 only: a video the prompt asks about, shown before the text, with "
+                             "--video-frames; only its name is kept")
+    parser.add_argument("--video-frames", type=Path,
+                        help="the frames of the video as the input frontend decodes them: an .npz with frames "
+                             "(uint8 [n, height, width, 3], the sampled ones at the video's size), indices (their "
+                             "numbers in the video), total_frames and fps. The oracle keeps the processor's patches "
+                             "(pixel_values_videos) and grid, which the engine test compares with the frontend's")
     parser.add_argument("--resident-layers", type=int,
                         help="for a model larger than memory: keep this many decoder layers on "
                              "the device and read the rest from the checkpoint on every pass")
@@ -200,6 +208,30 @@ def main():
         prompt_ids = tokenizer(rendered, add_special_tokens=False)["input_ids"]
         image_arrays = {"pixel_values": processed["pixel_values"].astype(np.float16),
                         "image_grid_thw": grid.astype(np.uint32)}
+    elif args.video:
+        if args.engine != "qwen3_5" or not args.video_frames:
+            raise SystemExit("--video is for the qwen3_5 engine and needs --video-frames")
+        from transformers import AutoProcessor
+        from transformers.video_utils import VideoMetadata
+
+        processor = AutoProcessor.from_pretrained(args.model_dir, local_files_only=True)
+        tokenizer = processor.tokenizer
+        sampled = np.load(args.video_frames)
+        metadata = VideoMetadata(total_num_frames=int(sampled["total_frames"]), fps=float(sampled["fps"]),
+                                 frames_indices=sampled["indices"].tolist())
+        text = processor.apply_chat_template(
+            [{"role": "user", "content": [{"type": "video"}, {"type": "text", "text": args.prompt}]}],
+            add_generation_prompt=True, tokenize=False)
+        # The frames are already the sampled ones, so they are not sampled again; the size cap is the one the
+        # input frontend applies.
+        processed = processor(text=[text], videos=[sampled["frames"]], video_metadata=[metadata], return_tensors="np",
+                              videos_kwargs={"do_sample_frames": False, "cap_pixels_per_frame": True})
+        prompt_ids = processed["input_ids"][0].tolist()
+        rendered = tokenizer.decode(prompt_ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)
+        if tokenizer(rendered, add_special_tokens=False)["input_ids"] != prompt_ids:
+            raise SystemExit("the rendered prompt does not tokenize back to the prompt")
+        image_arrays = {"pixel_values_videos": processed["pixel_values_videos"].astype(np.float16),
+                        "video_grid_thw": processed["video_grid_thw"][0].astype(np.uint32)}
     elif args.engine in MANUAL_PROMPT:
         from tokenizers import Tokenizer
         tokenizer = Tokenizer.from_file(str(args.model_dir / "tokenizer.json"))
@@ -226,7 +258,7 @@ def main():
 
     extra = {"attn_implementation": "eager"} if args.engine in EAGER_ATTENTION else {}
     extra.update(MODEL_ARGUMENTS.get(args.engine, {}))
-    if args.image:
+    if args.image or args.video:
         from transformers import AutoModelForImageTextToText
 
         model = AutoModelForImageTextToText.from_pretrained(
@@ -258,6 +290,13 @@ def main():
                                    past_key_values=past, use_cache=True)
                     past = output.past_key_values
                 last = output.logits[0, -1].float()
+            elif args.video:
+                # The video tokens are marked 2, the text 0 (and a picture's would be 1).
+                marks = (token_ids == model.config.video_token_id).int() * 2
+                last = model(input_ids=token_ids, use_cache=False, mm_token_type_ids=marks,
+                             pixel_values_videos=torch.from_numpy(image_arrays["pixel_values_videos"]).to(args.device),
+                             video_grid_thw=torch.from_numpy(image_arrays["video_grid_thw"].astype(np.int64))[None]
+                             .to(args.device)).logits[0, -1].float()
             elif args.image:
                 # The image tokens are marked 1 and the text 0, which is how the model places each in the rotary
                 # embedding; the generated tokens are text.
@@ -300,6 +339,8 @@ def main():
     }
     if args.image:
         metadata["image"] = args.image.name
+    if args.video:
+        metadata["video"] = args.video.name
     args.output.with_suffix(args.output.suffix + ".json").write_text(
         json.dumps(metadata, indent=2, ensure_ascii=False) + "\n")
     print(f"Captured HF oracle: {args.output}")

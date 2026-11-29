@@ -12,6 +12,7 @@ test: tokenizer
 	$(PYTHON) tests/test_rwkv7_reference.py
 	$(PYTHON) tests/test_tinyroberta_converter.py
 	$(PYTHON) tests/test_aot_install.py
+	$(PYTHON) tests/test_dashboard.py
 
 tokenizer:
 	mkdir -p build

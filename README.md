@@ -9,7 +9,9 @@ include/   moirae_wire.h    text and framing rules of the wire protocol
 src/       ananke_bpe.c     shared AOT tokenizer runtime
 chat_templates.json          machine-readable catalog for coordinators
 docs/      PROTOCOL.md      specification of the prompt/reply transport
+           DASHBOARD.md     terminal and macOS dashboard for installations and sandboxes
 tools/     *_export/        AOT vocabulary and weight converters
+           ananke_dash.py   dashboard command line and terminal UI (app/ holds the SwiftUI window)
 tests/                      converter tests (run with `make test`)
 ```
 

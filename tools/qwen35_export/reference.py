@@ -67,6 +67,33 @@ def softplus(x):
     return np.logaddexp(x, 0.0)
 
 
+def rope_partial(h, positions, rotary, theta):
+    """Rotates the first `rotary` values of each head [tokens, heads, head_dim] by the position's angle.
+
+    The pairs are (i, i + rotary / 2), as in Hugging Face's rotate_half; the rest of the head is unchanged.
+    """
+    inverse = 1.0 / theta ** (np.arange(0, rotary, 2) / rotary)
+    angles = np.asarray(positions)[:, None] * inverse[None, :]
+    cos, sin = np.cos(angles)[:, None, :], np.sin(angles)[:, None, :]
+    half = rotary // 2
+    first, second = h[..., :half], h[..., half:rotary]
+    return np.concatenate([first * cos - second * sin, second * cos + first * sin, h[..., rotary:]], axis=-1)
+
+
+def attend(query, keys, values, gate, first_position):
+    """Causal grouped-query attention of queries [tokens, heads, d] at positions first_position... over
+    the cache keys, values [positions, kv_heads, d] (which holds every position up to the last query);
+    each output is multiplied by sigmoid(gate) [tokens, heads, d]."""
+    tokens, heads, head_dim = query.shape
+    group = heads // keys.shape[1]
+    scores = np.einsum("thd,shd->hts", query, np.repeat(keys, group, axis=1)) / np.sqrt(head_dim)
+    allowed = np.arange(len(keys))[None, :] <= (first_position + np.arange(tokens))[:, None]
+    scores = np.where(allowed[None], scores, -np.inf)
+    scores = np.exp(scores - scores.max(axis=-1, keepdims=True))
+    scores /= scores.sum(axis=-1, keepdims=True)
+    return np.einsum("hts,shd->thd", scores, np.repeat(values, group, axis=1)) * sigmoid(gate)
+
+
 def full_attention(x, w, layer, dims):
     tokens = len(x)
     n = f"blk.{layer}."
@@ -77,23 +104,57 @@ def full_attention(x, w, layer, dims):
     query = rmsnorm(query, w[n + "attn_q_norm.weight"], dims.rms_eps)
     key = rmsnorm(key, w[n + "attn_k_norm.weight"], dims.rms_eps)
     rotary = int(dims.head_dim * dims.rotary)
-    inverse = 1.0 / dims.rope_theta ** (np.arange(0, rotary, 2) / rotary)
-    angles = np.arange(tokens)[:, None] * inverse[None, :]
-    cos, sin = np.cos(angles)[:, None, :], np.sin(angles)[:, None, :]
+    positions = np.arange(tokens)
+    query = rope_partial(query, positions, rotary, dims.rope_theta)
+    key = rope_partial(key, positions, rotary, dims.rope_theta)
+    mixed = attend(query, key, value, gate, 0)
+    return mixed.reshape(tokens, -1) @ w[n + "attn_output.weight"].T
 
-    def rotate(h):
-        half = rotary // 2
-        first, second = h[..., :half], h[..., half:rotary]
-        return np.concatenate([first * cos - second * sin, second * cos + first * sin, h[..., rotary:]], axis=-1)
 
-    query, key = rotate(query), rotate(key)
-    group = dims.heads // dims.kv_heads
-    scores = np.einsum("thd,shd->hts", query, np.repeat(key, group, axis=1)) / np.sqrt(dims.head_dim)
-    scores = np.where(np.tril(np.ones((tokens, tokens), dtype=bool))[None], scores, -np.inf)
-    scores = np.exp(scores - scores.max(axis=-1, keepdims=True))
-    scores /= scores.sum(axis=-1, keepdims=True)
-    mixed = np.einsum("hts,shd->thd", scores, np.repeat(value, group, axis=1))
-    return (mixed * sigmoid(gate)).reshape(tokens, -1) @ w[n + "attn_output.weight"].T
+def causal_conv_silu(x, kernel, state=None):
+    """Depthwise causal convolution of x [tokens, channels] by kernel [channels, taps], then SiLU.
+
+    `state` holds the previous taps - 1 inputs [taps - 1, channels] (zeros at the start of a sequence);
+    returns the output and the state for the next call.
+    """
+    taps = kernel.shape[1]
+    if state is None:
+        state = np.zeros((taps - 1, x.shape[1]), np.float32)
+    padded = np.concatenate([state, x])
+    out = silu(sum(kernel[:, k][None, :] * padded[k:k + len(x)] for k in range(taps)))
+    return out, padded[len(x):].copy()
+
+
+def delta_rule(query, key, value, decay, beta, state=None):
+    """The gated delta rule over tokens; the heads' inputs come after the convolution.
+
+    query, key [tokens, k_heads, k_dim] and value [tokens, v_heads, v_dim] are unnormalized; decay and beta
+    [tokens, v_heads] are log g and the sigmoid already applied. State is [v_heads, k_dim, v_dim].
+    Returns the output [tokens, v_heads, v_dim] and the new state.
+    """
+    tokens, v_heads, v_dim = value.shape
+    k_dim = key.shape[-1]
+
+    def l2(h):
+        return h / np.sqrt(np.sum(h * h, axis=-1, keepdims=True) + 1e-6)
+
+    repeat = v_heads // key.shape[1]
+    query = np.repeat(l2(query), repeat, axis=1) / np.sqrt(k_dim)
+    key = np.repeat(l2(key), repeat, axis=1)
+    state = np.zeros((v_heads, k_dim, v_dim), np.float32) if state is None else state.copy()
+    out = np.zeros((tokens, v_heads, v_dim), np.float32)
+    for t in range(tokens):
+        state *= np.exp(decay[t])[:, None, None]
+        memory = np.einsum("hkv,hk->hv", state, key[t])
+        delta = (value[t] - memory) * beta[t][:, None]
+        state += np.einsum("hk,hv->hkv", key[t], delta)
+        out[t] = np.einsum("hkv,hk->hv", state, query[t])
+    return out, state
+
+
+def gated_rms_norm(out, z, weight, eps):
+    """RMSNorm over each head's values, scaled by the weight and by SiLU of the gate z."""
+    return rmsnorm(out, weight, eps) * silu(z)
 
 
 def delta_net(x, w, layer, dims):
@@ -103,28 +164,12 @@ def delta_net(x, w, layer, dims):
     z = (x @ w[n + "ssm_z.weight"].T).reshape(tokens, dims.v_heads, dims.v_dim)
     beta = sigmoid(x @ w[n + "ssm_beta.weight"].T)
     decay = w[n + "ssm_decay"] * softplus(x @ w[n + "ssm_alpha.weight"].T + w[n + "ssm_dt_bias"])
-    kernel = w[n + "ssm_conv1d.weight"]
-    padded = np.concatenate([np.zeros((dims.conv_kernel - 1, mixed.shape[1]), np.float32), mixed])
-    mixed = silu(sum(kernel[:, k][None, :] * padded[k:k + tokens] for k in range(dims.conv_kernel)))
+    mixed, _ = causal_conv_silu(mixed, w[n + "ssm_conv1d.weight"])
     query = mixed[:, :dims.key_total].reshape(tokens, dims.k_heads, dims.k_dim)
     key = mixed[:, dims.key_total:2 * dims.key_total].reshape(tokens, dims.k_heads, dims.k_dim)
     value = mixed[:, 2 * dims.key_total:].reshape(tokens, dims.v_heads, dims.v_dim)
-
-    def l2(h):
-        return h / np.sqrt(np.sum(h * h, axis=-1, keepdims=True) + 1e-6)
-
-    repeat = dims.v_heads // dims.k_heads
-    query = np.repeat(l2(query), repeat, axis=1) / np.sqrt(dims.k_dim)
-    key = np.repeat(l2(key), repeat, axis=1)
-    state = np.zeros((dims.v_heads, dims.k_dim, dims.v_dim), np.float32)
-    out = np.zeros((tokens, dims.v_heads, dims.v_dim), np.float32)
-    for t in range(tokens):
-        state *= np.exp(decay[t])[:, None, None]
-        memory = np.einsum("hkv,hk->hv", state, key[t])
-        delta = (value[t] - memory) * beta[t][:, None]
-        state += np.einsum("hk,hv->hkv", key[t], delta)
-        out[t] = np.einsum("hkv,hk->hv", state, query[t])
-    out = rmsnorm(out, w[n + "ssm_norm.weight"], dims.rms_eps) * silu(z)
+    out, _ = delta_rule(query, key, value, decay, beta)
+    out = gated_rms_norm(out, z, w[n + "ssm_norm.weight"], dims.rms_eps)
     return out.reshape(tokens, -1) @ w[n + "ssm_out.weight"].T
 
 

@@ -75,6 +75,46 @@ class Qwen35ConverterTests(unittest.TestCase):
         self.assertGreater(np.abs(expected).max(), 0.05, "the random model must give non-trivial logits")
         np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=2e-4)
 
+    def test_multimodal_rotary_positions_and_replaced_embeddings_match_hugging_face(self):
+        # Two images between text; the tiny model's rotary sections are [1, 1, 2].
+        kinds = [0, 0, 1, 1, 1, 1, 0, 1, 1, 0]
+        grids = [(1, 4, 4), (1, 2, 4)]
+        positions = reference.mrope_positions(kinds, grids)
+        tokens = np.array([5, 17] + [0] * 4 + [250] + [0] * 2 + [3])
+        vectors = np.random.default_rng(2).normal(size=(6, self.dims.hidden)).astype(np.float32)
+        vectors = torch.from_numpy(vectors).bfloat16().float().numpy()
+        overrides = {index: vectors[n] for n, index in enumerate(i for i, kind in enumerate(kinds) if kind)}
+        with torch.no_grad():
+            embedded = self.model.get_input_embeddings()(torch.from_numpy(tokens)[None]).clone()
+            for index, vector in overrides.items():
+                embedded[0, index] = torch.from_numpy(vector)
+            expected = self.model(inputs_embeds=embedded,
+                                  position_ids=torch.from_numpy(positions.T)[:, None, :]).logits[0].numpy()
+        actual = reference.forward(tokens, self.weights, self.dims, positions, overrides)
+        text_only = reference.forward(tokens, self.weights, self.dims)
+        self.assertGreater(np.abs(actual - text_only).max(), 0.01, "the positions and embeddings must matter")
+        np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=3e-4)
+
+    def test_the_positions_of_a_sequence_follow_get_rope_index(self):
+        from types import SimpleNamespace
+
+        from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5Model
+
+        host = SimpleNamespace(config=SimpleNamespace(vision_config=SimpleNamespace(spatial_merge_size=2)))
+        host.get_vision_position_ids = lambda *arguments, **keywords: Qwen3_5Model.get_vision_position_ids(
+            host, *arguments, **keywords)
+        for kinds, grids in (([0, 0, 1, 1, 1, 1, 0, 1, 1, 0, 0], [(1, 4, 4), (1, 2, 4)]),
+                             ([1, 1, 1], [(1, 2, 6)]),
+                             ([0, 0, 0], []),
+                             ([0] + [1] * 6 + [0], [(1, 6, 4)])):
+            with self.subTest(kinds=kinds):
+                expected, delta = Qwen3_5Model.get_rope_index(
+                    host, torch.zeros(1, len(kinds), dtype=torch.long), torch.tensor([kinds]),
+                    image_grid_thw=torch.tensor(grids) if grids else None)
+                actual = reference.mrope_positions(kinds, grids)
+                np.testing.assert_array_equal(actual.T, expected[:, 0].numpy())
+                self.assertEqual(int(actual.max()) + 1 - len(kinds), int(delta[0, 0]))
+
     def test_q8_0_is_smaller_and_within_its_block_error_and_matches_the_fp16_copy_of_its_values(self):
         root = Path(self.directory.name)
         self.assertLess(self.outputs["q8_0"].stat().st_size, self.outputs["fp16"].stat().st_size)

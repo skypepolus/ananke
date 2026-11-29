@@ -67,17 +67,65 @@ def softplus(x):
     return np.logaddexp(x, 0.0)
 
 
-def rope_partial(h, positions, rotary, theta):
+def rope_partial(h, positions, rotary, theta, sections=None):
     """Rotates the first `rotary` values of each head [tokens, heads, head_dim] by the position's angle.
 
     The pairs are (i, i + rotary / 2), as in Hugging Face's rotate_half; the rest of the head is unchanged.
+    `positions` is one position per token, or [tokens, 3] (time, row, column) for the multimodal rotary
+    embedding, whose `sections` (the three section sizes of the config) say which of the three each pair of
+    values turns with: every third pair, from the second, follows the row (for the first 3 * sections[1]
+    pairs), every third from the third the column (for the first 3 * sections[2]); the rest follow the time.
     """
     inverse = 1.0 / theta ** (np.arange(0, rotary, 2) / rotary)
-    angles = np.asarray(positions)[:, None] * inverse[None, :]
+    positions = np.asarray(positions)
+    if positions.ndim == 1:
+        angles = positions[:, None] * inverse[None, :]
+    else:
+        axis = mrope_axes(rotary // 2, sections)
+        angles = positions[:, axis] * inverse[None, :]
     cos, sin = np.cos(angles)[:, None, :], np.sin(angles)[:, None, :]
     half = rotary // 2
     first, second = h[..., :half], h[..., half:rotary]
     return np.concatenate([first * cos - second * sin, second * cos + first * sin, h[..., rotary:]], axis=-1)
+
+
+def mrope_axes(pairs, sections):
+    """For each rotation pair, which of (time, row, column) = (0, 1, 2) its angle follows."""
+    axis = np.zeros(pairs, np.int64)
+    for i in range(pairs):
+        if i % 3 == 1 and i < 3 * sections[1]:
+            axis[i] = 1
+        elif i % 3 == 2 and i < 3 * sections[2]:
+            axis[i] = 2
+    return axis
+
+
+def mrope_positions(kinds, grids, merge=2):
+    """(time, row, column) positions [tokens, 3] of a sequence, as get_rope_index computes them.
+
+    `kinds` is 0 for a text token and 1 for an image token; `grids` the (t, h, w) patch grid of each image, in
+    order. Text counts up one at a time. An image's tokens (merged, in raster order) are at the position the
+    image starts at plus their frame, row and column; the text after it starts past the larger of its merged
+    height and width.
+    """
+    positions = np.zeros((len(kinds), 3), np.int64)
+    current, index, image = 0, 0, 0
+    while index < len(kinds):
+        if kinds[index] == 0:
+            positions[index] = current
+            current += 1
+            index += 1
+            continue
+        frames, grid_h, grid_w = grids[image]
+        image += 1
+        rows, columns = grid_h // merge, grid_w // merge
+        for t in range(frames):
+            for row in range(rows):
+                for column in range(columns):
+                    positions[index] = (current + t, current + row, current + column)
+                    index += 1
+        current += max(rows, columns)
+    return positions
 
 
 def attend(query, keys, values, gate, first_position):
@@ -94,7 +142,7 @@ def attend(query, keys, values, gate, first_position):
     return np.einsum("hts,shd->thd", scores, np.repeat(values, group, axis=1)) * sigmoid(gate)
 
 
-def full_attention(x, w, layer, dims):
+def full_attention(x, w, layer, dims, positions=None):
     tokens = len(x)
     n = f"blk.{layer}."
     query = (x @ w[n + "attn_q.weight"].T).reshape(tokens, dims.heads, dims.head_dim)
@@ -104,9 +152,9 @@ def full_attention(x, w, layer, dims):
     query = rmsnorm(query, w[n + "attn_q_norm.weight"], dims.rms_eps)
     key = rmsnorm(key, w[n + "attn_k_norm.weight"], dims.rms_eps)
     rotary = int(dims.head_dim * dims.rotary)
-    positions = np.arange(tokens)
-    query = rope_partial(query, positions, rotary, dims.rope_theta)
-    key = rope_partial(key, positions, rotary, dims.rope_theta)
+    positions = np.arange(tokens) if positions is None else positions
+    query = rope_partial(query, positions, rotary, dims.rope_theta, dims.mrope_sections)
+    key = rope_partial(key, positions, rotary, dims.rope_theta, dims.mrope_sections)
     mixed = attend(query, key, value, gate, 0)
     return mixed.reshape(tokens, -1) @ w[n + "attn_output.weight"].T
 
@@ -173,14 +221,21 @@ def delta_net(x, w, layer, dims):
     return out.reshape(tokens, -1) @ w[n + "ssm_out.weight"].T
 
 
-def forward(tokens, weights, dims):
-    """Logits [len(tokens), vocab] of a prompt."""
+def forward(tokens, weights, dims, positions=None, overrides=None):
+    """Logits [len(tokens), vocab] of a prompt.
+
+    `positions` [tokens, 3] are the multimodal rotary positions (default: text, one per token) and `overrides`
+    maps a token index to the embedding that replaces the token's (an image feature).
+    """
     x = weights["token_embd.weight"][np.asarray(tokens)]
+    for index, vector in (overrides or {}).items():
+        x[index] = vector
     for layer, kind in enumerate(dims.layer_types):
         n = f"blk.{layer}."
         h = rmsnorm(x, weights[n + "attn_norm.weight"], dims.rms_eps)
-        mix = full_attention if kind == convert.FULL else delta_net
-        x = x + mix(h, weights, layer, dims)
+        mixed = full_attention(h, weights, layer, dims, positions) if kind == convert.FULL \
+            else delta_net(h, weights, layer, dims)
+        x = x + mixed
         h = rmsnorm(x, weights[n + "ffn_norm.weight"], dims.rms_eps)
         x = x + (silu(h @ weights[n + "ffn_gate.weight"].T) * (h @ weights[n + "ffn_up.weight"].T)) \
             @ weights[n + "ffn_down.weight"].T

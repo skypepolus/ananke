@@ -87,6 +87,9 @@ class Dimensions:
         self.rms_eps = text["rms_norm_eps"]
         rope = text.get("rope_parameters") or {}
         self.rope_theta = rope.get("rope_theta", text.get("rope_theta"))
+        self.mrope_sections = list(rope.get("mrope_section", (11, 11, 10)))
+        if len(self.mrope_sections) != 3 or not rope.get("mrope_interleaved", True):
+            raise ValueError("only the interleaved multimodal rotary embedding with three sections is supported")
         self.rotary = text.get("partial_rotary_factor", rope.get("partial_rotary_factor"))
         self.conv_kernel = text["linear_conv_kernel_dim"]
         self.k_heads = text["linear_num_key_heads"]

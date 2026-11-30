@@ -225,6 +225,13 @@ into the installation's `moirae/` tree, converting them tensor by tensor as they
 | the sharded models (Codestral, Granite-H, DeepSeek, Kanana, RWKV-7) | `fp16`, `q8_0` | `weights/<model>-<precision>.aot` and `models/<model>/` |
 | MiniLM, TinyRoBERTa | (fixed) | `weights/<model>.aot` and `models/<model>/` |
 
+**Companion models.** A Qwen model offers `all-MiniLM-L6-v2`, the embedder of history search, until it is installed
+(`models --json` lists it under `companions`). The window's install sheet has an "Also install" switch and the terminal asks
+after the license; the companion is installed when the model has been, with its own license (Apache-2.0), and is dropped if
+the first install fails or is cancelled. With the embedder installed and its program built (`make minilm`, which the root
+`make` does), `moirai --discover` gives every Qwen model `history_memory`, so managed conversations can search their own
+history (moirai/README.md, "History search for Qwen3.8").
+
 **License first.** Nothing starts until the model's license has been accepted. The terminal shows the license and its
 link and asks; the window shows them with a link and a switch that must be on; `install` refuses without
 `--accept-license ID`, which must be the model's own license ID. The installer records the acceptance in the model's

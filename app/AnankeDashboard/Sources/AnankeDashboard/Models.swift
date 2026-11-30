@@ -205,10 +205,16 @@ struct ModelEntry: Codable, Identifiable, Hashable {
     var precisions: [String]
     var sizes: [String: Int64]
     var quantizer: Bool?
+    var companions: [Companion]?    // models that work with this one and are not installed yet
     var id: String { name }
 
+    struct Companion: Codable, Hashable {
+        var name: String
+        var why: String
+    }
+
     enum CodingKeys: String, CodingKey {
-        case name, kind, revision, license, installed, precisions, sizes, quantizer
+        case name, kind, revision, license, installed, precisions, sizes, quantizer, companions
         case repoId = "repo_id"
         case licenseUrl = "license_url"
         case repoUrl = "repo_url"

@@ -192,6 +192,13 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(found["qwen3.8-27b"]["precisions"], ["fp16", "q4_k_m"])
         self.assertEqual(found["qwen3.8-27b"]["license_url"], "https://www.apache.org/licenses/LICENSE-2.0")
         self.assertGreater(found["qwen3.8-27b"]["sizes"]["download"], 50 * 10 ** 9)
+        # A Qwen model offers the embedder of history search until it is installed.
+        self.assertEqual([c["name"] for c in found["qwen3.8-27b"]["companions"]], ["all-MiniLM-L6-v2"])
+        self.assertNotIn("companions", found["granite-4.0-h-small"])
+        (root / "models" / "all-MiniLM-L6-v2").mkdir(parents=True)
+        (root / "models" / "all-MiniLM-L6-v2" / "aot-manifest.json").write_text(json.dumps({"precision": "fp32"}))
+        again = {item["name"]: item for item in install.catalog(root)}
+        self.assertEqual(again["qwen3.8-27b"]["companions"], [])
         self.assertEqual(len(found), len(install.installer_module().MODELS)
                          + len(install.installer_module().SHARDED_MODELS)
                          + len(install.installer_module().QWEN35_MODELS))
@@ -351,6 +358,41 @@ class TuiModelsTest(HomeCase):
             tui._install_selected(state, mock.Mock())    # one install at a time
         start.assert_not_called()
         self.assertIn("is being installed", state.message)
+
+    def test_a_companion_is_installed_after_the_model_when_asked_for(self):
+        tui, state = self.state()
+        state.model = [m["name"] for m in state.models].index("qwen3.8-27b")
+        first, second = mock.Mock(), mock.Mock()
+        with mock.patch.object(tui, "_prompt", return_value="2"), mock.patch.object(tui, "_confirm", return_value=True), \
+                mock.patch.object(api, "start_install", return_value=first):
+            tui._install_selected(state, mock.Mock())
+        self.assertEqual(state.queued, [("default", "all-MiniLM-L6-v2", None, "apache-2.0")])
+        self.assertIn("all-MiniLM-L6-v2 follows", state.message)
+        first.is_alive.return_value = False
+        first.state.return_value = {"error": "", "cancelled": False}
+        with mock.patch.object(api, "start_install", return_value=second) as start, \
+                mock.patch.object(state, "read_scan"), mock.patch.object(state, "read_models"):
+            state.poll_job()
+        self.assertEqual(start.call_args.args[:4], ("default", "all-MiniLM-L6-v2", None, "apache-2.0"))
+        self.assertIs(state.job, second)
+        self.assertEqual(state.job_model, "all-MiniLM-L6-v2")
+        self.assertEqual(state.queued, [])
+        # A failed install drops what was to follow it.
+        state.queued = [("default", "all-MiniLM-L6-v2", None, "apache-2.0")]
+        second.is_alive.return_value = False
+        second.state.return_value = {"error": "the connection dropped", "cancelled": False}
+        with mock.patch.object(api, "start_install") as start, mock.patch.object(state, "read_scan"), \
+                mock.patch.object(state, "read_models"):
+            state.poll_job()
+        start.assert_not_called()
+        self.assertEqual(state.queued, [])
+        # Declined, nothing is queued.
+        state.job = None
+        with mock.patch.object(tui, "_prompt", return_value="2"), \
+                mock.patch.object(tui, "_confirm", side_effect=lambda screen, question: "also install" not in question), \
+                mock.patch.object(api, "start_install", return_value=first):
+            tui._install_selected(state, mock.Mock())
+        self.assertEqual(state.queued, [])
 
     def test_install_stops_on_a_disk_shortage_and_asks_before_a_memory_shortage(self):
         tui, state = self.state()

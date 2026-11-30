@@ -318,6 +318,7 @@ final class DashboardModel: ObservableObject {
     @Published var modelsError = ""
     @Published var installState: InstallState?
     @Published var installLabel = ""
+    private var followingInstalls: [String] = []
     private var installProcess: Process?
 
     var installing: Bool { installProcess != nil }
@@ -336,8 +337,10 @@ final class DashboardModel: ObservableObject {
 
     /// Starts streaming `entry`'s weights into the selected installation; the caller has shown the license and has the
     /// user's acceptance of it.
-    func startInstall(_ entry: ModelEntry, precisions: [String]) {
+    /// Installs `entry`; each of `then` (models that go with it, by name) follows when it has been installed.
+    func startInstall(_ entry: ModelEntry, precisions: [String], then: [String] = []) {
         guard let backend, let name = selection, installProcess == nil else { return }
+        followingInstalls = then
         var arguments = [name, entry.name]
         for precision in precisions { arguments += ["--precision", precision] }
         arguments += ["--accept-license", entry.license]
@@ -365,9 +368,24 @@ final class DashboardModel: ObservableObject {
         installProcess = nil
         if status == 0 {
             succeed("installed \(name)")
+            if !followingInstalls.isEmpty {
+                let next = followingInstalls.removeFirst()
+                loadModels()
+                Task {
+                    // The list has to be read again before the next model can be found in it.
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    if let entry = modelEntries.first(where: { $0.name == next }) {
+                        startInstall(entry, precisions: [], then: followingInstalls)
+                    }
+                }
+                refresh(full: true)
+                return
+            }
         } else if installState?.cancelled == true || status == 130 {
+            followingInstalls = []
             succeed("install of \(name) cancelled")
         } else {
+            followingInstalls = []
             let detail = installState?.error.isEmpty == false ? installState!.error : errors
             fail("install of \(name) failed: \(detail.isEmpty ? "exit status \(status)" : detail)")
         }

@@ -48,6 +48,7 @@ class State:
         self.models = []
         self.model = 0
         self.job = None             # the InstallJob while weights are being installed
+        self.queued = []            # installs that follow it: (installation, model, precisions, license ID)
         self.job_model = self.job_target = ""
         self.feed = None            # the ToolFeed while the display is on and a gateway runs
         self.feed_url = None
@@ -119,6 +120,19 @@ class State:
                         "install of %s cancelled" % self.job_model if state["cancelled"] else
                         "installed %s into %s" % (self.job_model, self.job_target))
         self.job = None
+        failed = bool(state["error"] or state["cancelled"])
+        while self.queued and not failed:
+            target, model, precisions, accept = self.queued.pop(0)
+            try:
+                self.job = api.start_install(target, model, precisions, accept, None, False, self.home)
+            except (registry.RegistryError, installing.InstallError, OSError) as error:
+                self.message += "; ! %s was not installed: %s" % (model, error)
+                continue
+            self.job_model, self.job_target = model, target
+            self.message += "; installing %s next" % model
+            break
+        if failed:
+            self.queued = []
         self.read_scan()
         if self.view == "models":
             self.read_models()
@@ -545,9 +559,16 @@ def _install_selected(state, screen):
                 item["license"], item["repo_id"], item["license_url"] or item["repo_url"])):
             state.message = "license not accepted; nothing was installed"
             return
+        state.queued = []
+        for companion in item.get("companions", []):
+            other = next((m for m in state.models if m["name"] == companion["name"]), None)
+            if other and _confirm(screen, "also install %s (%s)? Its license is %s (%s)" % (
+                    companion["name"], companion["why"], other["license"], other["license_url"] or other["repo_url"])):
+                state.queued.append((entry["name"], other["name"], None, other["license"]))
         state.job = api.start_install(entry["name"], item["name"], precisions, item["license"], None, False, state.home)
         state.job_model, state.job_target = item["name"], entry["name"]
-        state.message = "installing %s into %s" % (item["name"], entry["name"])
+        state.message = "installing %s into %s%s" % (item["name"], entry["name"],
+                                                     "; %s follows" % state.queued[0][1] if state.queued else "")
     except (registry.RegistryError, installing.InstallError, OSError) as error:
         state.message = "! %s" % error
 

@@ -73,7 +73,16 @@ def catalog(moirae_root, moirai_root=None):
                     except (OSError, ValueError):
                         entry["installed"] = ["?"]
             result.append(entry)
+    # Models that work with another one: what a Qwen model's managed conversations need to search their history.
+    installed = {entry["name"] for entry in result if entry["installed"]}
+    for entry in result:
+        if entry["kind"] == "qwen35":
+            entry["companions"] = [dict(companion) for companion in COMPANIONS["qwen35"]
+                                   if companion["name"] not in installed]
     return result
+
+
+COMPANIONS = {"qwen35": [{"name": "all-MiniLM-L6-v2", "why": "history search for managed conversations"}]}
 
 
 def find(moirae_root, name):

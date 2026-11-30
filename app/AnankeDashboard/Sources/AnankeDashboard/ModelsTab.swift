@@ -78,6 +78,7 @@ struct InstallSheet: View {
     @State private var fp16 = false
     @State private var q4 = true
     @State private var check: Preflight?
+    @State private var companions: Set<String> = []
 
     private var choosesPrecision: Bool { entry.kind == "qwen35" }
 
@@ -136,11 +137,26 @@ struct InstallSheet: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let offered = entry.companions, !offered.isEmpty {
+                GroupBox("Also install") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(offered, id: \.name) { companion in
+                            Toggle("\(companion.name): \(companion.why) (installed after \(entry.name); its own license applies)",
+                                   isOn: Binding(get: { companions.contains(companion.name) },
+                                                 set: { on in
+                                                     if on { companions.insert(companion.name) } else { companions.remove(companion.name) }
+                                                 }))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
                 Button("Install") {
-                    model.startInstall(entry, precisions: precisions)
+                    model.startInstall(entry, precisions: precisions, then: (entry.companions ?? []).map { $0.name }
+                        .filter { companions.contains($0) })
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)

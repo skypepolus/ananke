@@ -14,7 +14,7 @@ struct ModelsTab: View {
                 Spacer()
                 Button { model.loadModels() } label: { Label("Reload", systemImage: "arrow.clockwise") }
             }
-            Text("Weights are streamed from Hugging Face and converted as they arrive, so the 54 GB checkpoint of a " +
+            Text("Weights are streamed from Hugging Face and converted as they arrive, so the 52 GiB checkpoint of a " +
                  "27B model is never stored. They are written into \(installation.path).")
                 .font(.callout).foregroundStyle(.secondary)
             if model.installing || model.installState != nil { progress }

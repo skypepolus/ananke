@@ -147,7 +147,7 @@ class CommandTest(unittest.TestCase):
                 short = install.preflight(root, "qwen3.8-27b", ["q4_k_m"])
             self.assertFalse(short["disk"]["ok"])
             self.assertIn("free disk", short["problems"][0])
-            self.assertIn("can be installed but not run here", short["warnings"][0])   # 21 GB on a 16 GB Mac
+            self.assertIn("can be installed but not run here", short["warnings"][0])   # 20 GiB on a 16 GiB Mac
             # What is installed needs nothing.
             family = root / "bin" / "qwen3.8-27b"
             for path in (family / "fp16" / installer.QWEN35_WEIGHTS, family / "q4_k_m" / installer.QWEN35_WEIGHTS,
@@ -313,7 +313,7 @@ class TuiModelsTest(HomeCase):
         text = self.text(tui, state)
         self.assertIn("Models for default", text)
         self.assertIn("qwen3.8-27b", text)
-        self.assertIn("56 GB", text)
+        self.assertIn("52 GiB", text)
         self.assertIn("license apache-2.0: https://www.apache.org/licenses/LICENSE-2.0", text)
         self.assertIn("never stored", text)
         self.assertEqual(len(tui.render(state, 110, 30)), 30)

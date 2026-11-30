@@ -82,6 +82,8 @@ name, or the name is attached elsewhere.
 
 ## Memory
 
+Sizes are binary and written so: 1 KiB is 1,024 bytes and 1 GiB is 1,073,741,824 (a GiB is about 7% more than a decimal GB). The window, the terminal and the command line all use KiB, MiB, GiB and TiB.
+
 Metal engines keep their weights in GPU buffers, so `ps` RSS is a fraction of what they hold. The dashboard reports
 the footprint macOS gives (`footprint`, which includes the graphics memory) and shows RSS beside it. Processes are
 grouped into trees under their gateway and attributed to an installation by `--session-id` (found in the installation's
@@ -162,17 +164,17 @@ link and asks; the window shows them with a link and a switch that must be on; `
 `--accept-license ID`, which must be the model's own license ID. The installer records the acceptance in the model's
 `aot-manifest.json`.
 
-**Qwen3.5-architecture models.** The checkpoint (about 54 GB for a 27B model) is read with range requests, never stored,
-so a pinned revision of the repository is converted straight to the FP16 AOT file (53.8 GB), with the vision tower
-(0.9 GB) and the vocabulary. Q4_K_M (16.3 GB) is then made from the FP16 file by `moirae_quantize`, which is built with
+**Qwen3.5-architecture models.** The checkpoint (about 52 GiB for a 27B model) is read with range requests, never stored,
+so a pinned revision of the repository is converted straight to the FP16 AOT file (50.1 GiB), with the vision tower
+(0.9 GiB) and the vocabulary. Q4_K_M (15.1 GiB) is then made from the FP16 file by `moirae_quantize`, which is built with
 `make moirae_quantize` in moirae and found as `--quantizer`, `$MOIRAE_QUANTIZE`, `<prefix>/bin/moirae_quantize` or the
 sibling `moirae/build/`. Asking for Q4_K_M alone removes the FP16 file afterwards (an FP16 file that was there stays).
-A file that is installed is kept unless `--force`. The install needs free disk space for what it writes, about 57 GB
-for FP16 alone and 73 GB when Q4_K_M is made (the FP16 file is on disk while it is quantized, and a Q4_K_M-only install
-is 17 GB once it is removed); see "Before it starts" below. Streaming
+A file that is installed is kept unless `--force`. The install needs free disk space for what it writes, about 53 GiB
+for FP16 alone and 68 GiB when Q4_K_M is made (the FP16 file is on disk while it is quantized, and a Q4_K_M-only install
+is 16 GiB once it is removed); see "Before it starts" below. Streaming
 was checked against the real repositories: the headers and tensors read over the network equal the local files', and
-the vision tower and vocabulary it writes are byte for byte those the local converters write. A 54 GB stream took 36
-minutes at the 25 MB/s measured on this machine (parallel range requests did not help); the time is the connection's.
+the vision tower and vocabulary it writes are byte for byte those the local converters write. A 52 GiB stream took 36
+minutes at the 25 MB/s (decimal, as networks count) measured on this machine (parallel range requests did not help); the time is the connection's.
 
 **Progress and cancelling.** `aot_install.py --progress-json` prints one event per line (`plan`, `phase`, `progress`,
 `heartbeat`, `error`, `done`), which the dashboard draws as a bar over all the phases (weighted by how long each
@@ -186,12 +188,12 @@ the machine before anything is downloaded, and `install` runs the same check and
 
 - *Disk:* the free space under the installation's `moirae/` against what the install writes (and what it still needs
   for a file that is already installed: nothing). For the Qwen3.5-architecture models this is known in advance. The
-  sharded models are sized by the Hub when they start (their checkpoint, or 60% of it for `q8_0`, plus 2 GB), and the
+  sharded models are sized by the Hub when they start (their checkpoint, or 60% of it for `q8_0`, plus 2 GiB), and the
   installer stops there if the disk cannot take it, before it streams a byte; the window says the size is not known yet.
   A disk shortage is a problem: the window disables Install and the terminal and `install` refuse.
 - *Memory:* the physical memory against what running each chosen precision needs, by the engine's own rule
   (`include/moirae_memory.h`: mapped weights plus reserved buffers must not exceed it). For Qwen3.8 and Qwen3.5 that is
-  the file plus 5 GB reserved at the default 64K context (about 59 GB for FP16 and 22 GB for Q4_K_M; the 262K build
+  the file plus 5 GiB reserved at the default 64K context (about 55 GiB for FP16 and 20 GiB for Q4_K_M; the 262K build
   reserves more). This is a warning, not a stop: the files can be made on one Mac and run on another. It is not
   estimated for the other models.
 

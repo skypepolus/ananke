@@ -306,7 +306,7 @@ class CliTest(HomeCase):
         self.assertEqual(code, 1)
 
     def test_human_sizes(self):
-        self.assertEqual((cli.human(0), cli.human(1536), cli.human(3 * 1024 ** 3)), ("0 B", "1.5 KB", "3.0 GB"))
+        self.assertEqual((cli.human(0), cli.human(1536), cli.human(3 * 1024 ** 3)), ("0 B", "1.5 KiB", "3.0 GiB"))
 
 
 class TuiTest(HomeCase):
@@ -324,7 +324,7 @@ class TuiTest(HomeCase):
         self.assertTrue(all(len(text) <= 100 for text, _ in lines))
         self.assertEqual([t for t, a in lines if a == "selected"][0].split()[1], "box")
         text = "\n".join(t for t, _ in lines)
-        self.assertIn("processes: 2, footprint 3.0 GB", text)
+        self.assertIn("processes: 2, footprint 3.0 GiB", text)
         self.assertIn("engine", text)
         self.assertIn("q quit", lines[-1][0])
         self.assertEqual(len(tui.render(state, 40, 6)), 6)

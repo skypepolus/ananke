@@ -76,11 +76,16 @@ struct Snapshot: Codable {
     var processes: [String: ProcessGroup]?
 }
 
+/// A size in binary units written as such (1 KiB = 1,024 bytes): "20.1 GiB". The terminal and the command line
+/// use the same units.
 func formatBytes(_ bytes: Int64) -> String {
-    let formatter = ByteCountFormatter()
-    formatter.countStyle = .binary
-    formatter.allowsNonnumericFormatting = false   // "0 bytes", not "Zero KB"
-    return formatter.string(fromByteCount: bytes)
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"]
+    var value = Double(bytes), unit = 0
+    while abs(value) >= 1024 && unit < units.count - 1 {
+        value /= 1024
+        unit += 1
+    }
+    return unit == 0 ? "\(bytes) B" : String(format: "%.1f %@", value, units[unit])
 }
 
 // `ananke_dash.py settings NAME --json`

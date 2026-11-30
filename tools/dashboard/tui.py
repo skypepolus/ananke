@@ -182,7 +182,7 @@ def _render_models(state, width, height):
         sizes = item.get("sizes") or {}
         text = "%s %-30s %-14s %-24s %s" % (">" if index == state.model else " ", item["name"],
                                             ",".join(item["installed"]) or "-", item["license"],
-                                            "%.0f GB" % (sizes["download"] / 1e9) if sizes.get("download") else "")
+                                            "%.0f GiB" % (sizes["download"] / 1024 ** 3) if sizes.get("download") else "")
         lines.append((_fit(text, width), "selected" if index == state.model else ""))
     if 0 <= state.model < len(state.models):
         item = state.models[state.model]
@@ -191,8 +191,8 @@ def _render_models(state, width, height):
         lines.append((_fit(" license %s: %s" % (item["license"], item["license_url"] or item["repo_url"]), width), ""))
         sizes = item.get("sizes") or {}
         if item["kind"] == "qwen35":
-            lines.append((_fit(" FP16 %.1f GB, Q4_K_M %.1f GB, vision %.1f GB; the checkpoint is streamed, never stored" % (
-                sizes["fp16"] / 1e9, sizes["q4_k_m"] / 1e9, sizes["vision"] / 1e9), width), "dim"))
+            lines.append((_fit(" FP16 %.1f GiB, Q4_K_M %.1f GiB, vision %.1f GiB; the checkpoint is streamed, never stored" % (
+                sizes["fp16"] / 1024 ** 3, sizes["q4_k_m"] / 1024 ** 3, sizes["vision"] / 1024 ** 3), width), "dim"))
             if not item.get("quantizer"):
                 lines.append((" Q4_K_M needs moirae_quantize (make moirae_quantize in moirae)", "warn"))
     return _footer(state, width, height, lines, " up/down select  i install  k cancel  g refresh  q back")

@@ -531,8 +531,8 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
     needed = int(source_total * (0.6 if precision == "q8_0" else 1.0)) + DISK_MARGIN
     free = _free_bytes(prefix)
     if free < needed:
-        raise ValueError("this install needs about %.0f GB of free disk under %s and %.0f GB is available" % (
-            needed / 1e9, prefix, free / 1e9))
+        raise ValueError("this install needs about %s of free disk under %s and %s is available" % (
+            gib(needed), prefix, gib(free)))
     converter = _converter(spec["converter"])
     output = prefix / "weights" / (name + "-" + precision + ".aot")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -634,6 +634,12 @@ QWEN35_RUN_RESERVE = 5 * 1024 ** 3
 DISK_MARGIN = 2 * 1024 ** 3
 
 
+def gib(count):
+    """A size as binary gibibytes (1 GiB = 1,073,741,824 bytes), the unit the dashboard shows."""
+    value = count / 1024 ** 3
+    return "%.0f GiB" % value if value >= 100 else "%.1f GiB" % value
+
+
 def qwen35_work(spec, precisions, prefix, force=False, quantizer_needed=False):
     """What installing a Qwen3.5-architecture model would write, given what is already there: the files to make
     and the free disk space that takes (peak: the FP16 file made only for Q4_K_M exists until it is quantized)."""
@@ -688,8 +694,8 @@ def preflight(model, precisions, prefix, force=False):
     needed = 0 if work["nothing_to_do"] else work["disk_needed"]
     result["disk"].update(needed=needed, ok=free >= needed)
     if not result["disk"]["ok"]:
-        result["problems"].append("this install needs about %.0f GB of free disk under %s and %.0f GB is available" % (
-            needed / 1e9, prefix, free / 1e9))
+        result["problems"].append("this install needs about %s of free disk under %s and %s is available" % (
+            gib(needed), prefix, gib(free)))
     for precision in precisions:
         if precision not in spec["sizes"]:
             continue
@@ -698,8 +704,8 @@ def preflight(model, precisions, prefix, force=False):
         result["memory"]["runs"][precision] = {"needed": run, "ok": fits}
         if not fits:
             result["warnings"].append(
-                "%s needs about %.0f GB of memory to run (weights and reserve at the default context) and this Mac "
-                "has %.0f GB: it can be installed but not run here" % (precision, run / 1e9, physical / 1e9))
+                "%s needs about %s of memory to run (weights and reserve at the default context) and this Mac "
+                "has %s: it can be installed but not run here" % (precision, gib(run), gib(physical)))
     return result
 
 
@@ -729,7 +735,7 @@ def _run_quantizer(quantizer, source, destination):
                 _event(event="heartbeat", phase="quantize", seconds=round(time.monotonic() - started))
     finally:
         if process.poll() is None:
-            process.kill()    # the install was interrupted: do not leave a quantizer writing a 16 GB file
+            process.kill()    # the install was interrupted: do not leave a quantizer writing a 15 GiB file
             process.wait()
     if process.returncode != 0:
         raise RuntimeError("moirae_quantize failed: %s" % output.strip()[-400:])
@@ -758,7 +764,7 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
     """Installs a Qwen3.5-architecture model under <prefix>/bin/<family>/, streaming its weights from the Hub.
 
     FP16 weights, the vision tower and the vocabulary are converted tensor by tensor from range requests, so the
-    54 GB checkpoint is never stored; Q4_K_M is made from the FP16 file by moirae_quantize. A file that is already
+    52 GiB checkpoint is never stored; Q4_K_M is made from the FP16 file by moirae_quantize. A file that is already
     installed is kept unless `force`. Asking for Q4_K_M alone leaves no FP16 file behind (unless one was there).
     """
     spec = QWEN35_MODELS[name]
@@ -794,13 +800,13 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
     needed = work["disk_needed"]
     free = _free_bytes(prefix)
     if free < needed:
-        raise ValueError("this install needs about %.0f GB of free disk under %s and %.0f GB is available" % (
-            needed / 1e9, prefix, free / 1e9))
+        raise ValueError("this install needs about %s of free disk under %s and %s is available" % (
+            gib(needed), prefix, gib(free)))
     for precision in precisions:
         run, physical = qwen35_run_memory(spec, precision), physical_memory()
         if physical and run > physical:
-            print("warning: %s needs about %.0f GB of memory to run and this Mac has %.0f GB; it can be installed "
-                  "but not run here" % (precision, run / 1e9, physical / 1e9), file=sys.stderr)
+            print("warning: %s needs about %s of memory to run and this Mac has %s; it can be installed "
+                  "but not run here" % (precision, gib(run), gib(physical)), file=sys.stderr)
 
     steps = [step for step, wanted in (("metadata", True), ("vocabulary", make_vocab),
                                        ("weights", make_fp16), ("vision", make_vision),

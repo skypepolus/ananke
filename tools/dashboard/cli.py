@@ -34,8 +34,9 @@ from . import install as installing
 
 
 def human(n):
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(n) < 1024 or unit == "TB":
+    """A size in binary units (1 KiB = 1,024 bytes), written as such: the window shows the same."""
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(n) < 1024 or unit == "TiB":
             return ("%d %s" % (n, unit)) if unit == "B" else "%.1f %s" % (n, unit)
         n /= 1024.0
 
@@ -113,14 +114,10 @@ def _models_text(found):
     lines = []
     for item in found:
         sizes = item.get("sizes") or {}
-        note = "  %.0f GB download" % (sizes["download"] / 1e9) if sizes.get("download") else ""
+        note = "  %.0f GiB download" % (sizes["download"] / 1024 ** 3) if sizes.get("download") else ""
         lines.append("%-30s %-9s %-18s %s%s" % (item["name"], ",".join(item["installed"]) or "-",
                                                  item["license"], item["repo_id"], note))
     return "\n".join(lines)
-
-
-def _gigabytes(value):
-    return "%.1f GB" % (value / 1e9) if value < 100e9 else "%.0f GB" % (value / 1e9)
 
 
 def _preflight_text(result):
@@ -128,19 +125,19 @@ def _preflight_text(result):
     disk, memory = result["disk"], result["memory"]
     if disk["needed"] is None:
         lines = ["disk:   %s free under %s (the size of this model is known when its download starts, "
-                 "and the install stops if it does not fit)" % (_gigabytes(disk["free"]), disk["path"])]
+                 "and the install stops if it does not fit)" % (human(disk["free"]), disk["path"])]
     elif disk["needed"] == 0:
-        lines = ["disk:   nothing to write (already installed); %s free under %s" % (_gigabytes(disk["free"]), disk["path"])]
+        lines = ["disk:   nothing to write (already installed); %s free under %s" % (human(disk["free"]), disk["path"])]
     else:
         lines = ["disk:   %s needed, %s free under %s%s" % (
-            _gigabytes(disk["needed"]), _gigabytes(disk["free"]), disk["path"], "" if disk["ok"] else "  -- NOT ENOUGH")]
+            human(disk["needed"]), human(disk["free"]), disk["path"], "" if disk["ok"] else "  -- NOT ENOUGH")]
     if memory["runs"]:
         for precision, run in memory["runs"].items():
             lines.append("memory: %s needs about %s to run, this Mac has %s%s" % (
-                precision, _gigabytes(run["needed"]), _gigabytes(memory["physical"]),
+                precision, human(run["needed"]), human(memory["physical"]),
                 "" if run["ok"] else "  -- TOO LITTLE TO RUN IT HERE"))
     else:
-        lines.append("memory: this Mac has %s (what the model needs to run is not estimated)" % _gigabytes(memory["physical"]))
+        lines.append("memory: this Mac has %s (what the model needs to run is not estimated)" % human(memory["physical"]))
     return "\n".join(lines)
 
 

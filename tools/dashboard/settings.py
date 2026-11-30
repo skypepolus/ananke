@@ -3,6 +3,7 @@
 They live beside the sandbox registry, never in it (the registry reads only `~/.ananke/*.toml`):
 
     ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
+                                            [memory] idle_suspend_seconds = 120
     ~/.ananke/settings/<name>.system.txt    the default system prompt (absent: none)
 
 `<name>` is `default` for the default installation or a sandbox's name. The gateways read them from their
@@ -13,6 +14,7 @@ MOIRAI_BUILTIN_MCP unset, which leaves a gateway's configuration file alone.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -20,6 +22,7 @@ from . import registry, tomlio
 
 BUILTIN = ("clock", "timers", "reflection")
 MAX_PROMPT_BYTES = 64 * 1024
+MAX_IDLE_SUSPEND = 24 * 60 * 60
 DEFAULT = "default"
 # The chat-template catalog a gateway needs; it only looks for it beside a checkout, from the directory it runs in.
 CATALOG = Path(__file__).resolve().parents[2] / "chat_templates.json"
@@ -67,8 +70,8 @@ def _data(name):
 
 
 def load(name):
-    """{"managed": bool, "builtin_mcp": {server: bool}, "display": {"tool_calls": bool}}; `managed` is whether the
-    MCP selection was ever saved."""
+    """{"managed": bool, "builtin_mcp": {server: bool}, "display": {"tool_calls": bool}, "memory":
+    {"idle_suspend_seconds": int}}; `managed` is whether the MCP selection was ever saved. An idle suspend of 0 is off."""
     selection = {server: False for server in BUILTIN}
     managed = False
     data = _data(name)
@@ -78,8 +81,42 @@ def load(name):
         for server in BUILTIN:
             selection[server] = section.get(server) is True
     display = data.get("display")
+    memory = data.get("memory")
+    idle = memory.get("idle_suspend_seconds") if isinstance(memory, dict) else 0
     return {"managed": managed, "builtin_mcp": selection,
-            "display": {"tool_calls": isinstance(display, dict) and display.get("tool_calls") is True}}
+            "display": {"tool_calls": isinstance(display, dict) and display.get("tool_calls") is True},
+            "memory": {"idle_suspend_seconds": idle if type(idle) is int and 0 < idle <= MAX_IDLE_SUSPEND else 0}}
+
+
+def set_idle_suspend(name, seconds):
+    """Sets after how many seconds without the client's tool results a Qwen conversation's model is stopped when
+    memory is short (0: never). It applies to the configuration the dashboard writes for the next gateway it starts."""
+    if type(seconds) is not int or not 0 <= seconds <= MAX_IDLE_SUSPEND:
+        raise SettingsError("the idle time is a whole number of seconds from 0 (off) to %d" % MAX_IDLE_SUSPEND)
+    data = _data(name)
+    data["memory"] = {"idle_suspend_seconds": seconds}
+    _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))
+    return seconds
+
+
+def apply_to_config(name, config):
+    """Puts this installation's idle-suspend time into the gateway configuration `config` (a dict), for the models
+    whose chat template is a Qwen3.5-style one, the only ones that take the client's tools in a managed
+    conversation; returns `config`. Nothing changes while it is off."""
+    seconds = load(name)["memory"]["idle_suspend_seconds"]
+    if not seconds:
+        return config
+    try:
+        catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return config
+    for model, model_config in config.get("models", {}).items():
+        template = model_config.get("chat_template", model) if isinstance(model_config, dict) else None
+        if isinstance(catalog.get(template), dict) and catalog[template].get("style") == "qwen3_5":
+            pressure = model_config.get("pressure_suspend")
+            model_config["pressure_suspend"] = dict(pressure if isinstance(pressure, dict) else {},
+                                                    client_tool_idle_seconds=seconds)
+    return config
 
 
 def set_display(name, tool_calls):
@@ -177,6 +214,7 @@ def environment(name, moirae_root, moirai_root):
 def summary(name):
     state = load(name)
     return {"prompt": has_prompt(name), "managed": state["managed"], "tool_calls": state["display"]["tool_calls"],
+            "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
             "builtin_mcp": [server for server in BUILTIN if state["builtin_mcp"][server]]}
 
 

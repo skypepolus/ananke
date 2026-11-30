@@ -26,6 +26,7 @@ struct GatewaySection: View {
             } else {
                 startRow
             }
+            if installation.isLive { idleSuspendRow }
             DisclosureGroup("Log", isExpanded: $showLog) {
                 VStack(alignment: .leading, spacing: 4) {
                     ScrollView {
@@ -39,6 +40,27 @@ struct GatewaySection: View {
                 }
             }
             .onChange(of: showLog) { open in if open { model.loadGatewayLog(installation.name) } }
+        }
+    }
+
+    private static let idleChoices: [(label: String, seconds: Int)] = [
+        ("Off", 0), ("1 minute", 60), ("2 minutes", 120), ("5 minutes", 300), ("10 minutes", 600)]
+
+    /// Stop a Qwen model that has waited this long for its client's tool results, when memory is short.
+    private var idleSuspendRow: some View {
+        let current = model.settings?.idleSuspendSeconds ?? 0
+        return VStack(alignment: .leading, spacing: 2) {
+            Picker("Stop an idle model under memory pressure", selection: Binding(
+                get: { Self.idleChoices.contains { $0.seconds == current } ? current : 0 },
+                set: { model.setIdleSuspend($0) })) {
+                ForEach(Self.idleChoices, id: \.seconds) { Text($0.label).tag($0.seconds) }
+            }
+            .frame(maxWidth: 460)
+            .disabled(model.busy)
+            Text("When a coding client has not sent the results of its tool calls for this long and the Mac is short of " +
+                 "memory, the model is stopped; the client's next message starts it again. It applies the next time a " +
+                 "gateway is started from here.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 

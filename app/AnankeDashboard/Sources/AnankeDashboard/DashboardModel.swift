@@ -393,6 +393,18 @@ final class DashboardModel: ObservableObject {
         refresh(full: true)
     }
 
+    // ---- stopping an idle model under memory pressure ----
+
+    func setIdleSuspend(_ seconds: Int) {
+        guard let name = selection else { return }
+        let text = seconds == 0 ? "off" : "after \(seconds) s"
+        change(["idle-suspend", name, seconds == 0 ? "off" : String(seconds)],
+               done: "idle suspend \(text) for \(name); the next gateway started here applies it") { [weak self] in
+            self?.loadDetail()
+            self?.refresh(full: true)
+        }
+    }
+
     // ---- realtime tool calls ----
 
     func setToolDisplay(_ on: Bool) {

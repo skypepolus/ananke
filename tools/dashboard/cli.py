@@ -14,6 +14,7 @@
     python3 tools/ananke_dash.py sessions NAME [--json] [--limit N]
     python3 tools/ananke_dash.py session-prompt NAME ID get|set|clear [--file F | --text T]
     python3 tools/ananke_dash.py display NAME on|off
+    python3 tools/ananke_dash.py idle-suspend NAME SECONDS|off
     python3 tools/ananke_dash.py gateways NAME [--json]
     python3 tools/ananke_dash.py start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--json]
     python3 tools/ananke_dash.py stop NAME [--force]
@@ -353,6 +354,10 @@ def main(argv=None):
     display = sub.add_parser("display", help="switch the realtime tool-call display on or off")
     display.add_argument("name")
     display.add_argument("state", choices=("on", "off"))
+    idle = sub.add_parser("idle-suspend", help="stop a Qwen model that waits this long for its client's tool results, "
+                          "when memory is short (applies to the next gateway the dashboard starts)")
+    idle.add_argument("name")
+    idle.add_argument("seconds", help="whole seconds, or off")
     running = sub.add_parser("gateways", help="the gateways running against an installation")
     running.add_argument("name")
     running.add_argument("--json", action="store_true")
@@ -488,6 +493,11 @@ def main(argv=None):
         elif args.command == "display":
             print("tool-call display %s for %s" % ("on" if api.set_tool_display(args.name, args.state == "on") else "off",
                                                     args.name))
+        elif args.command == "idle-suspend":
+            seconds = 0 if args.seconds == "off" else int(args.seconds)
+            seconds = api.set_idle_suspend(args.name, seconds)
+            print("idle suspend %s for %s (a gateway started from the dashboard applies it)"
+                  % ("off" if not seconds else "after %d s" % seconds, args.name))
         elif args.command == "gateways":
             found = api.gateways(args.name)
             if args.json:

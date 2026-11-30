@@ -23,8 +23,10 @@ if "--discover" in arguments:
     if os.environ.get("STUB_NO_MODELS"):
         print("moirai: no installed models found under " + value("--prefix"), file=sys.stderr)
         sys.exit(1)
-    print(json.dumps({"default_model": "alpha", "session_root": value("--prefix") + "/session",
-                      "models": {"alpha": {}, "beta": {}}}))
+    models = {"alpha": {}, "beta": {}}
+    if os.environ.get("STUB_QWEN"):
+        models["qwen3.8-27b-q4_k_m"] = {"chat_template": "qwen3.8-27b"}
+    print(json.dumps({"default_model": "alpha", "session_root": value("--prefix") + "/session", "models": models}))
     sys.exit(0)
 if "--check-config" in arguments:
     if os.environ.get("STUB_BAD_CONFIG"):
@@ -125,6 +127,18 @@ class StartStopTest(GatewayCase):
         result = gateway.stop([info["pid"]])
         self.assertEqual(result, {"stopped": [info["pid"]], "running": []})
         self.assertFalse(self.reachable(info["port"]))
+
+    @mock.patch.dict(os.environ, {"STUB_QWEN": "1"})
+    def test_the_configuration_carries_the_idle_suspend_for_qwen_models_only(self):
+        info = self.start()
+        config = json.loads(Path(info["config"]).read_text())
+        self.assertNotIn("pressure_suspend", config["models"]["qwen3.8-27b-q4_k_m"])    # off unless asked for
+        gateway.stop([info["pid"]])
+        api.set_idle_suspend("default", 90, self.home)
+        info = self.start()
+        config = json.loads(Path(info["config"]).read_text())
+        self.assertEqual(config["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"], {"client_tool_idle_seconds": 90})
+        self.assertNotIn("pressure_suspend", config["models"]["alpha"])
 
     def test_refusals_leave_nothing_running(self):
         with self.assertRaisesRegex(gateway.GatewayError, "not installed here"):

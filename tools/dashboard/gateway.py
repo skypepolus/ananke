@@ -118,6 +118,7 @@ def make_config(name, moirae_root, moirai_root, environment, model=None):
         if model not in config["models"]:
             raise GatewayError("%s is not installed here (installed: %s)" % (model, ", ".join(sorted(config["models"]))))
         config["default_model"] = model
+    settings.apply_to_config(name, config)
     path = config_path(name)
     _write_private(path, json.dumps(config, indent=2).encode("utf-8"))
     return path

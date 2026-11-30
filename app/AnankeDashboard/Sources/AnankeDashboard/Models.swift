@@ -105,9 +105,11 @@ struct InstallationSettings: Codable, Hashable {
     var builtinMcp: [String: McpState]
     var environment: [String: String]
     var toolCalls: Bool
+    var idleSuspendSeconds: Int?
 
     enum CodingKeys: String, CodingKey {
         case name, prompt, managed, environment
+        case idleSuspendSeconds = "idle_suspend_seconds"
         case promptFile = "prompt_file"
         case maxPromptBytes = "max_prompt_bytes"
         case builtinMcp = "builtin_mcp"

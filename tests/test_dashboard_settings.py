@@ -54,6 +54,24 @@ class SettingsTest(HomeCase):
         with self.assertRaises(registry.RegistryError):
             settings.prompt_path("../escape")
 
+    def test_idle_suspend_is_validated_saved_and_applied_to_qwen_models_only(self):
+        self.assertEqual(settings.load("default")["memory"]["idle_suspend_seconds"], 0)
+        for bad in (-1, 1.5, "60", True, settings.MAX_IDLE_SUSPEND + 1):
+            with self.assertRaises(settings.SettingsError):
+                settings.set_idle_suspend("default", bad)
+        config = {"models": {"qwen3.8-27b-q4_k_m": {"chat_template": "qwen3.8-27b"},
+                             "granite": {"chat_template": "granite-4.0-h-small"},
+                             "own": {"chat_template": "qwen3.5-27b", "pressure_suspend": {"min_tool_seconds": 20}}}}
+        self.assertEqual(settings.apply_to_config("default", json.loads(json.dumps(config))), config)    # off: untouched
+        self.assertEqual(settings.set_idle_suspend("default", 120), 120)
+        applied = settings.apply_to_config("default", json.loads(json.dumps(config)))
+        self.assertEqual(applied["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"], {"client_tool_idle_seconds": 120})
+        self.assertNotIn("pressure_suspend", applied["models"]["granite"])    # that would switch its tool suspend on
+        self.assertEqual(applied["models"]["own"]["pressure_suspend"],
+                         {"min_tool_seconds": 20, "client_tool_idle_seconds": 120})    # what the model has is kept
+        self.assertEqual(settings.set_idle_suspend("default", 0), 0)
+        self.assertEqual(settings.apply_to_config("default", json.loads(json.dumps(config))), config)
+
     def test_environment_follows_what_was_saved(self):
         moirae, moirai = Path("/m1"), Path("/m2")
         catalog = settings.environment("default", moirae, moirai).pop("ANANKE_CHAT_TEMPLATES")    # where a checkout keeps it
@@ -264,6 +282,17 @@ class CliSettingsTest(HomeCase):
         self.assertEqual(self.run_cli("session-prompt", "box", ID, "get")[2], "Changed")
         self.assertEqual(self.run_cli("session-prompt", "box", "00000000000000FF", "get")[0], 1)
         self.assertEqual(self.run_cli("mcp", "box", "on", "weather")[0], 1)
+
+    def test_idle_suspend_command_and_view(self):
+        make_installation(self.root / "box")
+        registry.attach(self.root / "box", "box")
+        code, out, _ = self.run_cli("idle-suspend", "box", "300")
+        self.assertEqual(code, 0)
+        self.assertIn("after 300 s", out[0])
+        self.assertEqual(api.settings_view("box", self.root)["idle_suspend_seconds"], 300)
+        self.assertEqual(settings.summary("box")["idle_suspend_seconds"], 300)
+        self.assertIn("off", self.run_cli("idle-suspend", "box", "off")[1][0])
+        self.assertEqual(self.run_cli("idle-suspend", "box", "-5")[0], 1)
 
 
 class TuiSettingsTest(HomeCase):

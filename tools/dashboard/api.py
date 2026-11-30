@@ -134,7 +134,15 @@ def settings_view(name, home=None):
             "builtin_mcp": {server: {"on": state["builtin_mcp"][server], "installed": present[server]}
                             for server in settings.BUILTIN},
             "tool_calls": state["display"]["tool_calls"],
+            "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
             "environment": settings.environment(name, paths["moirae"], paths["moirai"])}
+
+
+def set_idle_suspend(name, seconds, home=None):
+    """Sets the idle time after which a Qwen conversation waiting for its client's tool results has its model stopped
+    when memory is short (0: off). It applies to the gateway configuration the dashboard writes next."""
+    _paths(name, home)
+    return settings.set_idle_suspend(name, seconds)
 
 
 def set_tool_display(name, on, home=None):

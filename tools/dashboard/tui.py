@@ -7,7 +7,8 @@ into a sandbox, a attach a sandbox, d detach, f forget, o export the selected in
 settings, l import an export into a new sandbox, p edit the default system prompt, m turn a built-in MCP server
 on or off, x show how to run a gateway by hand, u start a gateway for the selected installation (detached; it keeps running
 when the dashboard quits) and h stop it, s conversations (e edits the system prompt of one that no
-gateway has open), t show or hide the realtime tool calls of the selected installation's gateway (a bearer token, if
+gateway has open), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
+t show or hide the realtime tool calls of the selected installation's gateway (a bearer token, if
 the gateway needs one, is read from $ANANKE_GATEWAY_TOKEN), n the models that can be installed (i installs one after
 you accept its license, k cancels), q quit.
 """
@@ -232,8 +233,10 @@ def _settings_line(entry):
     info = entry.get("settings") or {}
     chosen = ("none on" if not info.get("builtin_mcp") else ", ".join(info["builtin_mcp"])) if info.get("managed") \
         else "not chosen (the configuration file decides)"
-    return "   system prompt: %s    built-in MCP: %s    tool calls: %s" % (
-        "set" if info.get("prompt") else "none", chosen, "shown" if info.get("tool_calls") else "hidden")
+    idle = info.get("idle_suspend_seconds") or 0
+    return "   system prompt: %s    built-in MCP: %s    tool calls: %s    idle suspend: %s" % (
+        "set" if info.get("prompt") else "none", chosen, "shown" if info.get("tool_calls") else "hidden",
+        "%d s" % idle if idle else "off")
 
 
 def _render_sessions(state, width, height):
@@ -329,7 +332,7 @@ def _render_main(state, width, height):
                 lines.append(("     nothing yet: the display shows calls made while it is open", "dim"))
     return _footer(state, width, height, lines,
                    (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t tools n models",
-                    " u start gateway h stop gateway x run command r auto i rate g refresh q quit"))
+                    " u start gateway h stop gateway z idle suspend x run command r auto i rate g refresh q quit"))
 
 
 def _prompt(screen, label, default=""):
@@ -487,6 +490,14 @@ def _act(state, screen, key):
             state.message = "tool-call display %s for %s" % ("on" if on else "off", entry["name"])
             state.read_scan()
             state.sync_feed()
+        elif key == ord("z") and entry is not None:
+            steps = (0, 60, 120, 300, 600)
+            now = (entry.get("settings") or {}).get("idle_suspend_seconds") or 0
+            after = steps[(steps.index(now) + 1) % len(steps)] if now in steps else steps[1]
+            api.set_idle_suspend(entry["name"], after, state.home)
+            state.message = "idle suspend %s for %s (applies when a gateway is started here)" % (
+                "off" if not after else "after %d s" % after, entry["name"])
+            state.read_scan()
         elif key == ord("x") and entry is not None:
             api.gateway_environment(entry["name"], state.home)
             state.message = "run: ananke_dash.py run %s -- moirai --config FILE   (or python -m moirai ...)" % entry["name"]

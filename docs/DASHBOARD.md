@@ -54,6 +54,7 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `sessions NAME [--json] [--limit N]` | the newest conversations and which can be edited |
 | `session-prompt NAME ID get\|set\|clear [--file F \| --text T]` | the system prompt of one conversation |
 | `display NAME on\|off` | the realtime tool-call display option |
+| `idle-suspend NAME SECONDS\|off` | stop a Qwen model that has waited this long for its client's tool results when memory is short (see "Starting a gateway") |
 | `gateways NAME [--json]` | the gateways running against an installation, with their URLs |
 | `tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]` | follow a gateway's tool calls as they happen |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
@@ -104,6 +105,14 @@ attached sandbox can run one. Starting:
    otherwise looks for it relative to the directory it runs in; a value you set yourself is kept);
 4. waits up to 20 s for `/health`, and reports the URL, the process ID and the log, `<ANANKE_HOME>/logs/NAME.gateway.log`
    (private, appended to, and cut back to its last 512 KiB when it passes 4 MiB).
+
+**Stopping an idle model.** A coding client (`moirai-chat --workspace`) that runs its tools can leave the model waiting a
+long time with its memory held. The setting `[memory] idle_suspend_seconds` (window: Settings tab, Gateway box; terminal:
+`z` cycles off, 60, 120, 300 and 600 s; command line: `idle-suspend NAME SECONDS|off`; default off) is written into the
+configuration the dashboard makes at a start, as `pressure_suspend.client_tool_idle_seconds` of every Qwen model (see
+moirai/README.md): after that many seconds without the client's results, and only while macOS memory is under pressure,
+the gateway stops the model's engine, and the client's next message starts it again. Other models are left alone, and it
+does not apply to a configuration you pass with `--config`.
 
 The gateway keeps running when the dashboard closes. The window and the terminal find it from its process (so one
 started by hand shows up too) and **Stop** works on it either way. Stopping interrupts a conversation in progress; the
@@ -162,6 +171,7 @@ Settings belong to an installation, named `default` or by its sandbox, and are k
 
 ```text
 ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
+                                        [memory] idle_suspend_seconds = 120
 ~/.ananke/settings/<name>.system.txt    the default system prompt
 ```
 

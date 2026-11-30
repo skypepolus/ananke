@@ -22,7 +22,7 @@ from pathlib import Path
 from . import settings
 
 SESSION_ID = re.compile(r"^[0-9A-Fa-f]{16}$")
-REPLAY_CONTROLS = ("think", "/think")   # reasoning markers, which every template that replays accepts
+REPLAY_CONTROLS = ("think", "/think", "<think>", "</think>")   # reasoning markers, which every template that replays accepts
 
 
 class SessionError(Exception):

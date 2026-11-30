@@ -116,6 +116,14 @@ class SessionsTest(HomeCase):
         self.assertIn("replayed", found["00000000000000AE"]["reason"])
         self.assertEqual(len(sessions.conversations(self.moirai, limit=2)), 2)
 
+    def test_a_title_shows_a_picture_as_a_word_and_no_unprintable_character(self):
+        picture, video = "\ue002" + "a" * 32 + "\ue003", "\ue002v" + "1" * 31 + "\ue003"
+        for content, title in ((picture + "What moves?\n\x00", "[picture] What moves?"),
+                               (video + " And now" + "\u200b", "[video] And now"),
+                               ("a  b\n\tc", "a b c")):
+            conversation(self.moirai, messages=[{"role": "user", "content": content}])
+            self.assertEqual(sessions.conversations(self.moirai)[0]["title"], title)
+
     def test_an_open_conversation_is_reported_and_refused(self):
         path = conversation(self.moirai)
         lock = os.open(path.parent / "conversation.lock", os.O_RDWR | os.O_CREAT, 0o600)

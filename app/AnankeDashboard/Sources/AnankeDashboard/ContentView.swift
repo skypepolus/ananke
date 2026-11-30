@@ -221,9 +221,9 @@ struct CloneSheet: View {
             Text("Programs are copied; AOT weights are symbolic links to the default's, so nothing large is duplicated. " +
                  "A clone on external storage still reads its weights from the default's volume.")
                 .font(.callout).foregroundStyle(.secondary)
-            TextField("Sandbox name", text: $name)
+            TextField("Sandbox name", text: $name).accessibilityLabel("Sandbox name")
             HStack {
-                TextField("Folder to create (absolute path)", text: $path)
+                TextField("Folder to create (absolute path)", text: $path).accessibilityLabel("Folder to create (absolute path)")
                 Button("Choose…") { if let chosen = chooseFolder(create: true) { path = chosen } }
             }
             HStack {
@@ -254,10 +254,10 @@ struct AttachSheet: View {
                  "~/.ananke and shows as missing while the drive is away.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
-                TextField("Sandbox folder", text: $path)
+                TextField("Sandbox folder", text: $path).accessibilityLabel("Sandbox folder")
                 Button("Choose…") { if let chosen = chooseFolder(create: false) { path = chosen } }
             }
-            TextField("Name (optional)", text: $name)
+            TextField("Name (optional)", text: $name).accessibilityLabel("Name (optional)")
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }

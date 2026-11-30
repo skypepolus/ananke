@@ -112,9 +112,14 @@ struct InstallSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            Text("The download is about \(formatBytes(entry.downloadBytes)) and takes as long as the connection needs; " +
-                 "it needs roughly \(formatBytes(diskBytes)) of free disk space while it runs. You can cancel it: the " +
-                 "partly written files are removed.").font(.callout)
+            if entry.downloadBytes > 0 {
+                Text("The download is about \(formatBytes(entry.downloadBytes)) and takes as long as the connection needs; " +
+                     "it needs roughly \(formatBytes(diskBytes)) of free disk space while it runs. You can cancel it: the " +
+                     "partly written files are removed.").font(.callout)
+            } else {
+                Text("The size is not known in advance; the download takes as long as the connection needs. You can " +
+                     "cancel it: the partly written files are removed.").font(.callout)
+            }
             GroupBox("License") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("\(entry.repoId) is distributed under the \(entry.license) license.")

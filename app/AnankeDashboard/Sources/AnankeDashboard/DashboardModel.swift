@@ -23,6 +23,7 @@ final class DashboardModel: ObservableObject {
 
     private let backend = Backend.locate()
     private var timer: Timer?
+    private var activity: NSObjectProtocol?   // keeps macOS from napping the app while it refreshes
     private var scanning = false
     private var lastScan = Date.distantPast
 
@@ -45,7 +46,13 @@ final class DashboardModel: ObservableObject {
     private func schedule() {
         timer?.invalidate()
         timer = nil
+        // A window that is not in front is "napped": its timers are throttled to a crawl, which would freeze a live
+        // monitor beside another application. Reading memory while it is on is what the user asked for.
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
         guard autoRefresh else { return }
+        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                         reason: "Refreshing the dashboard")
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh(full: false) }
         }

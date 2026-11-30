@@ -7,6 +7,12 @@ struct CommandError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// What a command wrote; each field is set by one thread and read after all of them are done.
+private final class Collected: @unchecked Sendable {
+    var output = Data()
+    var errors = Data()
+}
+
 struct Backend {
     var python: String
     var script: String
@@ -37,27 +43,50 @@ struct Backend {
     }
 
     /// Runs one subcommand off the main thread and returns its standard output.
+    ///
+    /// The end of the child is taken from its termination handler: `Process.waitUntilExit` can miss the termination
+    /// when several children end together (this window starts one every refresh) and then waits for ever, which froze
+    /// the window's refreshing.
     func run(_ arguments: [String]) async throws -> Data {
-        let python = self.python, script = self.script
-        return try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: python)
-            process.arguments = [script] + arguments
-            let out = Pipe(), err = Pipe()
-            process.standardOutput = out
-            process.standardError = err
-            try process.run()
-            // Read both pipes to the end before waiting, so a full pipe cannot stall the child.
-            let errors = Task.detached { err.fileHandleForReading.readDataToEndOfFile() }
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            let errorData = await errors.value
-            process.waitUntilExit()
-            if process.terminationStatus != 0 {
-                let text = String(decoding: errorData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                throw CommandError(message: text.isEmpty ? "exit status \(process.terminationStatus)" : text)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = [script] + arguments
+        let out = Pipe(), err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        return try await withCheckedThrowingContinuation { continuation in
+            let finished = DispatchGroup()
+            let collected = Collected()
+            finished.enter()
+            process.terminationHandler = { _ in finished.leave() }
+            do {
+                try process.run()
+            } catch {
+                continuation.resume(throwing: error)
+                return
             }
-            return data
-        }.value
+            // Read both pipes to the end, so a full pipe cannot stall the child.
+            finished.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                collected.output = out.fileHandleForReading.readDataToEndOfFile()
+                finished.leave()
+            }
+            finished.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                collected.errors = err.fileHandleForReading.readDataToEndOfFile()
+                finished.leave()
+            }
+            finished.notify(queue: .global(qos: .userInitiated)) {
+                if process.terminationStatus != 0 {
+                    let text = String(decoding: collected.errors, as: UTF8.self)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    continuation.resume(throwing: CommandError(
+                        message: text.isEmpty ? "exit status \(process.terminationStatus)" : text))
+                } else {
+                    continuation.resume(returning: collected.output)
+                }
+            }
+        }
     }
 
     func snapshot(processes: Bool) async throws -> Snapshot {

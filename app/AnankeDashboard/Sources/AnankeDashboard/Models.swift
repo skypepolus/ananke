@@ -77,7 +77,10 @@ struct Snapshot: Codable {
 }
 
 func formatBytes(_ bytes: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary)
+    let formatter = ByteCountFormatter()
+    formatter.countStyle = .binary
+    formatter.allowsNonnumericFormatting = false   // "0 bytes", not "Zero KB"
+    return formatter.string(fromByteCount: bytes)
 }
 
 // `ananke_dash.py settings NAME --json`

@@ -137,7 +137,11 @@ class CommandTest(unittest.TestCase):
             manifest = root / "models" / "granite-4.0-h-small"
             manifest.mkdir(parents=True)
             (manifest / "aot-manifest.json").write_text(json.dumps({"precision": "q8_0"}))
+            (root / "weights").mkdir()
+            (root / "weights" / "mamba-codestral-7b-fp16.aot").write_bytes(b"x")
+            (root / "weights" / "mamba-codestral-7b-q8_0.aot").write_bytes(b"x")
             found = {item["name"]: item for item in install.catalog(root)}
+        self.assertEqual(found["mamba-codestral-7b"]["installed"], ["fp16", "q8_0"])
         self.assertEqual(found["qwen3.5-27b"]["installed"], ["q4_k_m"])
         self.assertEqual(found["qwen3.8-27b"]["installed"], [])
         self.assertEqual(found["granite-4.0-h-small"]["installed"], ["q8_0"])

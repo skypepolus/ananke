@@ -22,6 +22,10 @@ from pathlib import Path
 from . import settings
 
 SESSION_ID = re.compile(r"^[0-9A-Fa-f]{16}$")
+# A picture or video in a user message is a marker (moirai/images.py): two private-use characters around a 32-digit name,
+# of a video when it begins with "v".
+_PICTURE = re.compile("\ue002([0-9a-fv])[0-9a-f]{31}\ue003")
+_UNPRINTABLE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\ue000-\uf8ff\ufff9-\ufffc]")
 REPLAY_CONTROLS = ("think", "/think", "<think>", "</think>")   # reasoning markers, which every template that replays accepts
 
 
@@ -91,12 +95,18 @@ def _system(data):
     return ""
 
 
+def _readable(text):
+    """`text` on one line, a picture or video marker as a word and no character a window cannot show."""
+    text = _PICTURE.sub(lambda match: "[video] " if match.group(1) == "v" else "[picture] ", text)
+    return " ".join(_UNPRINTABLE.sub("", text).split())
+
+
 def _title(data):
     if isinstance(data.get("title"), str) and data["title"]:
-        return data["title"]
+        return _readable(data["title"])[:60]
     for message in data["messages"]:
         if isinstance(message, dict) and message.get("role") == "user" and isinstance(message.get("content"), str):
-            return message["content"].strip().replace("\n", " ")[:60]
+            return _readable(message["content"])[:60]
     return ""
 
 

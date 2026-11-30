@@ -26,25 +26,29 @@ struct ToolsTab: View {
             } else if model.settings?.toolCalls == true && model.toolEvents.isEmpty {
                 Text("Nothing yet.").foregroundStyle(.secondary)
             }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(model.toolEvents) { event in
-                            Text(event.line)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(event.failed ? Color.red : Color.primary)
-                                .lineLimit(3)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id(event.id)
+            // An empty scroll view reports a NaN scroll bar position to the accessibility API, so it is only there
+            // when there is something in it.
+            if !model.toolEvents.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(model.toolEvents) { event in
+                                Text(event.line)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(event.failed ? Color.red : Color.primary)
+                                    .lineLimit(3)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id(event.id)
+                            }
                         }
                     }
-                }
-                .frame(minHeight: 160, maxHeight: 360)
-                .padding(6)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
-                .onChange(of: model.toolEvents.count) { _ in
-                    if let last = model.toolEvents.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                    .frame(minHeight: 160, maxHeight: 360)
+                    .padding(6)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                    .onChange(of: model.toolEvents.count) { _ in
+                        if let last = model.toolEvents.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
                 }
             }
         }

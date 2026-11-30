@@ -7,7 +7,7 @@ struct ConversationsTab: View {
     @State private var editing: Conversation?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Conversations").font(.title3.bold())
                 Spacer()
@@ -21,6 +21,11 @@ struct ConversationsTab: View {
             } else if model.conversations.isEmpty {
                 Text(installation.isLive ? "No conversations." : "Attach the sandbox to see its conversations.")
                     .foregroundStyle(.secondary)
+            }
+            if let total = installation.moirai?.conversations, total > model.conversations.count,
+               !model.conversations.isEmpty {
+                Text("Showing the newest \(model.conversations.count) of \(total) (\"ananke_dash.py sessions NAME --limit 0\" lists all).")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(model.conversations) { item in
                 row(item)

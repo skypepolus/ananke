@@ -63,8 +63,11 @@ def catalog(moirae_root, moirai_root=None):
                 entry["quantizer"] = installer.find_quantizer(root) is not None
             else:
                 entry["precisions"] = ["fp16", "q8_0"] if kind == "sharded" else ["fp32"]
+                if kind == "sharded":
+                    entry["installed"] = [p for p in entry["precisions"]
+                                          if (root / "weights" / (name + "-" + p + ".aot")).is_file()]
                 manifest = root / "models" / name / "aot-manifest.json"
-                if manifest.is_file():
+                if manifest.is_file() and not entry["installed"]:
                     try:
                         entry["installed"] = [json.loads(manifest.read_text(encoding="utf-8")).get("precision", "fp32")]
                     except (OSError, ValueError):

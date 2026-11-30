@@ -210,7 +210,22 @@ class InstallJob(threading.Thread):
                     "log": list(self.log)}
 
 
+def preflight(moirae_root, model, precisions=None, force=False):
+    """What this machine can take before `model` is installed into `moirae_root` (see aot_install.preflight): the free
+    disk space against what the install writes, and the memory against what running each precision needs. `problems`
+    stop an install; `warnings` do not."""
+    installer = installer_module()
+    table = {**installer.MODELS, **installer.SHARDED_MODELS, **installer.QWEN35_MODELS}
+    if model not in table:
+        raise InstallError("unknown model %s" % model)
+    return installer.preflight(model, precisions or ("fp16",), Path(moirae_root), force)
+
+
 def start(model, prefix, precisions, accept, quantizer=None, force=False):
+    """Starts the install, unless this machine cannot hold it (InstallError says why, before anything is downloaded)."""
+    problems = preflight(prefix, model, precisions, force)["problems"]
+    if problems:
+        raise InstallError(problems[0])
     job = InstallJob(command(model, prefix, precisions, accept, quantizer, force))
     job.start()
     return job

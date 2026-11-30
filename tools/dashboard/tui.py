@@ -471,6 +471,13 @@ def _install_selected(state, screen):
                 state.message = "! precision is fp16 or q8_0"
                 return
             precisions = [answer]
+        check = api.install_preflight(entry["name"], item["name"], precisions, False, state.home)
+        if check["problems"]:
+            state.message = "! %s" % check["problems"][0]
+            return
+        if check["warnings"] and not _confirm(screen, "%s. Install anyway?" % check["warnings"][0]):
+            state.message = "nothing was installed"
+            return
         if not _confirm(screen, "accept the %s license of %s (%s)?" % (
                 item["license"], item["repo_id"], item["license_url"] or item["repo_url"])):
             state.message = "license not accepted; nothing was installed"

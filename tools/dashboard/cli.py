@@ -17,6 +17,7 @@
     python3 tools/ananke_dash.py gateways NAME [--json]
     python3 tools/ananke_dash.py tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]
     python3 tools/ananke_dash.py models [NAME] [--json]
+    python3 tools/ananke_dash.py preflight NAME MODEL [--precision P]... [--force] [--json]
     python3 tools/ananke_dash.py install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force]
     python3 tools/ananke_dash.py tui
 """
@@ -118,6 +119,31 @@ def _models_text(found):
     return "\n".join(lines)
 
 
+def _gigabytes(value):
+    return "%.1f GB" % (value / 1e9) if value < 100e9 else "%.0f GB" % (value / 1e9)
+
+
+def _preflight_text(result):
+    """The disk and memory lines of a preflight, and its problems and warnings."""
+    disk, memory = result["disk"], result["memory"]
+    if disk["needed"] is None:
+        lines = ["disk:   %s free under %s (the size of this model is known when its download starts, "
+                 "and the install stops if it does not fit)" % (_gigabytes(disk["free"]), disk["path"])]
+    elif disk["needed"] == 0:
+        lines = ["disk:   nothing to write (already installed); %s free under %s" % (_gigabytes(disk["free"]), disk["path"])]
+    else:
+        lines = ["disk:   %s needed, %s free under %s%s" % (
+            _gigabytes(disk["needed"]), _gigabytes(disk["free"]), disk["path"], "" if disk["ok"] else "  -- NOT ENOUGH")]
+    if memory["runs"]:
+        for precision, run in memory["runs"].items():
+            lines.append("memory: %s needs about %s to run, this Mac has %s%s" % (
+                precision, _gigabytes(run["needed"]), _gigabytes(memory["physical"]),
+                "" if run["ok"] else "  -- TOO LITTLE TO RUN IT HERE"))
+    else:
+        lines.append("memory: this Mac has %s (what the model needs to run is not estimated)" % _gigabytes(memory["physical"]))
+    return "\n".join(lines)
+
+
 def _install(args):
     """Installs a model, drawing the installer's progress, and cancelling it cleanly on Ctrl-C."""
     import time
@@ -133,6 +159,9 @@ def _install(args):
                 not in ("y", "yes"):
             raise installing.InstallError("the license was not accepted")
         accepted = entry["license"]
+    check = api.install_preflight(args.name, args.model, args.precision, args.force)
+    if not args.json:
+        print(_preflight_text(check), file=sys.stderr)
     job = api.start_install(args.name, args.model, args.precision, accepted, args.quantizer, args.force)
     tty = sys.stderr.isatty() and not args.json
     last = None
@@ -275,6 +304,12 @@ def main(argv=None):
     catalog = sub.add_parser("models", help="the models that can be installed, and what is installed")
     catalog.add_argument("name", nargs="?", default="default", help="the installation (default: default)")
     catalog.add_argument("--json", action="store_true")
+    check = sub.add_parser("preflight", help="whether the disk and memory can take a model, before installing it")
+    check.add_argument("name", help="the installation")
+    check.add_argument("model")
+    check.add_argument("--precision", action="append", help="fp16 or q4_k_m for the Qwen models (repeat for both)")
+    check.add_argument("--force", action="store_true", help="as if rebuilding files that are already installed")
+    check.add_argument("--json", action="store_true")
     fetch = sub.add_parser("install", help="stream a model's weights from Hugging Face into an installation")
     fetch.add_argument("name", help="the installation")
     fetch.add_argument("model")
@@ -375,6 +410,17 @@ def main(argv=None):
                 print(json.dumps(found, indent=1))
             else:
                 print(_models_text(found))
+        elif args.command == "preflight":
+            result = api.install_preflight(args.name, args.model, args.precision, args.force)
+            if args.json:
+                print(json.dumps(result, indent=1))
+            else:
+                print(_preflight_text(result))
+                for text in result["problems"]:
+                    print("problem: %s" % text)
+                for text in result["warnings"]:
+                    print("warning: %s" % text)
+            return 1 if result["problems"] and not args.json else 0   # the JSON carries its problems itself
         elif args.command == "install":
             return _install(args)
         elif args.command == "tui":

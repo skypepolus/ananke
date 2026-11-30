@@ -160,6 +160,12 @@ final class DashboardModel: ObservableObject {
         }
     }
 
+    /// Whether the selected installation's disk and this Mac's memory can take `entry`, nil when it cannot be told.
+    func preflight(_ entry: ModelEntry, precisions: [String]) async -> Preflight? {
+        guard let backend, let name = selection else { return nil }
+        return try? await backend.preflight(name, model: entry.name, precisions: precisions)
+    }
+
     func reloadConversations() {
         guard let backend, let name = selection else { return }
         Task {

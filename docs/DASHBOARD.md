@@ -50,6 +50,7 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `gateways NAME [--json]` | the gateways running against an installation, with their URLs |
 | `tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]` | follow a gateway's tool calls as they happen |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
+| `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
 | `install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force] [--json]` | stream a model's weights into `NAME` |
 | `tui` | the terminal dashboard |
 
@@ -166,9 +167,9 @@ so a pinned revision of the repository is converted straight to the FP16 AOT fil
 (0.9 GB) and the vocabulary. Q4_K_M (16.3 GB) is then made from the FP16 file by `moirae_quantize`, which is built with
 `make moirae_quantize` in moirae and found as `--quantizer`, `$MOIRAE_QUANTIZE`, `<prefix>/bin/moirae_quantize` or the
 sibling `moirae/build/`. Asking for Q4_K_M alone removes the FP16 file afterwards (an FP16 file that was there stays).
-A file that is installed is kept unless `--force`. The install checks the free disk space first and refuses if it is
-short, needing about 57 GB for FP16 alone and 73 GB when Q4_K_M is made (the FP16 file is on disk while it is
-quantized, and a Q4_K_M-only install is 17 GB once it is removed). Streaming
+A file that is installed is kept unless `--force`. The install needs free disk space for what it writes, about 57 GB
+for FP16 alone and 73 GB when Q4_K_M is made (the FP16 file is on disk while it is quantized, and a Q4_K_M-only install
+is 17 GB once it is removed); see "Before it starts" below. Streaming
 was checked against the real repositories: the headers and tensors read over the network equal the local files', and
 the vision tower and vocabulary it writes are byte for byte those the local converters write. A 54 GB stream took 36
 minutes at the 25 MB/s measured on this machine (parallel range requests did not help); the time is the connection's.
@@ -179,6 +180,20 @@ takes) and the phase's own progress, such as `tensor 288/707`. Q4_K_M reports on
 (`k` in the terminal, Cancel in the window, Ctrl-C in `install`) sends the installer SIGTERM or SIGINT, which makes it
 remove the partly written files and exit; one that is killed outright leaves a hidden temporary file that the next
 install of the same model removes. Quitting the dashboard cancels a running install.
+
+**Before it starts.** `preflight NAME MODEL` (and the install sheet of the window, and `i` in the terminal) checks
+the machine before anything is downloaded, and `install` runs the same check and stops on a problem:
+
+- *Disk:* the free space under the installation's `moirae/` against what the install writes (and what it still needs
+  for a file that is already installed: nothing). For the Qwen3.5-architecture models this is known in advance. The
+  sharded models are sized by the Hub when they start (their checkpoint, or 60% of it for `q8_0`, plus 2 GB), and the
+  installer stops there if the disk cannot take it, before it streams a byte; the window says the size is not known yet.
+  A disk shortage is a problem: the window disables Install and the terminal and `install` refuse.
+- *Memory:* the physical memory against what running each chosen precision needs, by the engine's own rule
+  (`include/moirae_memory.h`: mapped weights plus reserved buffers must not exceed it). For Qwen3.8 and Qwen3.5 that is
+  the file plus 5 GB reserved at the default 64K context (about 59 GB for FP16 and 22 GB for Q4_K_M; the 262K build
+  reserves more). This is a warning, not a stop: the files can be made on one Mac and run on another. It is not
+  estimated for the other models.
 
 ## Tests
 

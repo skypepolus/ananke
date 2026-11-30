@@ -77,6 +77,7 @@ struct InstallSheet: View {
     @State private var accepted = false
     @State private var fp16 = false
     @State private var q4 = true
+    @State private var check: Preflight?
 
     private var choosesPrecision: Bool { entry.kind == "qwen35" }
 
@@ -120,6 +121,7 @@ struct InstallSheet: View {
                 Text("The size is not known in advance; the download takes as long as the connection needs. You can " +
                      "cancel it: the partly written files are removed.").font(.callout)
             }
+            thisMac
             GroupBox("License") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("\(entry.repoId) is distributed under the \(entry.license) license.")
@@ -142,10 +144,53 @@ struct InstallSheet: View {
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!accepted || (choosesPrecision && precisions.isEmpty))
+                .disabled(!accepted || (choosesPrecision && precisions.isEmpty) || !(check?.problems.isEmpty ?? true))
             }
         }
         .padding().frame(width: 600)
         .onAppear { q4 = entry.quantizer != false; fp16 = !q4 }
+        .task(id: precisions) {
+            check = nil
+            check = await model.preflight(entry, precisions: precisions)
+        }
+    }
+
+    /// Whether this installation's disk and this Mac's memory can take the install, from `preflight`.
+    @ViewBuilder private var thisMac: some View {
+        GroupBox("This Mac") {
+            VStack(alignment: .leading, spacing: 4) {
+                if let check {
+                    if let needed = check.disk.needed {
+                        mark(check.disk.ok, needed == 0
+                             ? "Nothing to write (already installed); \(formatBytes(check.disk.free)) free."
+                             : "Disk: \(formatBytes(needed)) needed, \(formatBytes(check.disk.free)) free under " +
+                               "\(check.disk.path).", failure: .red)
+                    } else {
+                        mark(true, "Disk: \(formatBytes(check.disk.free)) free under \(check.disk.path); the size is " +
+                                   "known when the download starts, and the install stops if it does not fit.")
+                    }
+                    ForEach(check.memory.runs.keys.sorted(), id: \.self) { precision in
+                        if let run = check.memory.runs[precision] {
+                            mark(run.ok, "Memory: \(precision) needs about \(formatBytes(run.needed)) to run; this Mac " +
+                                         "has \(formatBytes(check.memory.physical)).\(run.ok ? "" : " It can be installed, not run here.")",
+                                 failure: .orange)
+                        }
+                    }
+                    if check.memory.runs.isEmpty {
+                        mark(true, "Memory: this Mac has \(formatBytes(check.memory.physical)); what the model needs to " +
+                                   "run is not estimated.")
+                    }
+                } else {
+                    Text("Checking…").foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func mark(_ ok: Bool, _ text: String, failure: Color = .red) -> some View {
+        Label(text, systemImage: ok ? "checkmark.circle" : (failure == .red ? "xmark.octagon" : "exclamationmark.triangle"))
+            .foregroundStyle(ok ? Color.primary : failure)
     }
 }

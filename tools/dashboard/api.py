@@ -134,6 +134,11 @@ def find_model(name, model, home=None):
     return install.find(_paths(name, home)["moirae"], model)
 
 
+def install_preflight(name, model, precisions=None, force=False, home=None):
+    """Whether installation `name` has the disk space, and this Mac the memory, for `model` (see install.preflight)."""
+    return install.preflight(_paths(name, home)["moirae"], model, precisions, force)
+
+
 def start_install(name, model, precisions, accept, quantizer=None, force=False, home=None):
     """Starts installing `model` into installation `name` (an InstallJob); `accept` is the model's license ID."""
     paths = _paths(name, home)

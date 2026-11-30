@@ -244,6 +244,37 @@ class AotInstallTests(unittest.TestCase):
                     INSTALLER.install_sharded(name, Path(directory), {license_id})
                 converter.convert.assert_called_once()
 
+    def test_sharded_installer_refuses_an_install_the_disk_cannot_hold_before_streaming(self):
+        name, license_id = "deepseek-v2-lite-chat", "deepseek-v2-model-license"
+        spec = INSTALLER.SHARDED_MODELS[name]
+        gigabyte = 10 ** 9
+        files = {"model.safetensors.index.json": {"sha256": "index", "size": 20},
+                 "shard.safetensors": {"sha256": "s" * 64, "size": 50 * gigabyte}}
+        for relative in spec["runtime_files"]:
+            files.setdefault(relative, {"sha256": None, "size": 10})
+
+        def download(_url, destination, _expected):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text('{"weight_map":{"tensor":"shard.safetensors"}}'
+                                   if destination.name == "model.safetensors.index.json" else "metadata")
+
+        for precision, free, fits in (("fp16", 40 * gigabyte, False), ("q8_0", 40 * gigabyte, True)):
+            with self.subTest(precision=precision), tempfile.TemporaryDirectory() as directory:
+                converter = mock.Mock()
+                converter.convert.side_effect = lambda _s, output, *a, **k: Path(output).write_bytes(b"aot")
+                with mock.patch.object(INSTALLER, "_hub_manifest", return_value=(
+                        {"sha": spec["revision"], "cardData": {"license": "other"}}, files)), \
+                        mock.patch.object(INSTALLER, "_download", side_effect=download), \
+                        mock.patch.object(INSTALLER, "_converter", return_value=converter), \
+                        mock.patch.object(INSTALLER, "_free_bytes", return_value=free):
+                    if fits:
+                        INSTALLER.install_sharded(name, Path(directory), {license_id}, precision)
+                        converter.convert.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "free disk"):
+                            INSTALLER.install_sharded(name, Path(directory), {license_id}, precision)
+                        converter.convert.assert_not_called()
+
     def test_rwkv_installer_streams_monolithic_checkpoint_and_tokenizer(self):
         name = "rwkv7-1.5b-20260805"
         spec = INSTALLER.SHARDED_MODELS[name]

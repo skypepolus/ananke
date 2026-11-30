@@ -234,3 +234,25 @@ struct InstallState: Codable, Hashable {
         return text
     }
 }
+
+/// `ananke_dash.py preflight NAME MODEL --json`: whether the disk and memory can take an install.
+struct Preflight: Codable, Hashable {
+    struct Disk: Codable, Hashable {
+        var free: Int64
+        var needed: Int64?     // nil: the model is sized when its download starts
+        var ok: Bool
+        var path: String
+    }
+    struct Run: Codable, Hashable {
+        var needed: Int64
+        var ok: Bool
+    }
+    struct Memory: Codable, Hashable {
+        var physical: Int64
+        var runs: [String: Run]
+    }
+    var disk: Disk
+    var memory: Memory
+    var problems: [String]     // stop the install
+    var warnings: [String]     // do not
+}

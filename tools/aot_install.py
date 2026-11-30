@@ -526,6 +526,13 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
         if item["sha256"] != pinned_hash:
             raise ValueError("pinned checksum changed for %s" % shard_name)
         source_hashes[shard_name] = pinned_hash
+    # The output is about as large as the checkpoint (half of that for Q8_0); nothing is stored but the output.
+    source_total = sum(files[shard_name]["size"] for shard_name in shard_names)
+    needed = int(source_total * (0.6 if precision == "q8_0" else 1.0)) + DISK_MARGIN
+    free = _free_bytes(prefix)
+    if free < needed:
+        raise ValueError("this install needs about %.0f GB of free disk under %s and %.0f GB is available" % (
+            needed / 1e9, prefix, free / 1e9))
     converter = _converter(spec["converter"])
     output = prefix / "weights" / (name + "-" + precision + ".aot")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -611,6 +618,91 @@ def _free_bytes(path):
     return shutil.disk_usage(path).free
 
 
+def physical_memory():
+    """The memory of this machine in bytes (0 when it cannot be told). Moirae's engines refuse to start when their
+    worst case (mapped weights plus reserved buffers) is larger than this: include/moirae_memory.h."""
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError, AttributeError):
+        return 0
+
+
+# What a Qwen3.5-architecture engine reserves for its worst case (key-value cache and buffers) at the default 64K
+# context: 4,862.6 MiB at start-up. The 262K build reserves more.
+QWEN35_RUN_RESERVE = 5 * 1024 ** 3
+# Room left over on the disk after an install.
+DISK_MARGIN = 2 * 1024 ** 3
+
+
+def qwen35_work(spec, precisions, prefix, force=False, quantizer_needed=False):
+    """What installing a Qwen3.5-architecture model would write, given what is already there: the files to make
+    and the free disk space that takes (peak: the FP16 file made only for Q4_K_M exists until it is quantized)."""
+    family = Path(prefix) / "bin" / spec["family"]
+    fp16_path = family / "fp16" / QWEN35_WEIGHTS
+    q4_path = family / "q4_k_m" / QWEN35_WEIGHTS
+    vision_path, vocab_path = family / QWEN35_VISION, family / QWEN35_VOCAB
+    make_q4 = "q4_k_m" in precisions and (force or not q4_path.exists())
+    fp16_existed = fp16_path.exists()
+    keep_fp16 = "fp16" in precisions or fp16_existed    # FP16 made only to quantize it is removed afterwards
+    make_fp16 = (force or not fp16_existed) and ("fp16" in precisions or make_q4)
+    make_vision = force or not vision_path.exists()
+    make_vocab = force or not vocab_path.exists()
+    needed = 0
+    if make_fp16 and (keep_fp16 or make_q4):
+        needed += spec["sizes"]["fp16"]
+    if make_q4:
+        needed += spec["sizes"]["q4_k_m"]
+    if make_vision:
+        needed += spec["sizes"]["vision"]
+    needed += DISK_MARGIN
+    return {"family": family, "fp16_path": fp16_path, "q4_path": q4_path, "vision_path": vision_path,
+            "vocab_path": vocab_path, "make_q4": make_q4, "keep_fp16": keep_fp16, "make_fp16": make_fp16,
+            "make_vision": make_vision, "make_vocab": make_vocab,
+            "nothing_to_do": not (make_fp16 or make_q4 or make_vision or make_vocab),
+            "disk_needed": needed}
+
+
+def qwen35_run_memory(spec, precision):
+    """Memory the engine needs to run `precision` of a Qwen3.5-architecture model: its weights, mapped, and its reserve."""
+    return spec["sizes"][precision] + QWEN35_RUN_RESERVE
+
+
+def preflight(model, precisions, prefix, force=False):
+    """What this machine can take, before anything is downloaded.
+
+    Disk: the free space under `prefix` against what the install writes (known for the Qwen3.5-architecture models;
+    the others are sized by the Hub when they start, and are checked then). Memory: the physical memory against what
+    running each precision needs, by the engine's own rule (known for the Qwen3.5-architecture models). A shortage of
+    disk stops an install; a shortage of memory does not (the files can be made here and run elsewhere), so it is a
+    warning. Returns {"disk": {...}, "memory": {...}, "problems": [text], "warnings": [text]}.
+    """
+    prefix = Path(prefix).expanduser()
+    free, physical = _free_bytes(prefix), physical_memory()
+    result = {"disk": {"free": free, "needed": None, "ok": True, "path": str(prefix)},
+              "memory": {"physical": physical, "runs": {}}, "problems": [], "warnings": []}
+    if model not in QWEN35_MODELS:
+        return result
+    spec = QWEN35_MODELS[model]
+    precisions = tuple(dict.fromkeys(precisions or ("fp16",)))
+    work = qwen35_work(spec, precisions, prefix, force)
+    needed = 0 if work["nothing_to_do"] else work["disk_needed"]
+    result["disk"].update(needed=needed, ok=free >= needed)
+    if not result["disk"]["ok"]:
+        result["problems"].append("this install needs about %.0f GB of free disk under %s and %.0f GB is available" % (
+            needed / 1e9, prefix, free / 1e9))
+    for precision in precisions:
+        if precision not in spec["sizes"]:
+            continue
+        run = qwen35_run_memory(spec, precision)
+        fits = physical == 0 or run <= physical
+        result["memory"]["runs"][precision] = {"needed": run, "ok": fits}
+        if not fits:
+            result["warnings"].append(
+                "%s needs about %.0f GB of memory to run (weights and reserve at the default context) and this Mac "
+                "has %.0f GB: it can be installed but not run here" % (precision, run / 1e9, physical / 1e9))
+    return result
+
+
 def _run_vocab_converter(tokenizer, output):
     """Runs the vocabulary converter, which also writes a C source of control tokens that is not wanted here."""
     import subprocess
@@ -682,16 +774,11 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
         if quantizer is None:
             raise ValueError("Q4_K_M needs moirae_quantize: run `make moirae_quantize` in moirae, then give "
                              "--quantizer moirae/build/moirae_quantize (or set MOIRAE_QUANTIZE)")
-    family = prefix / "bin" / spec["family"]
-    fp16_path = family / "fp16" / QWEN35_WEIGHTS
-    q4_path = family / "q4_k_m" / QWEN35_WEIGHTS
-    vision_path, vocab_path = family / QWEN35_VISION, family / QWEN35_VOCAB
-    make_q4 = "q4_k_m" in precisions and (force or not q4_path.exists())
-    fp16_existed = fp16_path.exists()
-    keep_fp16 = "fp16" in precisions or fp16_existed    # FP16 made only to quantize it is removed afterwards
-    make_fp16 = (force or not fp16_existed) and ("fp16" in precisions or make_q4)
-    make_vision = force or not vision_path.exists()
-    make_vocab = force or not vocab_path.exists()
+    work = qwen35_work(spec, precisions, prefix, force)
+    family, fp16_path, q4_path = work["family"], work["fp16_path"], work["q4_path"]
+    vision_path, vocab_path = work["vision_path"], work["vocab_path"]
+    make_q4, keep_fp16, make_fp16 = work["make_q4"], work["keep_fp16"], work["make_fp16"]
+    make_vision, make_vocab = work["make_vision"], work["make_vocab"]
     if not (make_fp16 or make_q4 or make_vision or make_vocab):
         _phase("finish", "%s is already installed" % name)
         return
@@ -704,18 +791,16 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
     if index_name not in files:
         raise ValueError("model does not publish %s" % index_name)
 
-    needed = 0
-    if make_fp16 and (keep_fp16 or make_q4):
-        needed += spec["sizes"]["fp16"]
-    if make_q4:
-        needed += spec["sizes"]["q4_k_m"]
-    if make_vision:
-        needed += spec["sizes"]["vision"]
-    needed += 2 * 1024 ** 3
+    needed = work["disk_needed"]
     free = _free_bytes(prefix)
     if free < needed:
         raise ValueError("this install needs about %.0f GB of free disk under %s and %.0f GB is available" % (
             needed / 1e9, prefix, free / 1e9))
+    for precision in precisions:
+        run, physical = qwen35_run_memory(spec, precision), physical_memory()
+        if physical and run > physical:
+            print("warning: %s needs about %.0f GB of memory to run and this Mac has %.0f GB; it can be installed "
+                  "but not run here" % (precision, run / 1e9, physical / 1e9), file=sys.stderr)
 
     steps = [step for step, wanted in (("metadata", True), ("vocabulary", make_vocab),
                                        ("weights", make_fp16), ("vision", make_vision),

@@ -95,6 +95,12 @@ struct Backend {
         return try JSONDecoder().decode(Snapshot.self, from: try await run(arguments))
     }
 
+    func preflight(_ installation: String, model: String, precisions: [String]) async throws -> Preflight {
+        var arguments = ["preflight", installation, model, "--json"]
+        for precision in precisions { arguments += ["--precision", precision] }
+        return try JSONDecoder().decode(Preflight.self, from: try await run(arguments))
+    }
+
     func settings(_ name: String) async throws -> InstallationSettings {
         try JSONDecoder().decode(InstallationSettings.self, from: try await run(["settings", name, "--json"]))
     }

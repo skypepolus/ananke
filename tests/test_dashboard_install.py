@@ -128,6 +128,50 @@ class CommandTest(unittest.TestCase):
                                          "--progress-json", "--precision", "fp16", "--precision", "q4_k_m",
                                          "--quantizer", "/q", "--force"])
 
+    def test_preflight_compares_the_disk_and_memory_with_what_the_install_needs(self):
+        installer = install.installer_module()
+        sizes = installer.QWEN35_MODELS["qwen3.8-27b"]["sizes"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with mock.patch.object(installer, "_free_bytes", return_value=10 * 1024 ** 4), \
+                    mock.patch.object(installer, "physical_memory", return_value=128 * 1024 ** 3):
+                both = install.preflight(root, "qwen3.8-27b", ["fp16", "q4_k_m"])
+            # FP16 stays and Q4_K_M is made from it: both files, the vision tower and the margin.
+            self.assertEqual(both["disk"]["needed"],
+                             sizes["fp16"] + sizes["q4_k_m"] + sizes["vision"] + installer.DISK_MARGIN)
+            self.assertEqual((both["problems"], both["warnings"]), ([], []))
+            self.assertEqual(both["memory"]["runs"]["q4_k_m"]["needed"], sizes["q4_k_m"] + installer.QWEN35_RUN_RESERVE)
+            # Q4_K_M alone leaves no FP16 behind, but needs it while it quantizes.
+            with mock.patch.object(installer, "_free_bytes", return_value=40 * 10 ** 9), \
+                    mock.patch.object(installer, "physical_memory", return_value=16 * 1024 ** 3):
+                short = install.preflight(root, "qwen3.8-27b", ["q4_k_m"])
+            self.assertFalse(short["disk"]["ok"])
+            self.assertIn("free disk", short["problems"][0])
+            self.assertIn("can be installed but not run here", short["warnings"][0])   # 21 GB on a 16 GB Mac
+            # What is installed needs nothing.
+            family = root / "bin" / "qwen3.8-27b"
+            for path in (family / "fp16" / installer.QWEN35_WEIGHTS, family / "q4_k_m" / installer.QWEN35_WEIGHTS,
+                         family / installer.QWEN35_VISION, family / installer.QWEN35_VOCAB):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"x")
+            with mock.patch.object(installer, "_free_bytes", return_value=1):
+                self.assertEqual(install.preflight(root, "qwen3.8-27b", ["q4_k_m"])["problems"], [])
+            # A model the installer sizes from the Hub when it starts is not estimated here.
+            other = install.preflight(root, "granite-4.0-h-small", ["fp16"])
+            self.assertIsNone(other["disk"]["needed"])
+            with self.assertRaises(install.InstallError):
+                install.preflight(root, "no-such-model")
+
+    def test_an_install_that_does_not_fit_is_refused_before_anything_starts(self):
+        installer = install.installer_module()
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(installer, "_free_bytes", return_value=10 * 10 ** 9), \
+                mock.patch.object(install, "InstallJob") as job:
+            with self.assertRaises(install.InstallError) as refused:
+                install.start("qwen3.8-27b", Path(directory), ["fp16"], "apache-2.0")
+            self.assertIn("free disk", str(refused.exception))
+            job.assert_not_called()
+
     def test_the_catalog_says_what_is_installed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -172,6 +216,20 @@ class CliInstallTest(HomeCase):
         job = install.InstallJob([sys.executable, str(stub), str(Path(directory.name) / "m"), mode])
         job.start()
         return job
+
+    def test_the_cli_preflight_reports_in_text_and_json(self):
+        installer = install.installer_module()
+        with mock.patch.object(installer, "_free_bytes", return_value=5 * 10 ** 9), \
+                mock.patch.object(installer, "physical_memory", return_value=16 * 1024 ** 3):
+            status, text, _ = self.run_cli("preflight", "default", "qwen3.8-27b", "--precision", "q4_k_m", "--force")
+            json_status, json_text, _ = self.run_cli("preflight", "default", "qwen3.8-27b", "--precision", "q4_k_m",
+                                                     "--force", "--json")
+        self.assertEqual(status, 1)                 # the text form's status says it cannot be installed
+        self.assertIn("NOT ENOUGH", text)
+        self.assertIn("TOO LITTLE TO RUN IT HERE", text)
+        self.assertIn("problem: this install needs", text)
+        self.assertEqual(json_status, 0)            # the JSON form carries its problems, for the window to read
+        self.assertFalse(json.loads(json_text)["disk"]["ok"])
 
     def test_refused_without_the_license(self):
         code, _, err = self.run_cli("install", "default", "qwen3.8-27b")
@@ -293,6 +351,30 @@ class TuiModelsTest(HomeCase):
             tui._install_selected(state, mock.Mock())    # one install at a time
         start.assert_not_called()
         self.assertIn("is being installed", state.message)
+
+    def test_install_stops_on_a_disk_shortage_and_asks_before_a_memory_shortage(self):
+        tui, state = self.state()
+        state.model = [m["name"] for m in state.models].index("qwen3.8-27b")
+        short_disk = {"problems": ["this install needs about 17 GB of free disk under /x and 3 GB is available"],
+                      "warnings": []}
+        with mock.patch.object(tui, "_prompt", return_value="2"), mock.patch.object(tui, "_confirm") as confirm, \
+                mock.patch.object(api, "install_preflight", return_value=short_disk), \
+                mock.patch.object(api, "start_install") as start:
+            tui._install_selected(state, mock.Mock())
+        start.assert_not_called()
+        confirm.assert_not_called()      # no license is asked for an install that cannot happen
+        self.assertIn("free disk", state.message)
+        small_memory = {"problems": [], "warnings": ["q4_k_m needs about 22 GB of memory to run and this Mac has 16 GB"]}
+        questions = []
+        with mock.patch.object(tui, "_prompt", return_value="2"), \
+                mock.patch.object(tui, "_confirm", side_effect=lambda _s, text: questions.append(text) or False), \
+                mock.patch.object(api, "install_preflight", return_value=small_memory), \
+                mock.patch.object(api, "start_install") as start:
+            tui._install_selected(state, mock.Mock())
+        start.assert_not_called()
+        self.assertEqual(len(questions), 1)
+        self.assertIn("Install anyway?", questions[0])
+        self.assertIn("nothing was installed", state.message)
 
     def test_a_finished_job_is_reported_and_the_lists_reread(self):
         tui, state = self.state()

@@ -27,7 +27,7 @@ anywhere. A window started by `swift run` is not an application to macOS, so ass
 the bundle is.
 
 Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 10 s), `g` refresh now, `c` clone,
-`a` attach, `d` detach, `f` forget, `o` export, `l` import, `q` quit.
+`a` attach, `d` detach, `f` forget, `o` export, `l` import, `u` start a gateway, `h` stop it, `q` quit.
 
 ## Commands
 
@@ -47,6 +47,10 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `mcp NAME on\|off SERVER... [--force]` | built-in MCP servers: `clock`, `timers`, `reflection` |
 | `env NAME [--json]` | the variables that point a gateway at the installation, as `export` lines |
 | `run NAME -- COMMAND...` | run a command (a gateway) in that environment |
+| `start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--json]` | start a detached gateway for the installation, with its settings (see "Starting a gateway") |
+| `stop NAME [--force]` | stop the installation's gateway (SIGTERM, which lets it shut its engines down; `--force` kills one that has not stopped in 30 s) |
+| `log NAME [--lines N]` | the end of the log of the gateway the dashboard started |
+| `gateway-models NAME [--json]` | the models a gateway on the installation could serve, and the first free port from 8080 |
 | `sessions NAME [--json] [--limit N]` | the newest conversations and which can be edited |
 | `session-prompt NAME ID get\|set\|clear [--file F \| --text T]` | the system prompt of one conversation |
 | `display NAME on\|off` | the realtime tool-call display option |
@@ -82,6 +86,29 @@ name, or the name is attached elsewhere.
 **Socket paths.** macOS limits a Unix socket path to 104 bytes, and an engine binds
 `<sandbox>/moirae/session/<16 hex>/backend.sock`. Clone and attach refuse a sandbox path that would exceed the limit
 (`--force` overrides it for attach).
+
+## Starting a gateway
+
+The window (Settings tab, **Gateway** box), the terminal (`u`, `h`) and the command line (`start`, `stop`, `log`) start
+and stop the OpenAI-compatible gateway (`<moirai>/bin/moirai`) of an installation; the default installation or any
+attached sandbox can run one. Starting:
+
+1. makes a configuration with `moirai --discover --prefix <moirae>` for the models the installation holds, with the
+   chosen model as its default, in `<ANANKE_HOME>/gateway/NAME.json` (replaced at every start; `--config FILE` uses
+   your own instead);
+2. refuses when a gateway already runs against the installation, when the port is in use (the window proposes the first
+   free port from 8080) or when `moirai --check-config` rejects the configuration;
+3. starts `moirai --config FILE --host H --port N` detached (its own session, no terminal), in the installation's
+   environment: its `MOIRAE_PATH` and `MOIRAI_PATH`, the settings chosen in the dashboard (default system prompt,
+   built-in MCP servers) and `ANANKE_CHAT_TEMPLATES`, which points at this checkout's `chat_templates.json` (a gateway
+   otherwise looks for it relative to the directory it runs in; a value you set yourself is kept);
+4. waits up to 20 s for `/health`, and reports the URL, the process ID and the log, `<ANANKE_HOME>/logs/NAME.gateway.log`
+   (private, appended to, and cut back to its last 512 KiB when it passes 4 MiB).
+
+The gateway keeps running when the dashboard closes. The window and the terminal find it from its process (so one
+started by hand shows up too) and **Stop** works on it either way. Stopping interrupts a conversation in progress; the
+engine loads on the first request, not at start, so a started gateway uses almost no memory until used. There is one
+gateway per installation; start another installation's gateway on another port.
 
 ## Export and import
 
@@ -239,7 +266,7 @@ the machine before anything is downloaded, and `install` runs the same check and
 ## Tests
 
 `tests/test_dashboard.py`, `tests/test_dashboard_settings.py`, `tests/test_dashboard_tools.py`,
-`tests/test_dashboard_transfer.py` and
+`tests/test_dashboard_transfer.py`, `tests/test_dashboard_gateway.py` and
 `tests/test_dashboard_install.py` (part of `make test`, with `tests/test_aot_install_qwen35.py` for the installer) cover the TOML codec (against
 `tomllib` where available), the registry, scanning, cloning, process attribution with fake `ps` and `footprint`
 output, the command line, the terminal rendering, the settings and the conversation edits (locks, refusals, links),

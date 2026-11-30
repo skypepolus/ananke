@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from . import clone as cloning
-from . import install, procs, registry, scan, sessions, settings, tools, transfer
+from . import gateway, install, procs, registry, scan, sessions, settings, tools, transfer
 
 
 def default_install(home=None):
@@ -199,6 +199,41 @@ def gateway_environment(name, home=None):
         if _state(sandbox) != "attached":
             raise registry.RegistryError("%s is %s; attach it first" % (name, _state(sandbox)))
     return settings.environment(name, paths["moirae"], paths["moirai"])
+
+
+def _gateway_paths(name, home):
+    paths = _paths(name, home)
+    environment = dict(os.environ, **gateway_environment(name, home))
+    return paths, environment
+
+
+def gateway_models(name, home=None):
+    """The models a gateway on installation `name` could serve: {"default": ID, "models": [ID, ...]}."""
+    paths, environment = _gateway_paths(name, home)
+    return gateway.models(paths["moirae"], paths["moirai"], environment)
+
+
+def start_gateway(name, port=gateway.DEFAULT_PORT, host=gateway.DEFAULT_HOST, model=None, config=None, home=None):
+    """Starts a detached gateway on installation `name`, with its settings; see gateway.start."""
+    paths, environment = _gateway_paths(name, home)
+    running = gateways(name, home)
+    if running:
+        raise gateway.GatewayError("a gateway already runs against %s (pid %d, %s); stop it first" % (
+            name, running[0]["pid"], running[0]["url"]))
+    return gateway.start(name, paths["moirae"], paths["moirai"], environment, port, host, model, config)
+
+
+def stop_gateway(name, force=False, home=None):
+    """Stops the gateways of installation `name`; returns {"stopped": [pid...], "running": [pid...]}."""
+    running = gateways(name, home)
+    if not running:
+        raise gateway.GatewayError("no gateway is running against %s" % name)
+    return gateway.stop([item["pid"] for item in running], force=force)
+
+
+def gateway_log(name, lines=40, home=None):
+    _paths(name, home)
+    return gateway.tail(name, lines)
 
 
 def run_gateway(name, command, home=None):

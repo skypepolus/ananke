@@ -58,6 +58,7 @@ struct ProcessNode: Codable, Identifiable, Hashable {
     var footprint: Int64
     var graphics: Int64
     var elapsed: String
+    var command: String?
     var children: [ProcessNode]
     var id: Int { pid }
     // OutlineGroup wants nil for a leaf.
@@ -125,6 +126,20 @@ struct InstallationSettings: Codable, Hashable {
 
 func shellQuote(_ text: String) -> String {
     "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+/// A gateway the dashboard sees running against an installation; `url` is nil when its command line does not say
+/// where it listens (a configuration file does).
+struct RunningGateway: Hashable {
+    var pid: Int
+    var url: String?
+}
+
+/// `ananke_dash.py gateway-models NAME --json`: what a gateway on the installation could serve.
+struct GatewayModels: Codable, Hashable {
+    var `default`: String
+    var models: [String]
+    var port: Int?    // the first free port from 8080
 }
 
 // `ananke_dash.py gateways NAME --json`

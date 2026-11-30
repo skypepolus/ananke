@@ -56,7 +56,10 @@ class SettingsTest(HomeCase):
 
     def test_environment_follows_what_was_saved(self):
         moirae, moirai = Path("/m1"), Path("/m2")
-        self.assertEqual(settings.environment("default", moirae, moirai), {"MOIRAE_PATH": "/m1", "MOIRAI_PATH": "/m2"})
+        catalog = settings.environment("default", moirae, moirai).pop("ANANKE_CHAT_TEMPLATES")    # where a checkout keeps it
+        self.assertEqual(Path(catalog), Path(__file__).resolve().parents[1] / "chat_templates.json")
+        with mock.patch.dict(os.environ, {"ANANKE_CHAT_TEMPLATES": "/elsewhere.json"}):    # the user's own choice stays
+            self.assertEqual(settings.environment("default", moirae, moirai), {"MOIRAE_PATH": "/m1", "MOIRAI_PATH": "/m2"})
         settings.set_prompt("default", "Hi")
         settings.set_builtin("default", {"reflection": True, "clock": True})
         environment = settings.environment("default", moirae, moirai)

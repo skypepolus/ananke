@@ -240,7 +240,7 @@ class TuiToolsTest(HomeCase):
                       "\n".join(t for t, _ in tui.render(state, 110, 30)))
         state.scan["installations"][0]["settings"]["tool_calls"] = False
         self.assertNotIn("tool calls (", "\n".join(t for t, _ in tui.render(state, 110, 30)))
-        self.assertIn("t tools", tui.render(state, 100, 30)[-1][0])
+        self.assertIn("t tools", tui.render(state, 100, 30)[-2][0])
 
     def test_the_feed_follows_the_gateway_and_the_option(self):
         state = self.state()

@@ -13,6 +13,7 @@ struct SettingsTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if let settings = model.settings {
+                GatewaySection(installation: installation)
                 prompt(settings)
                 mcp(settings)
                 launch(settings)

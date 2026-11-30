@@ -17,6 +17,7 @@ test: tokenizer
 	$(PYTHON) tests/test_dashboard_settings.py
 	$(PYTHON) tests/test_dashboard_tools.py
 	$(PYTHON) tests/test_dashboard_transfer.py
+	$(PYTHON) tests/test_dashboard_gateway.py
 	$(PYTHON) tests/test_dashboard_install.py
 
 tokenizer:

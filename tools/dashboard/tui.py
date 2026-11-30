@@ -5,7 +5,8 @@
 Keys: up/down select, r auto-refresh on/off, i refresh interval, g refresh now, c clone the default installation
 into a sandbox, a attach a sandbox, d detach, f forget, o export the selected installation's conversations and
 settings, l import an export into a new sandbox, p edit the default system prompt, m turn a built-in MCP server
-on or off, x show how to run a gateway with these settings, s conversations (e edits the system prompt of one that no
+on or off, x show how to run a gateway by hand, u start a gateway for the selected installation (detached; it keeps running
+when the dashboard quits) and h stop it, s conversations (e edits the system prompt of one that no
 gateway has open), t show or hide the realtime tool calls of the selected installation's gateway (a bearer token, if
 the gateway needs one, is read from $ANANKE_GATEWAY_TOKEN), n the models that can be installed (i installs one after
 you accept its license, k cancels), q quit.
@@ -22,6 +23,7 @@ import time
 from . import api, procs, registry, sessions, settings, tools
 from . import install as installing
 from . import clone as cloning
+from . import gateway as gatewaying
 from . import transfer
 from .cli import human
 
@@ -201,12 +203,15 @@ def _render_models(state, width, height):
 
 
 def _footer(state, width, height, lines, keys):
-    body = lines[:max(1, height - 2)]
-    while len(body) < height - 2:
+    """The lines, a message line and the key hints (one line, or several when `keys` is a tuple)."""
+    rows = (keys,) if isinstance(keys, str) else tuple(keys)
+    room = max(1, height - 1 - len(rows))
+    body = lines[:room]
+    while len(body) < room:
         body.append(("", ""))
     body.append((_fit(" " + state.message, width), "warn" if state.message.startswith("!") else "ok"))
-    body.append((_fit(keys, width), "title"))
-    return body
+    body.extend((_fit(row, width), "title") for row in rows)
+    return body[:height]
 
 
 def _settings_line(entry):
@@ -309,8 +314,8 @@ def _render_main(state, width, height):
             if not events:
                 lines.append(("     nothing yet: the display shows calls made while it is open", "dim"))
     return _footer(state, width, height, lines,
-                   " c clone a attach d detach f forget o export l import p prompt m mcp s convs t tools n models "
-                   "q quit")
+                   (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t tools n models",
+                    " u start gateway h stop gateway x run command r auto i rate g refresh q quit"))
 
 
 def _prompt(screen, label, default=""):
@@ -396,6 +401,31 @@ def _act(state, screen, key):
                 summary["conversations"], name, "; warning: " + "; ".join(summary["warnings"])
                 if summary["warnings"] else "")
             state.refresh(force=True)
+        elif key == ord("u") and entry is not None:
+            if entry["state"] not in ("default", "attached"):
+                state.message = "! %s is %s; attach it first" % (entry["name"], entry["state"])
+                return
+            available = api.gateway_models(entry["name"], state.home)
+            model = _prompt(screen, "default model (%s):" % ", ".join(available["models"][:3]
+                                                                      + (["..."] if len(available["models"]) > 3 else [])),
+                            available["default"])
+            port = _prompt(screen, "port (%d):" % gatewaying.DEFAULT_PORT, str(gatewaying.DEFAULT_PORT))
+            state.message = "starting the gateway (this can take a few seconds)..."
+            screen.addstr(screen.getmaxyx()[0] - 3, 1, _fit(state.message, screen.getmaxyx()[1] - 2))
+            screen.refresh()
+            info = api.start_gateway(entry["name"], int(port), model=model, home=state.home)
+            state.message = "gateway %s at %s/v1 (pid %d); log: %s" % (
+                "ready" if info["ready"] else "starting", info["url"], info["pid"], info["log"])
+            state.refresh(force=True)
+        elif key == ord("h") and entry is not None:
+            running = api.gateways(entry["name"], state.home)
+            if running and _confirm(screen, "stop the gateway at %s (pid %d)?" % (running[0]["url"], running[0]["pid"])):
+                result = api.stop_gateway(entry["name"], home=state.home)
+                state.message = ("stopped the gateway" if not result["running"] else
+                                 "! pid %s is still stopping; try again" % result["running"][0])
+                state.refresh(force=True)
+            elif not running:
+                state.message = "no gateway is running against %s" % entry["name"]
         elif key == ord("d") and entry is not None and entry["name"] != "default":
             try:
                 api.detach_sandbox(entry["name"], home=state.home)
@@ -452,7 +482,7 @@ def _act(state, screen, key):
             state.view = "sessions"
             state.message = ""
     except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError,
-            transfer.TransferError, OSError) as error:
+            transfer.TransferError, gatewaying.GatewayError, ValueError, OSError) as error:
         state.message = "! %s" % error
 
 
@@ -634,7 +664,7 @@ def _main(screen, home):
             state.refresh(force=True)
             state.message = "refreshed"
         elif key in (ord("c"), ord("a"), ord("d"), ord("f"), ord("p"), ord("m"), ord("x"), ord("s"), ord("t"),
-                     ord("n"), ord("o"), ord("l")):
+                     ord("n"), ord("o"), ord("l"), ord("u"), ord("h")):
             _act(state, screen, key)
         elif key == curses.KEY_RESIZE:
             pass

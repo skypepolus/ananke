@@ -21,6 +21,8 @@ from . import registry, tomlio
 BUILTIN = ("clock", "timers", "reflection")
 MAX_PROMPT_BYTES = 64 * 1024
 DEFAULT = "default"
+# The chat-template catalog a gateway needs; it only looks for it beside a checkout, from the directory it runs in.
+CATALOG = Path(__file__).resolve().parents[2] / "chat_templates.json"
 
 
 class SettingsError(Exception):
@@ -162,6 +164,8 @@ def has_prompt(name):
 def environment(name, moirae_root, moirai_root):
     """The environment that points a gateway at this installation and applies its settings."""
     result = {"MOIRAE_PATH": str(moirae_root), "MOIRAI_PATH": str(moirai_root)}
+    if "ANANKE_CHAT_TEMPLATES" not in os.environ and CATALOG.is_file():
+        result["ANANKE_CHAT_TEMPLATES"] = str(CATALOG)
     if has_prompt(name):
         result["MOIRAI_DEFAULT_SYSTEM_FILE"] = str(prompt_path(name))
     state = load(name)

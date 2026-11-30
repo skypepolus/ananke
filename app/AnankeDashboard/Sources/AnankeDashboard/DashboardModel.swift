@@ -12,6 +12,9 @@ final class DashboardModel: ObservableObject {
     @Published var conversationsError = ""
     @Published var toolEvents: [ToolEvent] = []
     @Published var toolStatus = "off"
+    @Published var gatewayModels: GatewayModels?
+    @Published var gatewayNote = ""
+    @Published var gatewayLog = ""
     private var feedTask: Task<Void, Never>?
     private var feedKey = ""
     @Published var autoRefresh = true { didSet { schedule() } }
@@ -94,7 +97,7 @@ final class DashboardModel: ObservableObject {
         }
     }
 
-    private func perform(_ arguments: [String], done: String) {
+    private func perform(_ arguments: [String], done: String, then: (() -> Void)? = nil) {
         guard let backend else { return }
         busy = true
         Task {
@@ -106,6 +109,7 @@ final class DashboardModel: ObservableObject {
                 fail(error.localizedDescription)
             }
             refresh(full: true)
+            then?()
         }
     }
 
@@ -140,6 +144,58 @@ final class DashboardModel: ObservableObject {
         }
     }
 
+    // ---- the gateway ----
+
+    /// The gateway running against `name`, read from the process list of the last refresh.
+    func runningGateway(_ name: String) -> RunningGateway? {
+        var stack = processes[name]?.roots ?? []
+        while let node = stack.popLast() {
+            if node.kind == "gateway" {
+                let words = (node.command ?? "").split(separator: " ").map(String.init)
+                func option(_ flag: String) -> String? {
+                    guard let index = words.firstIndex(of: flag), index + 1 < words.count else { return nil }
+                    return words[index + 1]
+                }
+                let url = option("--port").map { "http://\(option("--host") ?? "127.0.0.1"):\($0)" }
+                return RunningGateway(pid: node.pid, url: url)
+            }
+            stack += node.children
+        }
+        return nil
+    }
+
+    func startGateway(_ name: String, model: String, port: Int) {
+        var arguments = ["start", name, "--port", String(port)]
+        if !model.isEmpty { arguments += ["--model", model] }
+        perform(arguments, done: "gateway started on port \(port)") { [weak self] in self?.loadGatewayLog(name) }
+    }
+
+    func stopGateway(_ name: String) {
+        perform(["stop", name], done: "gateway stopped") { [weak self] in self?.loadGatewayLog(name) }
+    }
+
+    /// What the installation could serve (nil with `gatewayNote` saying why not: no gateway program, no model).
+    func loadGatewayModels(_ name: String) {
+        guard let backend else { return }
+        Task {
+            do {
+                let found = try JSONDecoder().decode(GatewayModels.self,
+                                                     from: try await backend.run(["gateway-models", name, "--json"]))
+                if selection == name { gatewayModels = found; gatewayNote = "" }
+            } catch {
+                if selection == name { gatewayModels = nil; gatewayNote = error.localizedDescription }
+            }
+        }
+    }
+
+    func loadGatewayLog(_ name: String) {
+        guard let backend else { return }
+        Task {
+            let data = try? await backend.run(["log", name, "--lines", "80"])
+            if selection == name { gatewayLog = data.map { String(decoding: $0, as: UTF8.self) } ?? "" }
+        }
+    }
+
     func detach(_ name: String, force: Bool) {
         perform(["detach", name] + (force ? ["--force"] : []), done: "detached \(name) (its files stay)")
     }
@@ -158,6 +214,11 @@ final class DashboardModel: ObservableObject {
             toolEvents = []
         }
         if settings?.name != name { settings = nil }
+        gatewayModels = nil
+        gatewayNote = ""
+        gatewayLog = ""
+        let ready = installations.first { $0.name == name }?.isLive ?? (name == "default")
+        if ready { loadGatewayModels(name); loadGatewayLog(name) }
         conversations = []
         conversationsError = ""
         let live = installations.first { $0.name == name }?.isLive ?? (name == "default")

@@ -13,7 +13,8 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             List(model.installations, selection: $model.selection) { installation in
-                SidebarRow(installation: installation, group: model.processes[installation.name])
+                SidebarRow(installation: installation, group: model.processes[installation.name],
+                           gateway: model.runningGateway(installation.name))
                     .tag(installation.name)
             }
             .navigationSplitViewColumnWidth(min: 240, ideal: 280)
@@ -88,6 +89,7 @@ struct ContentView: View {
 struct SidebarRow: View {
     var installation: Installation
     var group: ProcessGroup?
+    var gateway: RunningGateway?
 
     var color: Color {
         switch installation.state {
@@ -106,6 +108,11 @@ struct SidebarRow: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
+            if let gateway {
+                Text(gateway.url.flatMap { URL(string: $0)?.port }.map { ":" + String($0) } ?? "gateway")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.green)
+                    .help("A gateway runs here" + (gateway.url.map { " at \($0)/v1" } ?? ""))
+            }
             if let group, group.count > 0 {
                 Text(formatBytes(group.footprint)).font(.caption.monospacedDigit())
                     .padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule())

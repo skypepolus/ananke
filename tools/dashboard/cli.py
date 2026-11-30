@@ -15,6 +15,10 @@
     python3 tools/ananke_dash.py session-prompt NAME ID get|set|clear [--file F | --text T]
     python3 tools/ananke_dash.py display NAME on|off
     python3 tools/ananke_dash.py gateways NAME [--json]
+    python3 tools/ananke_dash.py start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--json]
+    python3 tools/ananke_dash.py stop NAME [--force]
+    python3 tools/ananke_dash.py log NAME [--lines N]
+    python3 tools/ananke_dash.py gateway-models NAME [--json]
     python3 tools/ananke_dash.py tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]
     python3 tools/ananke_dash.py models [NAME] [--json]
     python3 tools/ananke_dash.py preflight NAME MODEL [--precision P]... [--force] [--json]
@@ -34,6 +38,7 @@ import sys
 from . import api, registry, sessions, settings
 from . import clone as cloning
 from . import install as installing
+from . import gateway as gatewaying
 from . import transfer
 
 
@@ -302,6 +307,22 @@ def main(argv=None):
     forget = sub.add_parser("forget", help="remove a sandbox's registration (its files stay)")
     forget.add_argument("name")
     sub.add_parser("tui", help="the terminal dashboard")
+    start = sub.add_parser("start", help="start a gateway (moirai) for an installation, with its settings")
+    start.add_argument("name")
+    start.add_argument("--port", type=int, default=gatewaying.DEFAULT_PORT)
+    start.add_argument("--host", default=gatewaying.DEFAULT_HOST)
+    start.add_argument("--model", help="the default model ID (see gateway-models); the first installed by default")
+    start.add_argument("--config", help="use this configuration instead of one made from the installed models")
+    start.add_argument("--json", action="store_true")
+    stop = sub.add_parser("stop", help="stop the gateway of an installation (and with it its engines)")
+    stop.add_argument("name")
+    stop.add_argument("--force", action="store_true", help="kill a gateway that does not stop in 30 seconds")
+    log = sub.add_parser("log", help="the end of the log of the gateway started by this dashboard")
+    log.add_argument("name")
+    log.add_argument("--lines", type=int, default=40)
+    served = sub.add_parser("gateway-models", help="the models a gateway on an installation could serve")
+    served.add_argument("name")
+    served.add_argument("--json", action="store_true")
     show = sub.add_parser("settings", help="the system prompt, built-in MCP selection and gateway environment")
     show.add_argument("name")
     show.add_argument("--json", action="store_true")
@@ -398,6 +419,29 @@ def main(argv=None):
             print(json.dumps(api.detach_sandbox(args.name, args.force).to_dict()))
         elif args.command == "forget":
             print(json.dumps(api.forget_sandbox(args.name).to_dict()))
+        elif args.command == "start":
+            info = api.start_gateway(args.name, args.port, args.host, args.model, args.config)
+            if args.json:
+                print(json.dumps(info))
+            else:
+                print("gateway %s at %s/v1 (pid %d, log %s)" % ("ready" if info["ready"] else "starting", info["url"],
+                                                                 info["pid"], info["log"]))
+        elif args.command == "stop":
+            result = api.stop_gateway(args.name, args.force)
+            if result["running"]:
+                print("ananke_dash: still running after 30 seconds: pid %s (use --force to kill)" % (
+                    ", ".join(map(str, result["running"]))), file=sys.stderr)
+                return 1
+            print("stopped pid %s" % ", ".join(map(str, result["stopped"])))
+        elif args.command == "log":
+            sys.stdout.write(api.gateway_log(args.name, args.lines))
+        elif args.command == "gateway-models":
+            found = api.gateway_models(args.name)
+            if args.json:
+                print(json.dumps(found))
+            else:
+                for model in found["models"]:
+                    print("%s%s" % (model, "  (default)" if model == found["default"] else ""))
         elif args.command == "settings":
             view = api.settings_view(args.name)
             if args.json:
@@ -478,7 +522,7 @@ def main(argv=None):
             from . import tui
             return tui.run()
     except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError,
-            installing.InstallError, transfer.TransferError) as error:
+            installing.InstallError, transfer.TransferError, gatewaying.GatewayError) as error:
         print("ananke_dash: %s" % error, file=sys.stderr)
         return 1
     return 0

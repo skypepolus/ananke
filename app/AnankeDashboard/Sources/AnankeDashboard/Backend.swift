@@ -101,6 +101,10 @@ struct Backend {
         return try JSONDecoder().decode(Preflight.self, from: try await run(arguments))
     }
 
+    func inspectExport(_ source: String) async throws -> ExportInfo {
+        try JSONDecoder().decode(ExportInfo.self, from: try await run(["inspect", source, "--json"]))
+    }
+
     func settings(_ name: String) async throws -> InstallationSettings {
         try JSONDecoder().decode(InstallationSettings.self, from: try await run(["settings", name, "--json"]))
     }

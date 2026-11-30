@@ -27,7 +27,7 @@ anywhere. A window started by `swift run` is not an application to macOS, so ass
 the bundle is.
 
 Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 10 s), `g` refresh now, `c` clone,
-`a` attach, `d` detach, `f` forget, `q` quit.
+`a` attach, `d` detach, `f` forget, `o` export, `l` import, `q` quit.
 
 ## Commands
 
@@ -39,6 +39,9 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `attach PATH [--name NAME] [--force]` | register a sandbox (or attach a detached one again) |
 | `detach NAME [--force]` | mark a sandbox detached; refused while its processes run, unless `--force` |
 | `forget NAME` | remove the registration |
+| `export NAME DEST [--archive] [--no-conversations] [--no-settings]` | write the conversations and settings of `NAME` to a new folder, or with `--archive` a `.tar.gz` |
+| `inspect SOURCE [--json]` | what an export holds, and which of its models this Mac lacks |
+| `import SOURCE NAME PATH` | make a new sandbox like `clone` and put an export's conversations and settings in it |
 | `settings NAME [--json]` | the default system prompt, built-in MCP selection and gateway environment |
 | `prompt NAME get\|set\|clear [--file F \| --text T]` | the default system prompt (`set` reads standard input when piped) |
 | `mcp NAME on\|off SERVER... [--force]` | built-in MCP servers: `clock`, `timers`, `reflection` |
@@ -79,6 +82,42 @@ name, or the name is attached elsewhere.
 **Socket paths.** macOS limits a Unix socket path to 104 bytes, and an engine binds
 `<sandbox>/moirae/session/<16 hex>/backend.sock`. Clone and attach refuse a sandbox path that would exceed the limit
 (`--force` overrides it for attach).
+
+## Export and import
+
+Attach and detach move a registration; export and import move what a person made. `export NAME DEST` writes the
+conversations and settings of an installation (the default or a sandbox) to a bundle, which `import` takes up in a
+new sandbox on this Mac or another. The window has Export and Import buttons in the toolbar and the terminal dashboard
+has `o` and `l`; the Import sheet shows what the export holds, and which of its models this Mac lacks, before it
+imports.
+
+A bundle is a folder, or the same files in a `.tar.gz` (`--archive`):
+
+```
+export.json                              what is in it, and the SHA-256 and size of every other file
+conversations/<ID>/conversation.json     each conversation, as the gateways keep it
+settings/settings.toml, settings/system.txt   the built-in MCP choice and tool-call display, and the default system prompt
+```
+
+Weights, programs, timers, wake-ups, reflection state, engine sessions and the history index are not in it: they
+belong to the machine and are made again from a model's repository. The manifest lists the models the conversations
+used, and `inspect` (and the import) say which of them this Mac does not have.
+
+- **Which conversations.** Only those no gateway has open, closed cleanly, with no turn pending and in the current
+  record format. The others are listed in the manifest and the summary with the reason they were skipped.
+- **Import.** Always into a new, registered sandbox, made like a clone (programs copied, weights linked to this Mac's).
+  Everything that can be refused is checked first (version, checksums, every conversation against the gateways' own
+  validation, the settings), so a refused import leaves nothing behind; a failure part-way removes the new sandbox.
+  An archive is unpacked into a private temporary folder and only plain files are accepted: no links, devices, absolute
+  paths or `..`.
+- **Continuing a conversation.** An imported conversation keeps its model labels, but its links to engine sessions are
+  cleared of their revision and digest and point into the new sandbox, so the gateway replays the whole conversation
+  into a new engine session on its next turn (as after a prompt edit) and a model that is installed here continues
+  it. One whose model is missing can be read but not continued until the model is installed.
+- **Settings.** A built-in MCP server that was on in the export but whose program is not installed here is turned off,
+  and the import says so. An export without settings leaves the new sandbox with the default's, as a clone has.
+- **Privacy.** Bundles hold every message, so their folders and files are private (`0700`, `0600`); keep archives
+  where you would keep the conversations.
 
 ## Memory
 
@@ -199,7 +238,8 @@ the machine before anything is downloaded, and `install` runs the same check and
 
 ## Tests
 
-`tests/test_dashboard.py`, `tests/test_dashboard_settings.py`, `tests/test_dashboard_tools.py` and
+`tests/test_dashboard.py`, `tests/test_dashboard_settings.py`, `tests/test_dashboard_tools.py`,
+`tests/test_dashboard_transfer.py` and
 `tests/test_dashboard_install.py` (part of `make test`, with `tests/test_aot_install_qwen35.py` for the installer) cover the TOML codec (against
 `tomllib` where available), the registry, scanning, cloning, process attribution with fake `ps` and `footprint`
 output, the command line, the terminal rendering, the settings and the conversation edits (locks, refusals, links),
@@ -208,5 +248,5 @@ the event-stream client (against a local server, with reconnecting, refusals and
 builds a tiny Qwen3.5-architecture checkpoint, serves it through a fake Hub and checks that what is streamed is
 byte for byte what the converters write from the files. The moirai tests `DefaultSystemTests` and `DashboardEditTests`
 (in `tests/test_gateway.py`) and `tests/test_tool_events.py` run against both gateways to check that they apply the
-prompt, accept an edited conversation and replay it, and publish the same tool-call events, which the dashboard's
+prompt, accept an edited conversation or an imported one and replay it, and publish the same tool-call events, which the dashboard's
 `tools` command reads.

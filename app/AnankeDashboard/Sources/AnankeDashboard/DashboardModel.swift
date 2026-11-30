@@ -119,6 +119,27 @@ final class DashboardModel: ObservableObject {
         perform(arguments, done: "attached \(path)")
     }
 
+    func exportInstallation(_ name: String, to path: String, archive: Bool, conversations: Bool, settings: Bool) {
+        var arguments = ["export", name, path]
+        if archive { arguments.append("--archive") }
+        if !conversations { arguments.append("--no-conversations") }
+        if !settings { arguments.append("--no-settings") }
+        perform(arguments, done: "exported \(name) to \(path)")
+    }
+
+    func importExport(source: String, name: String, path: String) {
+        perform(["import", source, name, path], done: "imported \(source) into \(name)")
+    }
+
+    /// What the export at `source` holds; nil (with the reason in `message`) when it is not a usable export.
+    func inspectExport(_ source: String) async -> ExportInfo? {
+        guard let backend else { return nil }
+        do { return try await backend.inspectExport(source) } catch {
+            fail(error.localizedDescription)
+            return nil
+        }
+    }
+
     func detach(_ name: String, force: Bool) {
         perform(["detach", name] + (force ? ["--force"] : []), done: "detached \(name) (its files stay)")
     }

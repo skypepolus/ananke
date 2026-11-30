@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from . import clone as cloning
-from . import install, procs, registry, scan, sessions, settings, tools
+from . import install, procs, registry, scan, sessions, settings, tools, transfer
 
 
 def default_install(home=None):
@@ -78,6 +78,24 @@ def clone_default(name, destination, progress=None, home=None):
     summary = cloning.clone(paths["moirae"], paths["moirai"], destination, name, progress=progress)
     settings.copy(settings.DEFAULT, name)    # a clone starts with the default's system prompt and MCP selection
     return summary
+
+
+def export_installation(name, destination, contents=transfer.CONTENTS, archive=False, progress=None, home=None):
+    """Exports `name`'s conversations and settings to a folder (or, with `archive`, a .tar.gz); see transfer.py."""
+    paths = _paths(name, home)
+    return transfer.export_installation(name, paths["moirai"], paths["moirae"], destination, contents, archive,
+                                        progress)
+
+
+def inspect_export(source, home=None):
+    """What an export holds, and which of its models the default installation lacks."""
+    return transfer.inspect_bundle(source, default_install(home)["moirae"])
+
+
+def import_export(source, name, destination, progress=None, home=None):
+    """Imports an export into a new sandbox, cloned from the default installation like `clone_default`."""
+    paths = default_install(home)
+    return transfer.import_bundle(source, name, destination, paths["moirae"], paths["moirai"], progress)
 
 
 def attach_sandbox(path, name=None, force=False):

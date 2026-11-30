@@ -261,3 +261,40 @@ struct Preflight: Codable, Hashable {
     var problems: [String]     // stop the install
     var warnings: [String]     // do not
 }
+
+/// `ananke_dash.py inspect SOURCE --json`: what an export holds and which of its models this Mac lacks.
+struct ExportInfo: Codable, Hashable {
+    struct Item: Codable, Hashable, Identifiable {
+        var id: String
+        var title: String
+        var model: String
+        var messages: Int
+    }
+    struct Skipped: Codable, Hashable, Identifiable {
+        var id: String
+        var reason: String
+    }
+    struct Missing: Codable, Hashable, Identifiable {
+        var name: String
+        var precisions: [String]
+        var id: String { name }
+    }
+    struct Settings: Codable, Hashable {
+        var toml: Bool?
+        var prompt: Bool?
+    }
+    var source: String
+    var created: String
+    var archive: Bool
+    var conversations: [Item]
+    var skipped: [Skipped]
+    var settings: Settings
+    var missingModels: [Missing]
+
+    enum CodingKeys: String, CodingKey {
+        case source, created, archive, conversations, skipped, settings
+        case missingModels = "missing_models"
+    }
+
+    var hasSettings: Bool { settings.toml == true || settings.prompt == true }
+}

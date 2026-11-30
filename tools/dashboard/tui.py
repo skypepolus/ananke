@@ -3,7 +3,8 @@
     python3 tools/ananke_dash.py tui
 
 Keys: up/down select, r auto-refresh on/off, i refresh interval, g refresh now, c clone the default installation
-into a sandbox, a attach a sandbox, d detach, f forget, p edit the default system prompt, m turn a built-in MCP server
+into a sandbox, a attach a sandbox, d detach, f forget, o export the selected installation's conversations and
+settings, l import an export into a new sandbox, p edit the default system prompt, m turn a built-in MCP server
 on or off, x show how to run a gateway with these settings, s conversations (e edits the system prompt of one that no
 gateway has open), t show or hide the realtime tool calls of the selected installation's gateway (a bearer token, if
 the gateway needs one, is read from $ANANKE_GATEWAY_TOKEN), n the models that can be installed (i installs one after
@@ -21,6 +22,7 @@ import time
 from . import api, procs, registry, sessions, settings, tools
 from . import install as installing
 from . import clone as cloning
+from . import transfer
 from .cli import human
 
 INTERVALS = (1, 2, 5, 10)
@@ -307,7 +309,7 @@ def _render_main(state, width, height):
             if not events:
                 lines.append(("     nothing yet: the display shows calls made while it is open", "dim"))
     return _footer(state, width, height, lines,
-                   " r auto i rate c clone a attach d detach f forget p prompt m mcp s convs t tools n models "
+                   " c clone a attach d detach f forget o export l import p prompt m mcp s convs t tools n models "
                    "q quit")
 
 
@@ -364,6 +366,36 @@ def _act(state, screen, key):
                 sandbox = api.attach_sandbox(path)
                 state.message = "attached %s at %s" % (sandbox.name, sandbox.path)
             state.refresh(force=True)
+        elif key == ord("o") and entry is not None:
+            destination = _prompt(screen, "export %s to (an absolute path; end it in .tar.gz for one file):"
+                                  % entry["name"])
+            if not destination:
+                return
+            summary = api.export_installation(entry["name"], destination, archive=destination.endswith(".tar.gz"),
+                                              home=state.home)
+            state.message = "exported %d conversation(s)%s to %s%s" % (
+                summary["conversations"], " and the settings" if summary["settings"] else "", summary["destination"],
+                " (%d not exported: %s)" % (len(summary["skipped"]), summary["skipped"][0]["reason"])
+                if summary["skipped"] else "")
+        elif key == ord("l"):
+            source = _prompt(screen, "import the export at:")
+            if not source:
+                return
+            info = api.inspect_export(source, state.home)
+            lacks = ", ".join(item["name"] for item in info["missing_models"])
+            if not _confirm(screen, "%d conversation(s)%s%s; import into a new sandbox?" % (
+                    len(info["conversations"]), ", settings" if any(info["settings"].values()) else "",
+                    "; this Mac lacks " + lacks if lacks else "")):
+                return
+            name = _prompt(screen, "the new sandbox's name:")
+            path = _prompt(screen, "at (an absolute path):") if name else ""
+            if not path:
+                return
+            summary = api.import_export(source, name, path, home=state.home)
+            state.message = "imported %d conversation(s) into %s%s" % (
+                summary["conversations"], name, "; warning: " + "; ".join(summary["warnings"])
+                if summary["warnings"] else "")
+            state.refresh(force=True)
         elif key == ord("d") and entry is not None and entry["name"] != "default":
             try:
                 api.detach_sandbox(entry["name"], home=state.home)
@@ -419,7 +451,8 @@ def _act(state, screen, key):
             state.conversation = 0
             state.view = "sessions"
             state.message = ""
-    except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError, OSError) as error:
+    except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError,
+            transfer.TransferError, OSError) as error:
         state.message = "! %s" % error
 
 
@@ -601,7 +634,7 @@ def _main(screen, home):
             state.refresh(force=True)
             state.message = "refreshed"
         elif key in (ord("c"), ord("a"), ord("d"), ord("f"), ord("p"), ord("m"), ord("x"), ord("s"), ord("t"),
-                     ord("n")):
+                     ord("n"), ord("o"), ord("l")):
             _act(state, screen, key)
         elif key == curses.KEY_RESIZE:
             pass

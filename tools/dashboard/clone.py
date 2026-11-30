@@ -68,6 +68,7 @@ def clone(source_moirae, source_moirai, destination, name, progress=None, regist
         for tree, source in (("moirae", source_moirae), ("moirai", source_moirai)):
             for sub in ("bin", "session") + (("weights", "models") if tree == "moirae" else ()):
                 (destination / tree / sub).mkdir(parents=True, exist_ok=True)
+            os.chmod(destination / tree / "session", 0o700)    # the gateways refuse a session directory others can read
         for done, (source, target, mode) in enumerate(work, 1):
             target.parent.mkdir(parents=True, exist_ok=True)
             size = os.stat(source).st_size

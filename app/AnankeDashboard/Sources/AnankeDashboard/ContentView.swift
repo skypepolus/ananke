@@ -5,6 +5,8 @@ struct ContentView: View {
     @EnvironmentObject var model: DashboardModel
     @State private var showClone = false
     @State private var showAttach = false
+    @State private var showExport = false
+    @State private var showImport = false
     @State private var confirmForget = false
     @State private var confirmForceDetach = false
 
@@ -38,6 +40,11 @@ struct ContentView: View {
                     .help("Clone the default installation into a sandbox (programs copied, AOT weights linked)")
                 Button { showAttach = true } label: { Label("Attach", systemImage: "externaldrive.badge.plus") }
                     .help("Attach a sandbox, perhaps on external storage")
+                Button { showExport = true } label: { Label("Export", systemImage: "square.and.arrow.up") }
+                    .help("Write the selected installation's conversations and settings to a folder or archive")
+                    .disabled(!(model.selected?.state == "attached" || model.selected?.isDefault == true))
+                Button { showImport = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
+                    .help("Import an export into a new sandbox")
                 Button {
                     if let name = model.selection { model.detach(name, force: false) }
                 } label: { Label("Detach", systemImage: "eject") }
@@ -63,6 +70,8 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showClone) { CloneSheet().environmentObject(model) }
         .sheet(isPresented: $showAttach) { AttachSheet().environmentObject(model) }
+        .sheet(isPresented: $showExport) { ExportSheet().environmentObject(model) }
+        .sheet(isPresented: $showImport) { ImportSheet().environmentObject(model) }
         .confirmationDialog("Forget \(model.selection ?? "")?", isPresented: $confirmForget) {
             Button("Forget (its files stay)", role: .destructive) {
                 if let name = model.selection { model.forget(name) }

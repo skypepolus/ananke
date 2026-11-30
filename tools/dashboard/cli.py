@@ -19,6 +19,9 @@
     python3 tools/ananke_dash.py models [NAME] [--json]
     python3 tools/ananke_dash.py preflight NAME MODEL [--precision P]... [--force] [--json]
     python3 tools/ananke_dash.py install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force]
+    python3 tools/ananke_dash.py export NAME DEST [--archive] [--no-conversations] [--no-settings]
+    python3 tools/ananke_dash.py inspect SOURCE [--json]
+    python3 tools/ananke_dash.py import SOURCE NAME PATH
     python3 tools/ananke_dash.py tui
 """
 from __future__ import annotations
@@ -31,6 +34,17 @@ import sys
 from . import api, registry, sessions, settings
 from . import clone as cloning
 from . import install as installing
+from . import transfer
+
+
+def _progress(done, total, text):
+    if sys.stderr.isatty():
+        sys.stderr.write("\r%d/%d %s\033[K" % (done, total, text[-60:]))
+
+
+def _progress_end():
+    if sys.stderr.isatty():
+        sys.stderr.write("\n")
 
 
 def human(n):
@@ -39,6 +53,23 @@ def human(n):
         if abs(n) < 1024 or unit == "TiB":
             return ("%d %s" % (n, unit)) if unit == "B" else "%.1f %s" % (n, unit)
         n /= 1024.0
+
+
+def _export_text(info):
+    lines = ["export of %s, made %s%s" % (info["source"] or "?", info["created"], "  (archive)" if info["archive"] else "")]
+    lines.append("  %d conversation(s)" % len(info["conversations"]))
+    for item in info["conversations"][:20]:
+        lines.append("    %s  %3d msg  %-24s %s" % (item["id"], item["messages"], item["model"][:24], item["title"]))
+    if len(info["conversations"]) > 20:
+        lines.append("    ... and %d more" % (len(info["conversations"]) - 20))
+    for item in info["skipped"]:
+        lines.append("  skipped %s: %s" % (item["id"], item["reason"]))
+    settings_in = info["settings"]
+    lines.append("  settings: %s" % (", ".join(k for k in ("toml", "prompt") if settings_in.get(k)) or "none"))
+    for item in info["missing_models"]:
+        lines.append("  this Mac lacks %s%s" % (item["name"], " (%s)" % ", ".join(item["precisions"])
+                                                  if item["precisions"] else ""))
+    return "\n".join(lines)
 
 
 def _status_text(data):
@@ -248,6 +279,19 @@ def main(argv=None):
     clone = sub.add_parser("clone", help="clone the default installation into a new sandbox")
     clone.add_argument("name")
     clone.add_argument("path")
+    export = sub.add_parser("export", help="write a sandbox's conversations and settings to a folder or .tar.gz")
+    export.add_argument("name")
+    export.add_argument("destination")
+    export.add_argument("--archive", action="store_true", help="write a .tar.gz file instead of a folder")
+    export.add_argument("--no-conversations", action="store_true")
+    export.add_argument("--no-settings", action="store_true")
+    inspect = sub.add_parser("inspect", help="what an export holds, and which of its models this Mac lacks")
+    inspect.add_argument("source")
+    inspect.add_argument("--json", action="store_true")
+    importing = sub.add_parser("import", help="import an export into a new sandbox (a clone of the default)")
+    importing.add_argument("source")
+    importing.add_argument("name")
+    importing.add_argument("path")
     attach = sub.add_parser("attach", help="register (or re-attach) the sandbox at a path")
     attach.add_argument("path")
     attach.add_argument("--name")
@@ -331,12 +375,22 @@ def main(argv=None):
             else:
                 print(_tree_text(data))
         elif args.command == "clone":
-            def progress(done, total, text):
-                if sys.stderr.isatty():
-                    sys.stderr.write("\r%d/%d %s\033[K" % (done, total, text[-60:]))
-            summary = api.clone_default(args.name, args.path, progress=progress)
-            if sys.stderr.isatty():
-                sys.stderr.write("\n")
+            summary = api.clone_default(args.name, args.path, progress=_progress)
+            _progress_end()
+            print(json.dumps(summary))
+        elif args.command == "export":
+            contents = tuple(item for item, skip in (("conversations", args.no_conversations),
+                                                     ("settings", args.no_settings)) if not skip)
+            summary = api.export_installation(args.name, args.destination, contents, args.archive,
+                                              progress=_progress)
+            _progress_end()
+            print(json.dumps(summary))
+        elif args.command == "inspect":
+            info = api.inspect_export(args.source)
+            print(json.dumps(info, indent=1) if args.json else _export_text(info))
+        elif args.command == "import":
+            summary = api.import_export(args.source, args.name, args.path, progress=_progress)
+            _progress_end()
             print(json.dumps(summary))
         elif args.command == "attach":
             print(json.dumps(api.attach_sandbox(args.path, args.name, args.force).to_dict()))
@@ -424,7 +478,7 @@ def main(argv=None):
             from . import tui
             return tui.run()
     except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError,
-            installing.InstallError) as error:
+            installing.InstallError, transfer.TransferError) as error:
         print("ananke_dash: %s" % error, file=sys.stderr)
         return 1
     return 0

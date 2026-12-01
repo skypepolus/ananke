@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from dashboard import api, cli, gateway, registry, tui  # noqa: E402
+from dashboard import api, cli, gateway, registry, settings, tui  # noqa: E402
 from test_dashboard import HomeCase, make_installation  # noqa: E402
 
 STUB = '''#!%s
@@ -132,7 +132,14 @@ class StartStopTest(GatewayCase):
     def test_the_configuration_carries_the_idle_suspend_for_qwen_models_only(self):
         info = self.start()
         config = json.loads(Path(info["config"]).read_text())
-        self.assertNotIn("pressure_suspend", config["models"]["qwen3.8-27b-q4_k_m"])    # off unless asked for
+        self.assertEqual(config["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"],
+                         {"client_tool_idle_seconds": settings.DEFAULT_IDLE_SUSPEND})    # on unless turned off
+        self.assertNotIn("pressure_suspend", config["models"]["alpha"])
+        gateway.stop([info["pid"]])
+        api.set_idle_suspend("default", 0, self.home)
+        info = self.start()
+        config = json.loads(Path(info["config"]).read_text())
+        self.assertNotIn("pressure_suspend", config["models"]["qwen3.8-27b-q4_k_m"])
         gateway.stop([info["pid"]])
         api.set_idle_suspend("default", 90, self.home)
         info = self.start()

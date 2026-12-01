@@ -55,14 +55,18 @@ class SettingsTest(HomeCase):
             settings.prompt_path("../escape")
 
     def test_idle_suspend_is_validated_saved_and_applied_to_qwen_models_only(self):
-        self.assertEqual(settings.load("default")["memory"]["idle_suspend_seconds"], 0)
+        self.assertEqual(settings.load("default")["memory"]["idle_suspend_seconds"], settings.DEFAULT_IDLE_SUSPEND,
+                         "on until it is turned off")
         for bad in (-1, 1.5, "60", True, settings.MAX_IDLE_SUSPEND + 1):
             with self.assertRaises(settings.SettingsError):
                 settings.set_idle_suspend("default", bad)
         config = {"models": {"qwen3.8-27b-q4_k_m": {"chat_template": "qwen3.8-27b"},
                              "granite": {"chat_template": "granite-4.0-h-small"},
                              "own": {"chat_template": "qwen3.5-27b", "pressure_suspend": {"min_tool_seconds": 20}}}}
-        self.assertEqual(settings.apply_to_config("default", json.loads(json.dumps(config))), config)    # off: untouched
+        default = settings.apply_to_config("default", json.loads(json.dumps(config)))    # on, at the default time
+        self.assertEqual(default["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"],
+                         {"client_tool_idle_seconds": settings.DEFAULT_IDLE_SUSPEND})
+        self.assertNotIn("pressure_suspend", default["models"]["granite"])
         self.assertEqual(settings.set_idle_suspend("default", 120), 120)
         applied = settings.apply_to_config("default", json.loads(json.dumps(config)))
         self.assertEqual(applied["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"], {"client_tool_idle_seconds": 120})
@@ -70,7 +74,8 @@ class SettingsTest(HomeCase):
         self.assertEqual(applied["models"]["own"]["pressure_suspend"],
                          {"min_tool_seconds": 20, "client_tool_idle_seconds": 120})    # what the model has is kept
         self.assertEqual(settings.set_idle_suspend("default", 0), 0)
-        self.assertEqual(settings.apply_to_config("default", json.loads(json.dumps(config))), config)
+        self.assertEqual(settings.apply_to_config("default", json.loads(json.dumps(config))), config)    # off: untouched
+        self.assertEqual(settings.load("default")["memory"]["idle_suspend_seconds"], 0, "0 stays off, it is not unset")
 
     def test_environment_follows_what_was_saved(self):
         moirae, moirai = Path("/m1"), Path("/m2")

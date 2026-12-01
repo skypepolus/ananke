@@ -3,7 +3,7 @@
 They live beside the sandbox registry, never in it (the registry reads only `~/.ananke/*.toml`):
 
     ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
-                                            [memory] idle_suspend_seconds = 120
+                                            [memory] idle_suspend_seconds = 120   (absent: 60; 0: off)
     ~/.ananke/settings/<name>.system.txt    the default system prompt (absent: none)
 
 `<name>` is `default` for the default installation or a sandbox's name. The gateways read them from their
@@ -23,6 +23,10 @@ from . import registry, tomlio
 BUILTIN = ("clock", "timers", "reflection")
 MAX_PROMPT_BYTES = 64 * 1024
 MAX_IDLE_SUSPEND = 24 * 60 * 60
+# A Qwen conversation that waits this long for its client's tool results has its engine stopped when memory is short
+# (the gateway checks the pressure itself). A resume is cheap now that the engine keeps a checkpoint of its state and
+# its KV cache (moirae/README.md), so it is on unless the person turns it off.
+DEFAULT_IDLE_SUSPEND = 60
 DEFAULT = "default"
 # The chat-template catalog a gateway needs; it only looks for it beside a checkout, from the directory it runs in.
 CATALOG = Path(__file__).resolve().parents[2] / "chat_templates.json"
@@ -71,7 +75,8 @@ def _data(name):
 
 def load(name):
     """{"managed": bool, "builtin_mcp": {server: bool}, "display": {"tool_calls": bool}, "memory":
-    {"idle_suspend_seconds": int}}; `managed` is whether the MCP selection was ever saved. An idle suspend of 0 is off."""
+    {"idle_suspend_seconds": int}}; `managed` is whether the MCP selection was ever saved. The idle suspend is
+    DEFAULT_IDLE_SUSPEND seconds until it is set; 0 is off."""
     selection = {server: False for server in BUILTIN}
     managed = False
     data = _data(name)
@@ -82,10 +87,12 @@ def load(name):
             selection[server] = section.get(server) is True
     display = data.get("display")
     memory = data.get("memory")
-    idle = memory.get("idle_suspend_seconds") if isinstance(memory, dict) else 0
+    idle = memory.get("idle_suspend_seconds") if isinstance(memory, dict) else None
+    if type(idle) is not int or not 0 <= idle <= MAX_IDLE_SUSPEND:
+        idle = DEFAULT_IDLE_SUSPEND    # not set, or not a usable number
     return {"managed": managed, "builtin_mcp": selection,
             "display": {"tool_calls": isinstance(display, dict) and display.get("tool_calls") is True},
-            "memory": {"idle_suspend_seconds": idle if type(idle) is int and 0 < idle <= MAX_IDLE_SUSPEND else 0}}
+            "memory": {"idle_suspend_seconds": idle}}
 
 
 def set_idle_suspend(name, seconds):

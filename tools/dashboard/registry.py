@@ -1,4 +1,4 @@
-"""The sandboxes the dashboard knows, one TOML file each under ~/.ananke (or $ANANKE_HOME).
+"""The sandboxes the dashboard knows, one TOML file each under ~/.ananke (or $ANANKE_HOME, or .ananke under $MYTH_OF_ER_HOME).
 
 A sandbox is a directory with the two trees Moirae and Moirai keep, `moirae/` (MOIRAE_PATH) and `moirai/`
 (MOIRAI_PATH), which may be on external storage. Its file `<name>.toml` says where it is and whether it is
@@ -12,7 +12,7 @@ import os
 import re
 from pathlib import Path
 
-from . import tomlio
+from . import suite, tomlio
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 RESERVED = {"default"}
@@ -28,8 +28,14 @@ class RegistryError(Exception):
 
 
 def home():
+    """$ANANKE_HOME, else .ananke under $MYTH_OF_ER_HOME, else ~/.ananke."""
     configured = os.environ.get("ANANKE_HOME")
-    return Path(configured).expanduser() if configured else Path.home() / ".ananke"
+    if configured:
+        return Path(configured).expanduser()
+    try:
+        return suite.tree(".ananke")
+    except suite.SuiteHomeError as error:
+        raise RegistryError(str(error)) from None
 
 
 class Sandbox:

@@ -878,12 +878,18 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
     _phase("finish", "Installed %s under %s" % (name, family))
 
 
+def default_prefix():
+    """Where Moirae keeps its tree: $MOIRAE_PATH, else .moirae under $MYTH_OF_ER_HOME (the suite's stand-in for the home
+    directory, see dashboard/suite.py), else ~/.moirae."""
+    return Path(os.environ.get("MOIRAE_PATH") or os.path.join(os.environ.get("MYTH_OF_ER_HOME") or "~", ".moirae"))
+
+
 def main(argv=None):
     global EVENTS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=("all", *MODELS, *SHARDED_MODELS, *QWEN35_MODELS))
-    parser.add_argument("--prefix", type=Path, default=Path(os.environ.get("MOIRAE_PATH") or "~/.moirae"),
-                        help="default: $MOIRAE_PATH, else ~/.moirae")
+    parser.add_argument("--prefix", type=Path, default=default_prefix(),
+                        help="default: $MOIRAE_PATH, else .moirae under $MYTH_OF_ER_HOME, else ~/.moirae")
     parser.add_argument("--accept-license", action="append", default=[],
                         help="accepted SPDX ID; repeat for multiple models")
     parser.add_argument("--precision", action="append", choices=("fp16", "q8_0", "q8_0-as-fp16", "q4_k_m"),

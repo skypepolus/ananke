@@ -34,11 +34,11 @@ def _ps():
 
 
 def _environment(pid):
-    """MOIRAE_PATH and MOIRAI_PATH of a process, from `ps eww` (readable for one's own processes)."""
+    """MOIRAE_PATH, MOIRAI_PATH and MYTH_OF_ER_HOME of a process, from `ps eww` (readable for one's own processes)."""
     out = subprocess.run(["ps", "eww", "-p", str(pid), "-o", "command="], capture_output=True, text=True,
                          timeout=10).stdout
     found = {}
-    for name in ("MOIRAE_PATH", "MOIRAI_PATH"):
+    for name in ("MOIRAE_PATH", "MOIRAI_PATH", "MYTH_OF_ER_HOME"):
         match = re.search(r"(?:^|\s)%s=(\S+)" % name, out)
         if match:
             found[name] = match.group(1)
@@ -104,7 +104,7 @@ def snapshot(installations, measure=True):
     """Process trees by installation.
 
     `installations` maps a name to {"moirae": path, "moirai": path}; the one named "default" takes the processes that
-    carry no MOIRAE_PATH. Returns {name: {"roots": [node], "footprint": bytes, "rss": bytes, "count": n}}, a node being
+    carry neither MOIRAE_PATH nor MYTH_OF_ER_HOME. Returns {name: {"roots": [node], "footprint": bytes, "rss": bytes, "count": n}}, a node being
     {"pid", "name", "kind", "rss", "elapsed", "command", "footprint", "graphics", "children": [node]}.
     """
     rows = _ps()
@@ -124,6 +124,8 @@ def snapshot(installations, measure=True):
         if name is None:
             environment = _environment(pid) if kind_of(command) in ("gateway", "mcp") else {}
             path = environment.get("MOIRAE_PATH")
+            if not path and environment.get("MYTH_OF_ER_HOME"):
+                path = environment["MYTH_OF_ER_HOME"].rstrip("/") + "/.moirae"    # the tree it takes without MOIRAE_PATH
             if path:
                 for installation, trees in installations.items():
                     if _contains(trees["moirae"], path):

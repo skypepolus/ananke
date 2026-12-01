@@ -4,7 +4,7 @@
 #   app/AnankeDashboard/bundle.sh [OUTPUT_DIR]        (default: build/ next to this script)
 #
 # The window runs tools/ananke_dash.py of this checkout; its path is written into the bundle (ANANKE_DASH_SCRIPT),
-# together with ANANKE_PYTHON and ANANKE_HOME when they are set while bundling. Keep SwiftPM's build directory
+# together with ANANKE_PYTHON, ANANKE_HOME and MYTH_OF_ER_HOME when they are set while bundling. Keep SwiftPM's build directory
 # out of a synced folder (see SCRATCH below).
 set -eu
 
@@ -24,7 +24,7 @@ cp "$binary" "$app/Contents/MacOS/AnankeDashboard"
 # An environment value goes into the property list as an element; keep the text safe for XML.
 escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 environment="    <key>ANANKE_DASH_SCRIPT</key><string>$(escape "$root/tools/ananke_dash.py")</string>"
-for name in ANANKE_PYTHON ANANKE_HOME; do
+for name in ANANKE_PYTHON ANANKE_HOME MYTH_OF_ER_HOME; do
     eval "value=\${$name:-}"
     if [ -n "$value" ]; then
         environment="$environment

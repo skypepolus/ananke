@@ -63,7 +63,9 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force] [--json]` | stream a model's weights into `NAME` |
 | `tui` | the terminal dashboard |
 
-`--home DIR` (or `$ANANKE_HOME`) replaces `~/.ananke`. Failures print `ananke_dash: <reason>` and exit 1.
+`--home DIR` (or `$ANANKE_HOME`) replaces `~/.ananke`; so does `$MYTH_OF_ER_HOME/.ananke`, and with `MYTH_OF_ER_HOME` set the
+**default** installation is `$MYTH_OF_ER_HOME/.moirae` and `.moirai` too (a whole installation in one directory, for
+rehearsing QUICKSTART.md; the gateway and engines read the variable as well). Failures print `ananke_dash: <reason>` and exit 1.
 
 ## Sandboxes
 

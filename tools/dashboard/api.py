@@ -10,13 +10,17 @@ import time
 from pathlib import Path
 
 from . import clone as cloning
-from . import disk, gateway, install, procs, registry, scan, sessions, settings, tools, transfer
+from . import disk, gateway, install, procs, registry, scan, sessions, settings, suite, tools, transfer
 
 
 def default_install(home=None):
-    """The default installation: ~/.moirae and ~/.moirai, whatever MOIRAE_PATH or MOIRAI_PATH say."""
-    home = Path(home) if home else Path.home()
-    return {"moirae": home / ".moirae", "moirai": home / ".moirai"}
+    """The default installation: ~/.moirae and ~/.moirai, or .moirae and .moirai under $MYTH_OF_ER_HOME when that is
+    set (suite.py), whatever MOIRAE_PATH or MOIRAI_PATH say."""
+    try:
+        base = Path(home) if home else (suite.home() or Path.home())
+    except suite.SuiteHomeError as error:
+        raise registry.RegistryError(str(error)) from None
+    return {"moirae": base / ".moirae", "moirai": base / ".moirai"}
 
 
 def installations(home=None):

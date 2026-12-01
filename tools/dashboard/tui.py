@@ -374,6 +374,8 @@ def _render_main(state, width, height):
             lines.append(("", ""))
             events, status = state.feed.snapshot() if state.feed is not None else ([], state.feed_note or "off")
             lines.append((_fit("   tool calls (%s)" % status, width), "dim"))
+            for compaction in (state.feed.compacting() if state.feed is not None else []):
+                lines.append((_fit("     " + tools.format_compaction(compaction), width), "warn"))
             room = max(3, height - len(lines) - 4)
             for event in events[-room:]:
                 text = "     " + tools.format_event(event)

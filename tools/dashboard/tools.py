@@ -158,6 +158,19 @@ def format_approval(entry):
     return "%s %s %s" % (entry.get("id", "?"), entry.get("tool", "?"), entry.get("summary", ""))
 
 
+def format_compaction(event):
+    """One line for a conversation's compaction that goes on: what it does now and for how long."""
+    phase, part, parts = event.get("phase"), event.get("part", 1), event.get("parts", 1)
+    if phase == "summarizing":
+        what = ("summarizing, part %d of %d" % (part, parts) if event.get("mode") == "runs" and parts > 1
+                else "the model summarizes the conversation")
+        if event.get("tokens"):
+            what += " (%d pieces)" % event["tokens"]
+    else:
+        what = {"starting": "starting a new session", "reading": "the new session reads the summary"}.get(phase, phase)
+    return "compacting %s: %s, %.0f s" % (str(event.get("conversation", "?"))[:8], what, float(event.get("seconds", 0)))
+
+
 def format_event(event):
     """One line for an event: the time, the call's number, the tool and what it was given or answered."""
     clock = str(event.get("time", ""))[11:19]
@@ -214,13 +227,20 @@ class ToolFeed(threading.Thread):
         self.token = token
         self.events = collections.deque(maxlen=keep)
         self.approvals = {}    # the questions waiting for an answer, by ID
+        self.compactions = {}  # the conversations being compacted, by ID: the latest event of each
         self.status = "connecting"
         self._lock = threading.Lock()
         self._halt = threading.Event()
         self._response = None
 
     def _handle(self, name, data):
-        if is_tool_event(data):
+        if data.get("type") == "compaction_progress":
+            with self._lock:
+                if data.get("phase") in ("done", "failed"):
+                    self.compactions.pop(data.get("conversation"), None)
+                else:
+                    self.compactions[data.get("conversation")] = data
+        elif is_tool_event(data):
             with self._lock:
                 self.events.append(data)
                 if data.get("type") == "approval_request":
@@ -238,6 +258,11 @@ class ToolFeed(threading.Thread):
         with self._lock:
             for entry in found:
                 self.approvals.setdefault(entry["id"], dict(entry, approval=entry["id"]))
+
+    def compacting(self):
+        """The compactions that go on, oldest first: each is its latest `compaction_progress` event."""
+        with self._lock:
+            return list(self.compactions.values())
 
     def pending(self):
         """The questions waiting for an answer, oldest first."""

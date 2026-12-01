@@ -236,7 +236,11 @@ class TuiToolsTest(HomeCase):
         state = self.state()
         state.feed = mock.Mock()
         state.feed.snapshot.return_value = ([CALL, dict(RESULT, ok=False)], "connected")
+        state.feed.compacting.return_value = [{"type": "compaction_progress", "conversation": "ABCDEF0123456789",
+                                               "phase": "summarizing", "mode": "runs", "part": 2, "parts": 5,
+                                               "tokens": 120, "seconds": 41.2}]
         text = "\n".join(t for t, _ in tui.render(state, 110, 30))
+        self.assertIn("compacting ABCDEF01: summarizing, part 2 of 5 (120 pieces), 41 s", text)
         self.assertIn("tool calls (connected)", text)
         self.assertIn("> #3 local/echo", text)
         self.assertIn("FAIL", text)
@@ -386,6 +390,22 @@ class ApprovalTest(HomeCase):
         with mock.patch("sys.stderr", io.StringIO()) as err:
             self.assertEqual(cli.main(["approvals", "default", "--url", self.server.url, "--deny", ASKED["id"]]), 1)
         self.assertIn("already approved", err.getvalue())
+
+    def test_the_feed_keeps_the_compactions_that_go_on_until_they_end(self):
+        def step(phase, **more):
+            return dict({"type": "compaction_progress", "conversation": "A" * 16, "mode": "runs", "part": 1,
+                         "parts": 2, "seconds": 3.0, "time": "2026-12-01T09:40:00-06:00", "phase": phase}, **more)
+        feed = tools.ToolFeed("http://127.0.0.1:1/v1/moirai/events")
+        feed._handle("compaction_progress", dict(step("summarizing", tokens=10), sequence=1))
+        feed._handle("compaction_progress", dict(step("starting"), sequence=2))
+        self.assertEqual([event["phase"] for event in feed.compacting()], ["starting"], "the latest of the conversation")
+        self.assertEqual(feed.snapshot()[0], [], "they are not tool calls")
+        feed._handle("compaction_progress", dict(step("done"), sequence=3))
+        self.assertEqual(feed.compacting(), [])
+        feed._handle("compaction_progress", dict(step("summarizing"), sequence=4))
+        feed._handle("compaction_progress", dict(step("failed"), sequence=5))
+        self.assertEqual(feed.compacting(), [])
+        self.assertEqual(tools.format_compaction(step("reading")), "compacting AAAAAAAA: the new session reads the summary, 3 s")
 
     def test_the_feed_keeps_the_questions_that_wait(self):
         later = dict(ASKED, id="00000000000000B2", type="approval_request", approval="00000000000000B2", sequence=1,

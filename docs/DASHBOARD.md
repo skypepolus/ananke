@@ -219,6 +219,10 @@ A line is the clock time, the call's number and the tool; the call shows its arg
 13:40:02 ok   #3 local/echo 0.12s {"content":[{"type":"text","text":"echo: hello"}],"isError":false}
 ```
 
+The terminal view also lists the compactions that go on, from the gateway's `compaction_progress` events, above the calls
+(`compacting 4C70BAA1: summarizing, part 2 of 3 (120 pieces), 41 s`); a line goes when the compaction is done or
+fails. The window does not show them yet.
+
 Only the calls made while the display is connected are shown; the full record stays in the conversation. If the
 gateway needs a bearer token (`auth_token_env`), give it in `$ANANKE_GATEWAY_TOKEN` (the terminal and the window) or
 `--token-env VAR` (`tools`).

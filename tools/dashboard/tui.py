@@ -7,7 +7,7 @@ into a sandbox, a attach a sandbox, d detach, f forget, o export the selected in
 settings, l import an export into a new sandbox, p edit the default system prompt, m turn a built-in MCP server
 on or off, x show how to run a gateway by hand, u start a gateway for the selected installation (detached; it keeps running
 when the dashboard quits) and h stop it, s conversations (e edits the system prompt of one that no
-gateway has open), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
+gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
 t show or hide the realtime tool calls of the selected installation's gateway (a bearer token, if
 the gateway needs one, is read from $ANANKE_GATEWAY_TOKEN), n the models that can be installed (i installs one after
 you accept its license, k cancels), q quit.
@@ -45,7 +45,10 @@ class State:
         self.message = ""
         self.scanned = 0.0
         self.refreshed = 0.0
-        self.view = "main"          # "main", "sessions" or "models"
+        self.view = "main"          # "main", "sessions", "models" or "approvals"
+        self.approvals = []         # the questions waiting for an answer (view "approvals")
+        self.approval = 0
+        self.approvals_read = 0.0
         self.models = []
         self.model = 0
         self.job = None             # the InstallJob while weights are being installed
@@ -172,7 +175,55 @@ def render(state, width, height):
         return _render_sessions(state, width, height)
     if state.view == "models":
         return _render_models(state, width, height)
+    if state.view == "approvals":
+        return _render_approvals(state, width, height)
     return _render_main(state, width, height)
+
+
+def _read_approvals(state):
+    """Reads the questions waiting at the selected installation's gateway into the state."""
+    entry = state.current()
+    try:
+        state.approvals = api.approvals(entry["name"], token=os.environ.get("ANANKE_GATEWAY_TOKEN"), home=state.home)
+        state.approval = max(0, min(state.approval, len(state.approvals) - 1))
+    except (registry.RegistryError, tools.FeedError) as error:
+        state.approvals = []
+        state.message = "! %s" % error
+    state.approvals_read = time.time()
+
+
+def _answer_approval(state, decision):
+    """Answers the selected question (approve, deny or suspend) and reads the list again."""
+    item = state.approvals[state.approval]
+    try:
+        done = api.answer_approval(state.current()["name"], item["id"], decision,
+                                   token=os.environ.get("ANANKE_GATEWAY_TOKEN"), home=state.home)
+        state.message = "%s: %s" % (done["id"], done["state"])
+    except (registry.RegistryError, tools.FeedError) as error:
+        state.message = "! %s" % error
+    _read_approvals(state)
+
+
+def _render_approvals(state, width, height):
+    entry = state.current()
+    lines = [(_fit(" Questions waiting for an answer at the gateway of %s (%d)" % (
+        entry["name"] if entry else "-", len(state.approvals)), width), "title"), ("", "")]
+    for index, item in enumerate(state.approvals[:max(1, height - 12)]):
+        chosen = index == state.approval
+        lines.append((_fit("%s %s" % (">" if chosen else " ", tools.format_approval(item)), width),
+                      "selected" if chosen else ""))
+    if not state.approvals:
+        lines.append(("   nothing waits: a client started with --approvals gateway (or both) asks here", "dim"))
+    elif 0 <= state.approval < len(state.approvals):
+        item = state.approvals[state.approval]
+        lines.append(("", ""))
+        lines.append((_fit(" conversation %s%s" % (item["conversation"], "   [can suspend the model]"
+                                                    if item["can_suspend"] else ""), width), "dim"))
+        for text in (item["detail"].splitlines() or [])[:max(1, height - 16)]:
+            lines.append((_fit("   " + text, width), "dim"))
+    lines.append(("", ""))
+    lines.append((_fit(" " + state.message, width), "warn" if state.message.startswith("!") else "ok"))
+    return _footer(state, width, height, lines, " up/down select  y approve  n deny  s approve and suspend the model  g refresh  q back")
 
 
 def _bar(fraction, width=30):
@@ -332,7 +383,7 @@ def _render_main(state, width, height):
                 lines.append(("     nothing yet: the display shows calls made while it is open", "dim"))
     return _footer(state, width, height, lines,
                    (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t tools n models",
-                    " u start gateway h stop gateway z idle suspend x run command r auto i rate g refresh q quit"))
+                    " u start h stop z idle suspend v approvals x run r auto i rate g refresh q quit"))
 
 
 def _prompt(screen, label, default=""):
@@ -498,6 +549,9 @@ def _act(state, screen, key):
             state.message = "idle suspend %s for %s (applies when a gateway is started here)" % (
                 "off" if not after else "after %d s" % after, entry["name"])
             state.read_scan()
+        elif key == ord("v") and entry is not None:
+            state.view, state.approval, state.message = "approvals", 0, ""
+            _read_approvals(state)
         elif key == ord("x") and entry is not None:
             api.gateway_environment(entry["name"], state.home)
             state.message = "run: ananke_dash.py run %s -- moirai --config FILE   (or python -m moirai ...)" % entry["name"]
@@ -606,6 +660,10 @@ def _act_session(state, screen):
         state.message = "! %s" % error
 
 
+# The keys of the main view that _act handles; the loop in run() sends only these there (tests check the two agree).
+ACT_KEYS = tuple(ord(letter) for letter in "cadfpmxstnoluhzv")
+
+
 def run(home=None):
     return curses.wrapper(_main, home)
 
@@ -656,6 +714,19 @@ def _main(screen, home):
             elif key == ord("g"):
                 state.read_models()
             continue
+        if state.view == "approvals":
+            if key in (ord("q"), 27):
+                state.view = "main"
+                state.message = ""
+            elif key in (curses.KEY_UP, ord("k")):
+                state.approval = max(0, state.approval - 1)
+            elif key in (curses.KEY_DOWN, ord("j")):
+                state.approval = min(len(state.approvals) - 1, state.approval + 1)
+            elif key in (ord("y"), ord("n"), ord("s")) and state.approvals:
+                _answer_approval(state, {ord("y"): "approve", ord("n"): "deny", ord("s"): "suspend"}[key])
+            elif key == ord("g") or time.time() - state.approvals_read >= 2:
+                _read_approvals(state)
+            continue
         if state.view == "sessions":
             if key in (ord("q"), 27):
                 state.view = "main"
@@ -695,8 +766,7 @@ def _main(screen, home):
         elif key == ord("g"):
             state.refresh(force=True)
             state.message = "refreshed"
-        elif key in (ord("c"), ord("a"), ord("d"), ord("f"), ord("p"), ord("m"), ord("x"), ord("s"), ord("t"),
-                     ord("n"), ord("o"), ord("l"), ord("u"), ord("h")):
+        elif key in ACT_KEYS:
             _act(state, screen, key)
         elif key == curses.KEY_RESIZE:
             pass

@@ -11,6 +11,7 @@ final class DashboardModel: ObservableObject {
     @Published var conversations: [Conversation] = []
     @Published var conversationsError = ""
     @Published var toolEvents: [ToolEvent] = []
+    @Published var approvals: [Approval] = []    // the questions a client has asked the gateway and nobody has answered
     @Published var toolStatus = "off"
     @Published var gatewayModels: GatewayModels?
     @Published var gatewayNote = ""
@@ -420,6 +421,32 @@ final class DashboardModel: ObservableObject {
         feedTask = nil
         feedKey = ""
         toolStatus = status
+        approvals = []
+    }
+
+    /// Answers a client's question: "approve", "deny" or "suspend" (approve, and stop the model while the command runs).
+    func answerApproval(_ approval: Approval, _ decision: String) {
+        guard let name = selection else { return }
+        change(["approvals", name, "--" + decision, approval.id], done: "\(decision): \(approval.summary)") { [weak self] in
+            self?.approvals.removeAll { $0.id == approval.id }
+        }
+    }
+
+    /// The questions that were asked before the feed connected.
+    private func loadApprovals(_ name: String) async {
+        guard let backend, let found = try? await backend.approvals(name) else { return }
+        for approval in found where !approvals.contains(where: { $0.id == approval.id }) { approvals.append(approval) }
+    }
+
+    private func take(_ event: ApprovalEvent) {
+        guard let id = event.approval else { return }
+        if event.type == "approval_decided" {
+            approvals.removeAll { $0.id == id }
+        } else if event.type == "approval_request", !approvals.contains(where: { $0.id == id }) {
+            approvals.append(Approval(id: id, conversation: event.conversation ?? "", tool: event.tool ?? "",
+                                      summary: event.summary ?? "", detail: event.detail ?? "",
+                                      canSuspend: event.canSuspend ?? false))
+        }
     }
 
     /// Keeps one connection to the selected installation's gateway while the display is switched on, and none otherwise.
@@ -442,11 +469,11 @@ final class DashboardModel: ObservableObject {
             stopFeed()
             toolEvents = []
             feedKey = key
-            feedTask = Task { await follow(url) }
+            feedTask = Task { await follow(url, name) }
         }
     }
 
-    private func follow(_ base: String) async {
+    private func follow(_ base: String, _ name: String) async {
         let token = ProcessInfo.processInfo.environment["ANANKE_GATEWAY_TOKEN"]
         while !Task.isCancelled {
             do {
@@ -461,8 +488,14 @@ final class DashboardModel: ObservableObject {
                         ? " (set ANANKE_GATEWAY_TOKEN to the gateway's bearer token)" : "")
                 } else {
                     toolStatus = "connected"
+                    await loadApprovals(name)
                     for try await line in bytes.lines where line.hasPrefix("data:") {
                         let payload = Data(line.dropFirst(5).trimmingCharacters(in: .whitespaces).utf8)
+                        if let asked = try? JSONDecoder().decode(ApprovalEvent.self, from: payload),
+                           asked.type == "approval_request" || asked.type == "approval_decided" {
+                            take(asked)
+                            continue
+                        }
                         guard let event = try? JSONDecoder().decode(ToolEvent.self, from: payload),
                               event.type == "tool_call" || event.type == "tool_result" else { continue }
                         toolEvents.append(event)

@@ -223,6 +223,24 @@ Only the calls made while the display is connected are shown; the full record st
 gateway needs a bearer token (`auth_token_env`), give it in `$ANANKE_GATEWAY_TOKEN` (the terminal and the window) or
 `--token-env VAR` (`tools`).
 
+## Approvals
+
+A client that runs the model's tools (`moirai-chat --workspace`) can ask the gateway whether an edit or a command may
+run (`--approvals gateway` or `both`; moirai/README.md, "Approvals from the dashboard"). The dashboard shows what is
+waiting, with the command or the diff, and answers:
+
+- the window: the **Tools** tab has a "Waiting for your answer" box above the calls, with **Approve**, **Approve and stop
+  the model meanwhile** (for a command) and **Deny**. It is fed by the same connection as the tool-call display, so
+  switch **Show tool calls in real time** on;
+- the terminal: `v` opens the questions of the selected installation's gateway; `y` approves, `n` denies and `s` approves
+  and stops the model meanwhile;
+- the command line: `approvals NAME` lists them (with the detail), and `--approve ID`, `--deny ID` or `--suspend ID`
+  answers one. `--url` and `--token-env` are as for `tools`.
+
+The first answer wins, whether it comes from here or from the client's own terminal; a question nobody answers waits
+(the client decides how long). Approvals travel through the gateway, so whoever can reach it with its bearer token can
+answer; a client takes them only when it was started to.
+
 ## Installing models (phase 3)
 
 `models NAME` lists what `tools/aot_install.py` can install and what the installation already holds; the terminal

@@ -14,6 +14,7 @@
     python3 tools/ananke_dash.py sessions NAME [--json] [--limit N]
     python3 tools/ananke_dash.py session-prompt NAME ID get|set|clear [--file F | --text T]
     python3 tools/ananke_dash.py display NAME on|off
+    python3 tools/ananke_dash.py approvals NAME [--approve ID | --deny ID | --suspend ID] [--url URL] [--token-env VAR]
     python3 tools/ananke_dash.py idle-suspend NAME SECONDS|off
     python3 tools/ananke_dash.py gateways NAME [--json]
     python3 tools/ananke_dash.py start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--json]
@@ -40,6 +41,7 @@ from . import api, registry, sessions, settings
 from . import clone as cloning
 from . import install as installing
 from . import gateway as gatewaying
+from . import tools as toolfeed
 from . import transfer
 
 
@@ -235,6 +237,32 @@ def _install(args):
     return 0
 
 
+def _approvals(args):
+    """Lists the pending questions of a gateway's clients, or answers one."""
+    import os
+    token = os.environ.get(args.token_env) if args.token_env else None
+    if args.token_env and not token:
+        raise settings.SettingsError("%s is not set" % args.token_env)
+    chosen = [(decision, ident) for decision, ident in (("approve", args.approve), ("deny", args.deny),
+                                                          ("suspend", args.suspend)) if ident]
+    if chosen:
+        entry = api.answer_approval(args.name, chosen[0][1], chosen[0][0], args.url, token)
+        print(json.dumps(entry) if args.json else "%s: %s" % (entry["id"], entry["state"]))
+        return 0
+    found = api.approvals(args.name, args.url, token)
+    if args.json:
+        print(json.dumps(found, indent=1))
+        return 0
+    from . import tools
+    for entry in found:
+        print(tools.format_approval(entry) + ("   [can suspend the model]" if entry["can_suspend"] else ""))
+        for line in entry["detail"].splitlines()[:12]:
+            print("    " + line)
+    if not found:
+        print("no question is waiting for an answer")
+    return 0
+
+
 def _follow_tools(args):
     """Prints a gateway's tool calls as they arrive, until interrupted (or --count events)."""
     import os
@@ -368,6 +396,15 @@ def main(argv=None):
     follow.add_argument("--token-env", metavar="VAR", help="the environment variable that holds the gateway's bearer token")
     follow.add_argument("--json", action="store_true", help="one JSON event per line")
     follow.add_argument("--count", type=int, default=0, help="stop after N events (default: until interrupted)")
+    ask = sub.add_parser("approvals", help="the questions a client asks whether its tool calls may run, and the answers")
+    ask.add_argument("name")
+    ask.add_argument("--url", help="the gateway's URL (default: the first running against the installation)")
+    ask.add_argument("--token-env", metavar="VAR", help="the environment variable that holds the gateway's bearer token")
+    ask.add_argument("--json", action="store_true")
+    answer = ask.add_mutually_exclusive_group()
+    answer.add_argument("--approve", metavar="ID", help="let the call run")
+    answer.add_argument("--deny", metavar="ID", help="refuse the call")
+    answer.add_argument("--suspend", metavar="ID", help="let the command run, with the model stopped meanwhile")
     catalog = sub.add_parser("models", help="the models that can be installed, and what is installed")
     catalog.add_argument("name", nargs="?", default="default", help="the installation (default: default)")
     catalog.add_argument("--json", action="store_true")
@@ -509,6 +546,8 @@ def main(argv=None):
                     print("no gateway is running against %s" % args.name)
         elif args.command == "tools":
             return _follow_tools(args)
+        elif args.command == "approvals":
+            return _approvals(args)
         elif args.command == "models":
             found = api.models(args.name)
             if args.json:
@@ -532,7 +571,7 @@ def main(argv=None):
             from . import tui
             return tui.run()
     except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError,
-            installing.InstallError, transfer.TransferError, gatewaying.GatewayError) as error:
+            installing.InstallError, transfer.TransferError, gatewaying.GatewayError, toolfeed.FeedError) as error:
         print("ananke_dash: %s" % error, file=sys.stderr)
         return 1
     return 0

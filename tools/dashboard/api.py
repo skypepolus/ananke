@@ -178,6 +178,25 @@ def gateways(name, home=None):
     return tools.gateways(name, _paths(name, home))
 
 
+def _gateway_url(name, url, home):
+    if url:
+        return url
+    running = gateways(name, home)
+    if not running:
+        raise registry.RegistryError("no gateway is running against %s (give --url to use another)" % name)
+    return running[0]["url"]
+
+
+def approvals(name, url=None, token=None, home=None):
+    """The questions a client has asked the gateway about its tool calls, which wait for an answer."""
+    return tools.list_approvals(_gateway_url(name, url, home), token)
+
+
+def answer_approval(name, approval_id, decision, url=None, token=None, home=None):
+    """Approves, denies or approves-and-suspends (`decision` approve, deny, suspend) a client's tool call."""
+    return tools.answer_approval(_gateway_url(name, url, home), approval_id, decision, token)
+
+
 def tool_feed(name, token=None, home=None):
     """A started ToolFeed on the installation's first gateway (stop it with .stop()), or an error."""
     running = gateways(name, home)

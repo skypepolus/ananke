@@ -104,7 +104,58 @@ def parse_stream(lines):
 
 
 def is_tool_event(event):
-    return event.get("type") in ("tool_call", "tool_result")
+    return event.get("type") in ("tool_call", "tool_result", "approval_request", "approval_decided")
+
+
+def _base(url):
+    """The gateway's own address from the URL of its event stream (or itself)."""
+    return url.split("/v1/moirai/", 1)[0].rstrip("/")
+
+
+def _gateway_call(base, method, path, body=None, token=None, timeout=30.0):
+    request = urllib.request.Request(
+        _base(base) + path, None if body is None else json.dumps(body).encode(), method=method,
+        headers={"Content-Type": "application/json", "Accept": "application/json"})
+    if token:
+        request.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        message = error.reason
+        try:
+            message = json.loads(error.read())["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            pass
+        suffix = " (a bearer token is needed)" if error.code in (401, 403) else ""
+        raise FeedError("the gateway answered HTTP %d: %s%s" % (error.code, message, suffix)) from None
+    except (OSError, ValueError, urllib.error.URLError) as error:
+        raise FeedError("cannot reach the gateway at %s: %s" % (_base(base), getattr(error, "reason", error))) from None
+
+
+def list_approvals(base, token=None):
+    """The questions whether a client's tool call may run that wait for an answer: [{"id", "conversation", "tool",
+    "summary", "detail", "can_suspend", ...}], oldest first."""
+    return _gateway_call(base, "GET", "/v1/moirai/approvals", token=token)["approvals"]
+
+
+DECISIONS = ("approve", "deny", "suspend")
+
+
+def answer_approval(base, approval_id, decision, token=None, by="dashboard"):
+    """Answers a question: approve, deny, or suspend (approve, and the model is stopped while the command runs). The
+    first answer wins; one that came too late is an error saying what the answer was."""
+    if decision not in DECISIONS:
+        raise FeedError("an answer is approve, deny or suspend")
+    if not re.fullmatch(r"[0-9A-Fa-f]{16}", approval_id or ""):
+        raise FeedError("an approval ID is 16 hexadecimal digits")
+    return _gateway_call(base, "POST", "/v1/moirai/approvals/" + approval_id.upper(),
+                         {"decision": decision, "by": by}, token)
+
+
+def format_approval(entry):
+    """One line for a question: its ID, the tool and what it asks."""
+    return "%s %s %s" % (entry.get("id", "?"), entry.get("tool", "?"), entry.get("summary", ""))
 
 
 def format_event(event):
@@ -112,6 +163,11 @@ def format_event(event):
     clock = str(event.get("time", ""))[11:19]
     number = event.get("call", "?")
     tool = event.get("tool", "?")
+    if event.get("type") == "approval_request":
+        return "%s ? asks %s%s" % (clock, format_approval(event), "  (can suspend the model)" if event.get("can_suspend") else "")
+    if event.get("type") == "approval_decided":
+        return "%s ? answered %s: %s%s" % (clock, event.get("approval", "?"), event.get("state", "?"),
+                                          " by " + event["by"] if event.get("by") else "")
     if event.get("type") == "tool_call":
         return "%s > #%s %s %s" % (clock, number, tool, event.get("arguments", ""))
     status = "ok  " if event.get("ok") else "FAIL"
@@ -157,6 +213,7 @@ class ToolFeed(threading.Thread):
         self.url = url
         self.token = token
         self.events = collections.deque(maxlen=keep)
+        self.approvals = {}    # the questions waiting for an answer, by ID
         self.status = "connecting"
         self._lock = threading.Lock()
         self._halt = threading.Event()
@@ -166,10 +223,26 @@ class ToolFeed(threading.Thread):
         if is_tool_event(data):
             with self._lock:
                 self.events.append(data)
+                if data.get("type") == "approval_request":
+                    self.approvals[data.get("approval")] = data
+                elif data.get("type") == "approval_decided":
+                    self.approvals.pop(data.get("approval"), None)
 
     def _opened(self, response):
         self._response = response
         self.status = "connected"
+        try:    # the questions that were asked before this connection
+            found = list_approvals(self.url, self.token)
+        except FeedError:
+            return
+        with self._lock:
+            for entry in found:
+                self.approvals.setdefault(entry["id"], dict(entry, approval=entry["id"]))
+
+    def pending(self):
+        """The questions waiting for an answer, oldest first."""
+        with self._lock:
+            return list(self.approvals.values())
 
     def snapshot(self):
         with self._lock:

@@ -5,6 +5,38 @@ struct ToolsTab: View {
     @EnvironmentObject var model: DashboardModel
     var installation: Installation
 
+    /// The questions clients ask whether a command or an edit may run on their machine (moirai-chat --approvals).
+    private var approvalsBox: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Waiting for your answer").font(.title3.bold())
+            Text("A client that runs the model's tools asked whether these may run on its machine. The first answer wins.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(model.approvals) { approval in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(approval.summary).font(.body.monospaced()).textSelection(.enabled)
+                    if !approval.detail.isEmpty {
+                        Text(approval.detail).font(.caption.monospaced()).lineLimit(12).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(6).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    HStack {
+                        Button("Approve") { model.answerApproval(approval, "approve") }
+                        if approval.canSuspend {
+                            Button("Approve and stop the model meanwhile") { model.answerApproval(approval, "suspend") }
+                                .help("The gateway stops the model while the command runs and starts it again afterwards")
+                        }
+                        Button("Deny", role: .destructive) { model.answerApproval(approval, "deny") }
+                        Spacer()
+                        Text("conversation \(approval.conversation)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .disabled(model.busy)
+                }
+                .padding(8)
+                .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -20,6 +52,7 @@ struct ToolsTab: View {
                  "search as it starts and ends. Only calls made while this is open are shown; the full record is in the " +
                  "conversation. A gateway that needs a bearer token is read from ANANKE_GATEWAY_TOKEN.")
                 .font(.callout).foregroundStyle(.secondary)
+            if !model.approvals.isEmpty { approvalsBox }
             if !installation.isLive {
                 Label("Attach the sandbox to follow its gateway.", systemImage: "externaldrive.badge.plus")
                     .foregroundStyle(.secondary)

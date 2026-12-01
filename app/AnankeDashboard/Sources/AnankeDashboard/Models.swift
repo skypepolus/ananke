@@ -177,6 +177,39 @@ struct ToolEvent: Codable, Identifiable, Hashable {
     var failed: Bool { type == "tool_result" && !(ok ?? false) }
 }
 
+/// A question a client asked the gateway: may this tool call run? (`ananke_dash.py approvals NAME --json`)
+struct Approval: Codable, Identifiable, Hashable {
+    var id: String
+    var conversation: String
+    var tool: String
+    var summary: String
+    var detail: String
+    var canSuspend: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, conversation, tool, summary, detail
+        case canSuspend = "can_suspend"
+    }
+}
+
+/// The two approval events of the gateway's stream: a question, and what became of it.
+struct ApprovalEvent: Codable {
+    var type: String
+    var approval: String?
+    var conversation: String?
+    var tool: String?
+    var summary: String?
+    var detail: String?
+    var canSuspend: Bool?
+    var state: String?
+    var by: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, approval, conversation, tool, summary, detail, state, by
+        case canSuspend = "can_suspend"
+    }
+}
+
 // `ananke_dash.py sessions NAME --json`
 
 struct Conversation: Codable, Identifiable, Hashable {

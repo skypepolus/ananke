@@ -40,6 +40,13 @@ class EventServer:
                 pass
 
             def do_GET(self):
+                if self.path == "/v1/moirai/approvals":    # the feed asks which questions wait, apart from the stream
+                    data = b'{"approvals": []}'
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 outer.requests.append((self.path, self.headers.get("Authorization")))
                 outer.connections += 1
                 if outer.status != 200:
@@ -279,3 +286,144 @@ class TuiToolsTest(HomeCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+ASKED = {"id": "00000000000000A1", "conversation": "A" * 16, "tool": "run_command", "summary": "run: make test",
+         "detail": "--- a\n+++ b", "can_suspend": True, "state": "pending", "by": ""}
+
+
+class ApprovalServer:
+    """A gateway's /v1/moirai/approvals: the pending questions, and an answer that the first caller gets."""
+
+    def __init__(self, pending=(), events=b": nothing\n\n"):
+        self.pending = [dict(item) for item in pending]
+        self.events = events
+        self.requests = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                outer.requests.append(("GET", self.path, self.headers.get("Authorization")))
+                if self.path == "/v1/moirai/approvals":
+                    return self.reply(200, {"approvals": [i for i in outer.pending if i["state"] == "pending"]})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(outer.events)
+                self.wfile.flush()
+                time.sleep(0.5)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                outer.requests.append(("POST", self.path, body))
+                found = [i for i in outer.pending if self.path.endswith(i["id"])]
+                if not found:
+                    return self.reply(404, {"error": {"message": "no such approval"}})
+                if found[0]["state"] != "pending":
+                    return self.reply(409, {"error": {"message": "already " + found[0]["state"]},
+                                            "approval": found[0]})
+                found[0]["state"] = {"approve": "approved", "deny": "denied", "suspend": "suspend"}[body["decision"]]
+                found[0]["by"] = body["by"]
+                self.reply(200, found[0])
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class ApprovalTest(HomeCase):
+    def setUp(self):
+        super().setUp()
+        self.server = ApprovalServer([ASKED])
+        self.addCleanup(self.server.close)
+
+    def test_the_questions_are_listed_and_answered_through_the_gateway(self):
+        self.assertEqual(tools.list_approvals(self.server.url, "secret"), [ASKED])
+        self.assertEqual(self.server.requests[0][2], "Bearer secret")
+        done = tools.answer_approval(self.server.url, ASKED["id"].lower(), "suspend", "secret")
+        self.assertEqual((done["state"], done["by"]), ("suspend", "dashboard"))
+        with self.assertRaisesRegex(tools.FeedError, "HTTP 409: already suspend"):
+            tools.answer_approval(self.server.url, ASKED["id"], "deny")    # too late: the first answer won
+        with self.assertRaisesRegex(tools.FeedError, "approve, deny or suspend"):
+            tools.answer_approval(self.server.url, ASKED["id"], "maybe")
+        with self.assertRaisesRegex(tools.FeedError, "16 hexadecimal"):
+            tools.answer_approval(self.server.url, "nope", "approve")
+        with self.assertRaisesRegex(tools.FeedError, "cannot reach"):
+            tools.list_approvals("http://127.0.0.1:9")
+
+    def test_the_command_line_lists_and_answers(self):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.assertEqual(cli.main(["approvals", "default", "--url", self.server.url]), 0)
+        text = out.getvalue()
+        self.assertIn("00000000000000A1 run_command run: make test", text)
+        self.assertIn("[can suspend the model]", text)
+        self.assertIn("    +++ b", text)    # what the call would do
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.assertEqual(cli.main(["approvals", "default", "--url", self.server.url, "--approve", ASKED["id"]]), 0)
+        self.assertIn("00000000000000A1: approved", out.getvalue())
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            cli.main(["approvals", "default", "--url", self.server.url])
+        self.assertIn("no question is waiting", out.getvalue())
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            self.assertEqual(cli.main(["approvals", "default", "--url", self.server.url, "--deny", ASKED["id"]]), 1)
+        self.assertIn("already approved", err.getvalue())
+
+    def test_the_feed_keeps_the_questions_that_wait(self):
+        later = dict(ASKED, id="00000000000000B2", type="approval_request", approval="00000000000000B2", sequence=1,
+                     time="2026-11-30T13:40:02-06:00")
+        answered = {"type": "approval_decided", "sequence": 2, "conversation": "A" * 16, "approval": ASKED["id"],
+                    "state": "approved", "by": "terminal", "time": "2026-11-30T13:40:09-06:00"}
+        server = ApprovalServer([ASKED], events=frames(later, answered))
+        self.addCleanup(server.close)
+        feed = tools.ToolFeed(server.url + "/v1/moirai/events", "t")
+        feed.start()
+        self.addCleanup(feed.stop)
+        self.assertTrue(wait_for(lambda: [i["id"] for i in feed.pending()] == ["00000000000000B2"]))    # A1 is answered
+        lines = [tools.format_event(event) for event in feed.snapshot()[0]]
+        self.assertIn("asks 00000000000000B2 run_command run: make test  (can suspend the model)", lines[0])
+        self.assertIn("answered 00000000000000A1: approved by terminal", lines[1])
+
+    def test_the_terminal_view_lists_and_answers(self):
+        from dashboard import registry
+        server_url = self.server.url
+        with mock.patch.object(api, "gateways", return_value=[{"url": server_url}]):
+            state = tui.State(self.root)
+            state.scan = api.snapshot(self.root, with_processes=False)
+            state.selected = 0
+            tui._read_approvals(state)
+            screen = "\n".join(text for text, _ in tui.render(dict_view(state), 100, 30))
+            self.assertIn("run: make test", screen)
+            self.assertIn("+++ b", screen)
+            tui._answer_approval(state, "approve")
+        self.assertIn("00000000000000A1: approved", state.message)
+        self.assertEqual(state.approvals, [])
+
+    def test_every_key_the_main_view_handles_is_one_the_loop_sends_it(self):
+        import inspect
+        import re
+        handled = set(re.findall(r'ord\("(.)"\)', inspect.getsource(tui._act)))
+        self.assertEqual(handled, {chr(key) for key in tui.ACT_KEYS})
+
+
+def dict_view(state):
+    state.view = "approvals"
+    return state

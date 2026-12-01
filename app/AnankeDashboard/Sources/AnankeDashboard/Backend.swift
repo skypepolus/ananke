@@ -121,6 +121,10 @@ struct Backend {
         try JSONDecoder().decode([GatewayInfo].self, from: try await run(["gateways", name, "--json"]))
     }
 
+    func approvals(_ name: String) async throws -> [Approval] {
+        try JSONDecoder().decode([Approval].self, from: try await run(["approvals", name, "--json"]))
+    }
+
     func models(_ name: String) async throws -> [ModelEntry] {
         try JSONDecoder().decode([ModelEntry].self, from: try await run(["models", name, "--json"]))
     }

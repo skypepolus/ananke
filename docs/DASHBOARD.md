@@ -298,8 +298,9 @@ the machine before anything is downloaded, and `install` runs the same check and
   A disk shortage is a problem: the window disables Install and the terminal and `install` refuse.
 - *Memory:* the physical memory against what running each chosen precision needs, by the engine's own rule
   (`include/moirae_memory.h`: mapped weights plus reserved buffers must not exceed it). For Qwen3.8 and Qwen3.5 that is
-  the file plus 5 GiB reserved at the default 64K context (about 55 GiB for FP16 and 20 GiB for Q4_K_M; the 262K build
-  reserves more). This is a warning, not a stop: the files can be made on one Mac and run on another. It is not
+  the file plus 5 GiB reserved at a 64K context (about 55 GiB for FP16 and 20 GiB for Q4_K_M; an engine built with a
+  larger limit, as one is on a Mac with plenty of memory, reserves 4 GiB more for each doubling, and the check does not
+  know the limit of the build). This is a warning, not a stop: the files can be made on one Mac and run on another. It is not
   estimated for the other models.
 
 ## Tests

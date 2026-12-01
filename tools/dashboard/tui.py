@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 import time
 
-from . import api, procs, registry, sessions, settings, tools
+from . import api, disk, procs, registry, sessions, settings, tools
 from . import install as installing
 from . import clone as cloning
 from . import gateway as gatewaying
@@ -285,9 +285,10 @@ def _settings_line(entry):
     chosen = ("none on" if not info.get("builtin_mcp") else ", ".join(info["builtin_mcp"])) if info.get("managed") \
         else "not chosen (the configuration file decides)"
     idle = info.get("idle_suspend_seconds") or 0
-    return "   system prompt: %s    built-in MCP: %s    tool calls: %s    idle suspend: %s" % (
+    quota = info.get("disk_quota_gib") or 0
+    return "   system prompt: %s    built-in MCP: %s    tool calls: %s    idle suspend: %s    disk quota: %s" % (
         "set" if info.get("prompt") else "none", chosen, "shown" if info.get("tool_calls") else "hidden",
-        "%d s" % idle if idle else "off")
+        "%d s" % idle if idle else "off", "%g GiB" % quota if quota else "none")
 
 
 def _render_sessions(state, width, height):
@@ -385,7 +386,7 @@ def _render_main(state, width, height):
                 lines.append(("     nothing yet: the display shows calls made while it is open", "dim"))
     return _footer(state, width, height, lines,
                    (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t tools n models",
-                    " u start h stop z idle suspend v approvals x run r auto i rate g refresh q quit"))
+                    " u start h stop z idle suspend b disk quota v approvals x run r auto i rate g refresh q quit"))
 
 
 def _prompt(screen, label, default=""):
@@ -551,6 +552,18 @@ def _act(state, screen, key):
             state.message = "idle suspend %s for %s (applies when a gateway is started here)" % (
                 "off" if not after else "after %d s" % after, entry["name"])
             state.read_scan()
+        elif key == ord("b") and entry is not None:
+            answer = _prompt(screen, "disk quota in GiB (off for none, empty to see the usage):").lower()
+            if answer:
+                gib = 0 if answer == "off" else float(answer)
+                api.set_disk_quota(entry["name"], int(gib) if gib == int(gib) else gib, state.home)
+                state.read_scan()
+            view = api.disk_view(entry["name"], state.home)
+            quota = human(view["quota_bytes"]) if view["quota_bytes"] else "none"
+            state.message = "%s keeps %s on disk (KV caches %s, %d archived); quota %s%s" % (
+                entry["name"], human(view["total"]), human(view["caches"]), view["archived"], quota,
+                "; collected when a gateway starts here, or run: ananke_dash.py disk %s --collect" % entry["name"]
+                if view["over"] else "")
         elif key == ord("v") and entry is not None:
             state.view, state.approval, state.message = "approvals", 0, ""
             _read_approvals(state)
@@ -563,7 +576,7 @@ def _act(state, screen, key):
             state.view = "sessions"
             state.message = ""
     except (registry.RegistryError, cloning.CloneError, settings.SettingsError, sessions.SessionError,
-            transfer.TransferError, gatewaying.GatewayError, ValueError, OSError) as error:
+            transfer.TransferError, gatewaying.GatewayError, disk.DiskError, ValueError, OSError) as error:
         state.message = "! %s" % error
 
 
@@ -663,7 +676,7 @@ def _act_session(state, screen):
 
 
 # The keys of the main view that _act handles; the loop in run() sends only these there (tests check the two agree).
-ACT_KEYS = tuple(ord(letter) for letter in "cadfpmxstnoluhzv")
+ACT_KEYS = tuple(ord(letter) for letter in "cadfpmxstnoluhzvb")
 
 
 def run(home=None):

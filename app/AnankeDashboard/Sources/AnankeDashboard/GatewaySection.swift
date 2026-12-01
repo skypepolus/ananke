@@ -26,7 +26,7 @@ struct GatewaySection: View {
             } else {
                 startRow
             }
-            if installation.isLive { idleSuspendRow }
+            if installation.isLive { idleSuspendRow; diskQuotaRow }
             DisclosureGroup("Log", isExpanded: $showLog) {
                 VStack(alignment: .leading, spacing: 4) {
                     ScrollView {
@@ -60,6 +60,38 @@ struct GatewaySection: View {
             Text("When a coding client has not sent the results of its tool calls for this long and the Mac is short of " +
                  "memory, the model is stopped; the client's next message starts it again. It applies the next time a " +
                  "gateway is started from here.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private static let quotaChoices = [0, 50, 100, 250, 500, 1000, 2000]
+
+    /// One limit for everything the installation keeps on disk; nothing is deleted when it is passed.
+    private var diskQuotaRow: some View {
+        let current = Int(model.settings?.diskQuotaGib ?? 0)
+        let usage = model.diskUsage
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Picker("Disk quota", selection: Binding(
+                    get: { Self.quotaChoices.contains(current) ? current : 0 },
+                    set: { model.setDiskQuota($0) })) {
+                    ForEach(Self.quotaChoices, id: \.self) { Text($0 == 0 ? "None" : "\($0) GiB").tag($0) }
+                }
+                .frame(maxWidth: 260)
+                .disabled(model.busy)
+                Button("Collect now") { model.collectDisk() }
+                    .disabled(model.busy || current == 0)
+            }
+            if let usage {
+                Text("Keeps \(ByteCountFormatter.string(fromByteCount: Int64(usage.total), countStyle: .binary)) " +
+                     "(KV caches \(ByteCountFormatter.string(fromByteCount: Int64(usage.caches), countStyle: .binary)), " +
+                     "\(usage.conversations) conversations, \(usage.archived) archived)" +
+                     (usage.over > 0 ? "; \(ByteCountFormatter.string(fromByteCount: Int64(usage.over), countStyle: .binary)) over the quota" : ""))
+                    .font(.caption).foregroundStyle(usage.over > 0 ? .orange : .secondary)
+            }
+            Text("Over the quota, the least recently used KV caches go first, then whole conversations are archived to one " +
+                 "compressed file each (ananke_dash.py disk --restore brings one back). Nothing is deleted. It runs when a " +
+                 "gateway is started from here, and the gateway keeps its KV caches to what is left.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

@@ -4,6 +4,7 @@ They live beside the sandbox registry, never in it (the registry reads only `~/.
 
     ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
                                             [memory] idle_suspend_seconds = 120   (absent: 60; 0: off)
+                                            [disk] quota_gib = 200                (absent or 0: no quota; disk.py)
     ~/.ananke/settings/<name>.system.txt    the default system prompt (absent: none)
 
 `<name>` is `default` for the default installation or a sandbox's name. The gateways read them from their
@@ -27,6 +28,7 @@ MAX_IDLE_SUSPEND = 24 * 60 * 60
 # (the gateway checks the pressure itself). A resume is cheap now that the engine keeps a checkpoint of its state and
 # its KV cache (moirae/README.md), so it is on unless the person turns it off.
 DEFAULT_IDLE_SUSPEND = 60
+MAX_QUOTA_GIB = 1_000_000
 DEFAULT = "default"
 # The chat-template catalog a gateway needs; it only looks for it beside a checkout, from the directory it runs in.
 CATALOG = Path(__file__).resolve().parents[2] / "chat_templates.json"
@@ -87,12 +89,15 @@ def load(name):
             selection[server] = section.get(server) is True
     display = data.get("display")
     memory = data.get("memory")
+    disk = data.get("disk")
+    quota = disk.get("quota_gib") if isinstance(disk, dict) else 0
     idle = memory.get("idle_suspend_seconds") if isinstance(memory, dict) else None
     if type(idle) is not int or not 0 <= idle <= MAX_IDLE_SUSPEND:
         idle = DEFAULT_IDLE_SUSPEND    # not set, or not a usable number
     return {"managed": managed, "builtin_mcp": selection,
             "display": {"tool_calls": isinstance(display, dict) and display.get("tool_calls") is True},
-            "memory": {"idle_suspend_seconds": idle}}
+            "memory": {"idle_suspend_seconds": idle},
+            "disk": {"quota_gib": quota if type(quota) in (int, float) and 0 < quota <= MAX_QUOTA_GIB else 0}}
 
 
 def set_idle_suspend(name, seconds):
@@ -104,6 +109,22 @@ def set_idle_suspend(name, seconds):
     data["memory"] = {"idle_suspend_seconds": seconds}
     _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))
     return seconds
+
+
+def set_quota(name, gib):
+    """Sets the quota on what the installation keeps on disk (conversations, engine sessions, KV caches, archives; see
+    disk.py), in GiB (a number above 0; 0 is no quota). It is applied when a gateway is started from the dashboard and when
+    `disk collect` runs."""
+    if isinstance(gib, bool) or not isinstance(gib, (int, float)) or not 0 <= gib <= MAX_QUOTA_GIB:
+        raise SettingsError("the quota is a number of GiB from 0 (none) to %d" % MAX_QUOTA_GIB)
+    data = _data(name)
+    data["disk"] = {"quota_gib": gib}
+    _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))
+    return gib
+
+
+def quota_bytes(name):
+    return int(load(name)["disk"]["quota_gib"] * 1024 ** 3)
 
 
 def apply_to_config(name, config):
@@ -222,6 +243,7 @@ def summary(name):
     state = load(name)
     return {"prompt": has_prompt(name), "managed": state["managed"], "tool_calls": state["display"]["tool_calls"],
             "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
+            "disk_quota_gib": state["disk"]["quota_gib"],
             "builtin_mcp": [server for server in BUILTIN if state["builtin_mcp"][server]]}
 
 

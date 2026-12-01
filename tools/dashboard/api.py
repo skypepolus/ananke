@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from . import clone as cloning
-from . import gateway, install, procs, registry, scan, sessions, settings, tools, transfer
+from . import disk, gateway, install, procs, registry, scan, sessions, settings, tools, transfer
 
 
 def default_install(home=None):
@@ -135,6 +135,7 @@ def settings_view(name, home=None):
                             for server in settings.BUILTIN},
             "tool_calls": state["display"]["tool_calls"],
             "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
+            "disk_quota_gib": state["disk"]["quota_gib"],
             "environment": settings.environment(name, paths["moirae"], paths["moirai"])}
 
 
@@ -143,6 +144,43 @@ def set_idle_suspend(name, seconds, home=None):
     when memory is short (0: off). It applies to the gateway configuration the dashboard writes next."""
     _paths(name, home)
     return settings.set_idle_suspend(name, seconds)
+
+
+def set_disk_quota(name, gib, home=None):
+    """Sets the quota, in GiB (0: none), on what installation `name` keeps on disk; see disk.py."""
+    _paths(name, home)
+    return settings.set_quota(name, gib)
+
+
+def disk_view(name, home=None):
+    """What the installation keeps on disk against its quota: bytes on disk, in all and of KV caches, archives, the number
+    of conversations and archives, and how far over the quota it is (0 when it is under or has none)."""
+    paths = _paths(name, home)
+    report = disk.scan(name, paths["moirai"], paths["moirae"])
+    quota = settings.quota_bytes(name)
+    return {"name": name, "quota_bytes": quota, "total": report["total"], "caches": report["cache"],
+            "archives": report["archives"], "conversations": sum(g["kind"] == "conversation" for g in report["groups"]),
+            "engine_sessions": len(report["engine_paths"]), "archived": len(disk.archives(name)),
+            "over": max(report["total"] - quota, 0) if quota else 0}
+
+
+def collect_disk(name, dry_run=False, home=None):
+    """Brings what installation `name` keeps under its quota, as disk.collect says; nothing is deleted."""
+    paths = _paths(name, home)
+    quota = settings.quota_bytes(name)
+    if not quota:
+        raise disk.DiskError("%s has no disk quota; set one first" % name)
+    return disk.collect(name, quota, paths["moirai"], paths["moirae"], dry_run)
+
+
+def disk_archives(name, home=None):
+    _paths(name, home)
+    return disk.archives(name)
+
+
+def restore_archive(name, session_id, home=None):
+    paths = _paths(name, home)
+    return disk.restore(name, session_id, paths["moirai"], paths["moirae"])
 
 
 def set_tool_display(name, on, home=None):
@@ -225,7 +263,12 @@ def gateway_environment(name, home=None):
         sandbox = registry.get(name)
         if _state(sandbox) != "attached":
             raise registry.RegistryError("%s is %s; attach it first" % (name, _state(sandbox)))
-    return settings.environment(name, paths["moirae"], paths["moirai"])
+    environment = settings.environment(name, paths["moirae"], paths["moirai"])
+    quota = settings.quota_bytes(name)
+    if quota:    # the engines keep their KV caches to what the quota leaves after everything else
+        environment["MOIRAE_KV_CACHE_LIMIT_BYTES"] = str(disk.kv_limit(quota, disk.scan(name, paths["moirai"],
+                                                                                         paths["moirae"])))
+    return environment
 
 
 def _gateway_paths(name, home):
@@ -247,7 +290,17 @@ def start_gateway(name, port=gateway.DEFAULT_PORT, host=gateway.DEFAULT_HOST, mo
     if running:
         raise gateway.GatewayError("a gateway already runs against %s (pid %d, %s); stop it first" % (
             name, running[0]["pid"], running[0]["url"]))
-    return gateway.start(name, paths["moirae"], paths["moirai"], environment, port, host, model, config)
+    collected = None
+    if settings.quota_bytes(name):    # over the quota, the least recently used go before a gateway starts
+        try:
+            collected = collect_disk(name, False, home)
+        except disk.DiskError:
+            pass
+        environment = gateway_environment(name, home)    # the KV limit is what the quota leaves after the collection
+    started = gateway.start(name, paths["moirae"], paths["moirai"], environment, port, host, model, config)
+    if collected and (collected["caches"] or collected["archived"]):
+        started["disk"] = collected
+    return started
 
 
 def stop_gateway(name, force=False, home=None):

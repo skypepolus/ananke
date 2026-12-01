@@ -16,6 +16,7 @@ final class DashboardModel: ObservableObject {
     @Published var gatewayModels: GatewayModels?
     @Published var gatewayNote = ""
     @Published var gatewayLog = ""
+    @Published var diskUsage: DiskUsage?
     private var feedTask: Task<Void, Never>?
     private var feedKey = ""
     @Published var autoRefresh = true { didSet { schedule() } }
@@ -189,6 +190,14 @@ final class DashboardModel: ObservableObject {
         }
     }
 
+    func loadDiskUsage(_ name: String) {
+        guard let backend else { return }
+        Task {
+            let found = try? JSONDecoder().decode(DiskUsage.self, from: try await backend.run(["disk", name, "--json"]))
+            if selection == name { diskUsage = found }
+        }
+    }
+
     func loadGatewayLog(_ name: String) {
         guard let backend else { return }
         Task {
@@ -218,8 +227,9 @@ final class DashboardModel: ObservableObject {
         gatewayModels = nil
         gatewayNote = ""
         gatewayLog = ""
+        diskUsage = nil
         let ready = installations.first { $0.name == name }?.isLive ?? (name == "default")
-        if ready { loadGatewayModels(name); loadGatewayLog(name) }
+        if ready { loadGatewayModels(name); loadGatewayLog(name); loadDiskUsage(name) }
         conversations = []
         conversationsError = ""
         let live = installations.first { $0.name == name }?.isLive ?? (name == "default")
@@ -403,6 +413,25 @@ final class DashboardModel: ObservableObject {
                done: "idle suspend \(text) for \(name); the next gateway started here applies it") { [weak self] in
             self?.loadDetail()
             self?.refresh(full: true)
+        }
+    }
+
+    // ---- the disk quota ----
+
+    func setDiskQuota(_ gib: Int) {
+        guard let name = selection else { return }
+        change(["disk", name, "--quota", gib == 0 ? "off" : String(gib)],
+               done: "disk quota \(gib == 0 ? "off" : "\(gib) GiB") for \(name); a gateway started here applies it") { [weak self] in
+            self?.loadDetail()
+            self?.refresh(full: true)
+        }
+    }
+
+    /// Remove the least recently used KV caches, then archive the least recently used conversations, until under the quota.
+    func collectDisk() {
+        guard let name = selection else { return }
+        change(["disk", name, "--collect"], done: "brought \(name) under its disk quota where it could") { [weak self] in
+            self?.loadDiskUsage(name)
         }
     }
 

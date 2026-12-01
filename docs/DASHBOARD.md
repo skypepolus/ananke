@@ -55,6 +55,7 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `session-prompt NAME ID get\|set\|clear [--file F \| --text T]` | the system prompt of one conversation |
 | `display NAME on\|off` | the realtime tool-call display option |
 | `idle-suspend NAME SECONDS\|off` | stop a Qwen model that has waited this long for its client's tool results when memory is short (see "Starting a gateway") |
+| `disk NAME [--quota GIB\|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]` | the disk quota of an installation: show what it keeps, set the quota, bring it under the quota, list or restore archived conversations (see "Disk quota") |
 | `gateways NAME [--json]` | the gateways running against an installation, with their URLs |
 | `tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]` | follow a gateway's tool calls as they happen |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
@@ -117,6 +118,28 @@ keeps of its state and its KV cache (a few seconds, whatever the length of the c
 checkpoint, as with a picture in the conversation, reads the whole history again). Other models are left alone, and it
 does not apply to a configuration you pass with `--config`.
 
+**Disk quota.** An installation keeps conversations (`moirai/session`), engine sessions with their KV caches and checkpoints
+(`moirae/session`, a 256K Qwen conversation holds up to 16 GiB of KV cache) and the archives below. The setting
+`[disk] quota_gib` (window: Gateway box, with **Collect now**; terminal: `b` asks for GiB, `off`, or nothing to show the
+usage; command line: `disk NAME --quota GIB|off`; **default none**) is one limit on all of it, in bytes on disk. Over it,
+`disk NAME --collect` (and every gateway start from the dashboard) goes in this order, least recently used first, and
+stops as soon as the installation is under:
+
+1. the KV caches and checkpoints (`attention.kv`, `mamba.state`) are removed; the session stays and its next request reads
+   the history again, as without a checkpoint;
+2. a whole conversation, with the engine sessions it links, is archived to one file, `<ANANKE_HOME>/archive/NAME/ID.tar.gz`
+   (a manifest with the SHA-256 of every file, no caches): the file is written beside, read back against the originals,
+   and only then are the directories removed. `disk NAME --restore ID` unpacks it again (it refuses to replace a
+   directory that exists, and removes the archive once the files are back).
+
+Nothing is ever deleted: archives count toward the quota, and what stays over is reported. Left alone are a conversation
+a gateway has open (its `conversation.lock` is held) and an engine session with a running backend (`backend.lock`). A
+conversation that was not closed cleanly or has an unfinished turn loses its caches but is not archived, nor is one used
+in the last 10 minutes. A group is a conversation and its linked engine sessions; an engine session no conversation links
+to is one by itself and only loses its caches. The gateway the dashboard starts gets `MOIRAE_KV_CACHE_LIMIT_BYTES` set to what the quota leaves after everything
+that is not a cache, so its engines keep their checkpoints within it as they are written (`--dry-run` shows what a
+collection would do).
+
 The gateway keeps running when the dashboard closes. The window and the terminal find it from its process (so one
 started by hand shows up too) and **Stop** works on it either way. Stopping interrupts a conversation in progress; the
 engine loads on the first request, not at start, so a started gateway uses almost no memory until used. There is one
@@ -175,6 +198,7 @@ Settings belong to an installation, named `default` or by its sandbox, and are k
 ```text
 ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
                                         [memory] idle_suspend_seconds = 120
+                                        [disk] quota_gib = 200
 ~/.ananke/settings/<name>.system.txt    the default system prompt
 ```
 

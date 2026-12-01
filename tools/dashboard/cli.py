@@ -16,6 +16,7 @@
     python3 tools/ananke_dash.py display NAME on|off
     python3 tools/ananke_dash.py approvals NAME [--approve ID | --deny ID | --suspend ID] [--url URL] [--token-env VAR]
     python3 tools/ananke_dash.py idle-suspend NAME SECONDS|off
+    python3 tools/ananke_dash.py disk NAME [--quota GIB|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]
     python3 tools/ananke_dash.py gateways NAME [--json]
     python3 tools/ananke_dash.py start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--json]
     python3 tools/ananke_dash.py stop NAME [--force]
@@ -300,6 +301,58 @@ def _follow_tools(args):
     return 0
 
 
+def _disk(args):
+    """The `disk` command: set the quota, collect, list archives, restore, or show the usage."""
+    from . import disk
+    try:
+        if args.quota is not None:
+            gib = 0 if args.quota == "off" else float(args.quota)
+            gib = int(gib) if gib == int(gib) else gib
+            api.set_disk_quota(args.name, gib)
+            print("disk quota %s for %s (a gateway started from the dashboard applies it)"
+                  % ("off" if not gib else "%s GiB" % gib, args.name))
+        if args.restore:
+            restored = api.restore_archive(args.name, args.restore)
+            print("restored %s: %s" % (restored["id"], ", ".join(restored["directories"])))
+        if args.collect:
+            result = api.collect_disk(args.name, args.dry_run)
+            if args.json:
+                print(json.dumps(result, indent=1))
+            else:
+                verb = "would " if args.dry_run else ""
+                print("%s: %s on disk, quota %s" % (args.name, human(result["before"]), human(result["quota"])))
+                print("%sremove the KV caches of %d session(s), %sarchive %d conversation(s); %s afterwards%s" % (
+                    verb, len(result["caches"]), verb, len(result["archived"]), human(result["after"]),
+                    "; still %s over the quota (nothing is deleted automatically)" % human(result["over"])
+                    if result["over"] else ""))
+                for identifier, reason in sorted(result["skipped"].items()):
+                    print("  left alone: %s (%s)" % (identifier, reason))
+            return 0
+        if args.archives:
+            found = api.disk_archives(args.name)
+            if args.json:
+                print(json.dumps(found, indent=1))
+            else:
+                for item in found:
+                    print("%s  %s" % (item["id"], human(item["bytes"])))
+                if not found:
+                    print("no archived conversations")
+            return 0
+        view = api.disk_view(args.name)
+        if args.json:
+            print(json.dumps(view, indent=1))
+        else:
+            print("%s keeps %s on disk (KV caches %s, archives %s); %d conversation(s), %d engine session(s), %d archived"
+                  % (args.name, human(view["total"]), human(view["caches"]), human(view["archives"]),
+                     view["conversations"], view["engine_sessions"], view["archived"]))
+            print("quota: %s%s" % (human(view["quota_bytes"]) if view["quota_bytes"] else "none",
+                                   "; %s over" % human(view["over"]) if view["over"] else ""))
+    except (disk.DiskError, settings.SettingsError, registry.RegistryError, ValueError) as error:
+        print("ananke: %s" % error, file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--home", help="the directory of the sandbox registry (default ~/.ananke, or $ANANKE_HOME)")
@@ -386,6 +439,15 @@ def main(argv=None):
                           "when memory is short (applies to the next gateway the dashboard starts)")
     idle.add_argument("name")
     idle.add_argument("seconds", help="whole seconds, or off")
+    quota = sub.add_parser("disk", help="what an installation keeps on disk against its quota, and what is done when it is over")
+    quota.add_argument("name")
+    quota.add_argument("--quota", metavar="GIB", help="set the quota, in GiB (off: none)")
+    quota.add_argument("--collect", action="store_true", help="bring it under the quota: the least recently used KV caches "
+                       "go first, then whole conversations are archived; nothing is deleted")
+    quota.add_argument("--dry-run", action="store_true", help="with --collect: say what would be done")
+    quota.add_argument("--archives", action="store_true", help="list the archived conversations")
+    quota.add_argument("--restore", metavar="ID", help="put an archived conversation back")
+    quota.add_argument("--json", action="store_true")
     running = sub.add_parser("gateways", help="the gateways running against an installation")
     running.add_argument("name")
     running.add_argument("--json", action="store_true")
@@ -535,6 +597,8 @@ def main(argv=None):
             seconds = api.set_idle_suspend(args.name, seconds)
             print("idle suspend %s for %s (a gateway started from the dashboard applies it)"
                   % ("off" if not seconds else "after %d s" % seconds, args.name))
+        elif args.command == "disk":
+            return _disk(args)
         elif args.command == "gateways":
             found = api.gateways(args.name)
             if args.json:

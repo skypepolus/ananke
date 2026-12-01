@@ -106,10 +106,12 @@ struct InstallationSettings: Codable, Hashable {
     var environment: [String: String]
     var toolCalls: Bool
     var idleSuspendSeconds: Int?
+    var diskQuotaGib: Double?
 
     enum CodingKeys: String, CodingKey {
         case name, prompt, managed, environment
         case idleSuspendSeconds = "idle_suspend_seconds"
+        case diskQuotaGib = "disk_quota_gib"
         case promptFile = "prompt_file"
         case maxPromptBytes = "max_prompt_bytes"
         case builtinMcp = "builtin_mcp"
@@ -142,6 +144,22 @@ struct GatewayModels: Codable, Hashable {
     var `default`: String
     var models: [String]
     var port: Int?    // the first free port from 8080
+}
+
+/// `ananke_dash.py disk NAME --json`: what the installation keeps on disk against its quota.
+struct DiskUsage: Codable, Hashable {
+    var quotaBytes: Int
+    var total: Int
+    var caches: Int
+    var archives: Int
+    var conversations: Int
+    var archived: Int
+    var over: Int
+
+    enum CodingKeys: String, CodingKey {
+        case total, caches, archives, conversations, archived, over
+        case quotaBytes = "quota_bytes"
+    }
 }
 
 // `ananke_dash.py gateways NAME --json`

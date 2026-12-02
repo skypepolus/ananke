@@ -107,11 +107,13 @@ struct InstallationSettings: Codable, Hashable {
     var toolCalls: Bool
     var idleSuspendSeconds: Int?
     var diskQuotaGib: Double?
+    var proxyPort: Int?    // the OpenAI proxy started beside a gateway; 0 or nil: none
 
     enum CodingKeys: String, CodingKey {
         case name, prompt, managed, environment
         case idleSuspendSeconds = "idle_suspend_seconds"
         case diskQuotaGib = "disk_quota_gib"
+        case proxyPort = "proxy_port"
         case promptFile = "prompt_file"
         case maxPromptBytes = "max_prompt_bytes"
         case builtinMcp = "builtin_mcp"
@@ -135,6 +137,12 @@ func shellQuote(_ text: String) -> String {
 /// A gateway the dashboard sees running against an installation; `url` is nil when its command line does not say
 /// where it listens (a configuration file does).
 struct RunningGateway: Hashable {
+    var pid: Int
+    var url: String?
+}
+
+/// An OpenAI proxy the dashboard sees running against an installation.
+struct RunningProxy: Hashable {
     var pid: Int
     var url: String?
 }

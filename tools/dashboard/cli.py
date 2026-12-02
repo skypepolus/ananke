@@ -18,7 +18,9 @@
     python3 tools/ananke_dash.py idle-suspend NAME SECONDS|off
     python3 tools/ananke_dash.py disk NAME [--quota GIB|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]
     python3 tools/ananke_dash.py gateways NAME [--json]
-    python3 tools/ananke_dash.py start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--json]
+    python3 tools/ananke_dash.py start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--proxy-port N | --no-proxy] [--json]
+    python3 tools/ananke_dash.py proxy NAME PORT|off
+    python3 tools/ananke_dash.py proxies NAME [--json]
     python3 tools/ananke_dash.py stop NAME [--force]
     python3 tools/ananke_dash.py log NAME [--lines N]
     python3 tools/ananke_dash.py gateway-models NAME [--json]
@@ -141,6 +143,8 @@ def _text(args):
 def _settings_text(view):
     lines = ["%s" % view["name"], "  system prompt: %s" % (
         "%d characters in %s" % (len(view["prompt"]), view["prompt_file"]) if view["prompt"].strip() else "none")]
+    lines.append("  OpenAI proxy beside the gateway: %s" % (
+        "on port %d" % view["proxy_port"] if view.get("proxy_port") else "none"))
     lines.append("  built-in MCP (%s):" % ("chosen" if view["managed"] else "not chosen: the configuration file decides"))
     for server, info in view["builtin_mcp"].items():
         lines.append("    %-11s %-3s %s" % (server, "on" if info["on"] else "off",
@@ -395,8 +399,18 @@ def main(argv=None):
     start.add_argument("--host", default=gatewaying.DEFAULT_HOST)
     start.add_argument("--model", help="the default model ID (see gateway-models); the first installed by default")
     start.add_argument("--config", help="use this configuration instead of one made from the installed models")
+    front = start.add_mutually_exclusive_group()
+    front.add_argument("--proxy-port", type=int, metavar="N", help="also start the OpenAI proxy (moirai-proxy) on this port "
+                       "(default: the port saved with `proxy NAME PORT`, if any)")
+    front.add_argument("--no-proxy", action="store_true", help="start no proxy, whatever is saved")
     start.add_argument("--json", action="store_true")
-    stop = sub.add_parser("stop", help="stop the gateway of an installation (and with it its engines)")
+    proxy = sub.add_parser("proxy", help="save the port of the OpenAI proxy started beside this installation's gateway")
+    proxy.add_argument("name")
+    proxy.add_argument("port", help="a port number, or off")
+    proxies = sub.add_parser("proxies", help="the OpenAI proxies running against an installation")
+    proxies.add_argument("name")
+    proxies.add_argument("--json", action="store_true")
+    stop = sub.add_parser("stop", help="stop the gateway of an installation (and with it its engines) and its proxy")
     stop.add_argument("name")
     stop.add_argument("--force", action="store_true", help="kill a gateway that does not stop in 30 seconds")
     log = sub.add_parser("log", help="the end of the log of the gateway started by this dashboard")
@@ -526,12 +540,33 @@ def main(argv=None):
         elif args.command == "forget":
             print(json.dumps(api.forget_sandbox(args.name).to_dict()))
         elif args.command == "start":
-            info = api.start_gateway(args.name, args.port, args.host, args.model, args.config)
+            info = api.start_gateway(args.name, args.port, args.host, args.model, args.config,
+                                     proxy_port=0 if args.no_proxy else args.proxy_port)
             if args.json:
                 print(json.dumps(info))
             else:
                 print("gateway %s at %s/v1 (pid %d, log %s)" % ("ready" if info["ready"] else "starting", info["url"],
                                                                  info["pid"], info["log"]))
+                if info["proxy"]:
+                    print("proxy %s at %s/v1 (pid %d, log %s)" % ("ready" if info["proxy"]["ready"] else "starting",
+                                                                   info["proxy"]["url"], info["proxy"]["pid"],
+                                                                   info["proxy"]["log"]))
+                if info["proxy_error"]:
+                    print("ananke_dash: no proxy: %s" % info["proxy_error"], file=sys.stderr)
+        elif args.command == "proxy":
+            port = 0 if args.port == "off" else int(args.port)
+            port = api.set_proxy_port(args.name, port)
+            print("no proxy beside the gateway of %s" % args.name if not port else
+                  "a proxy on port %d beside the gateway of %s (the next one started from the dashboard)" % (port, args.name))
+        elif args.command == "proxies":
+            found = api.proxies(args.name)
+            if args.json:
+                print(json.dumps(found, indent=1))
+            else:
+                for item in found:
+                    print("pid %d  %s" % (item["pid"], item["url"]))
+                if not found:
+                    print("no proxy is running against %s" % args.name)
         elif args.command == "stop":
             result = api.stop_gateway(args.name, args.force)
             if result["running"]:

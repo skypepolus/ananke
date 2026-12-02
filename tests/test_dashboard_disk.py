@@ -267,7 +267,7 @@ class SettingAndCommandTests(DiskCase):
         api.set_disk_quota("default", 0.004)    # 4 MiB: the 6 MiB cache has to go
         seen = {}
 
-        def start(name, moirae, moirai, environment, *rest):
+        def start(name, moirae, moirai, environment, *rest, **options):
             seen["cache_exists"] = (self.moirae / "session" / "00000000000000E1" / "attention.kv").exists()
             seen["environment"] = environment
             return {"pid": 1}

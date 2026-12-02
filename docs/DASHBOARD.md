@@ -47,7 +47,9 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `mcp NAME on\|off SERVER... [--force]` | built-in MCP servers: `clock`, `timers`, `reflection` |
 | `env NAME [--json]` | the variables that point a gateway at the installation, as `export` lines |
 | `run NAME -- COMMAND...` | run a command (a gateway) in that environment |
-| `start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--json]` | start a detached gateway for the installation, with its settings (see "Starting a gateway") |
+| `proxy NAME PORT\|off` | save the port of the OpenAI proxy that `start` starts beside the gateway (see "Starting a gateway") |
+| `proxies NAME [--json]` | the OpenAI proxies running against an installation |
+| `start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--proxy-port N \| --no-proxy] [--json]` | start a detached gateway for the installation, with its settings (see "Starting a gateway") |
 | `stop NAME [--force]` | stop the installation's gateway (SIGTERM, which lets it shut its engines down; `--force` kills one that has not stopped in 30 s) |
 | `log NAME [--lines N]` | the end of the log of the gateway the dashboard started |
 | `gateway-models NAME [--json]` | the models a gateway on the installation could serve, and the first free port from 8080 |
@@ -109,7 +111,20 @@ attached sandbox can run one. Starting:
    built-in MCP servers) and `ANANKE_CHAT_TEMPLATES`, which points at this checkout's `chat_templates.json` (a gateway
    otherwise looks for it relative to the directory it runs in; a value you set yourself is kept);
 4. waits up to 20 s for `/health`, and reports the URL, the process ID and the log, `<ANANKE_HOME>/logs/NAME.gateway.log`
-   (private, appended to, and cut back to its last 512 KiB when it passes 4 MiB).
+   (private, appended to, and cut back to its last 512 KiB when it passes 4 MiB);
+5. with an OpenAI proxy asked for, starts `moirai-proxy --socket <the gateway's socket> --host H --port P` the same way
+   (detached, the same environment, its log `NAME.proxy.log`) and waits up to 10 s for its `/health`.
+
+**The proxy beside the gateway.** The proxy (moirai/README.md, "OpenAI proxy") is what Chatbox and other OpenAI clients
+should talk to: it keeps each chat in a conversation of the gateway, so a long chat is compacted and not refused and
+going back to a chat is quick. The port is saved per installation (`[proxy] port` in its settings; none until set): the
+window's **Start an OpenAI proxy beside the gateway** switch and port, `w` in the terminal, `proxy NAME PORT|off` on the
+command line. `start` uses the saved port; `--proxy-port N` overrides it for one start and `--no-proxy` leaves it out. A
+proxy that was **asked for** on the command line is refused with the gateway when its port is in use or is the gateway's, or
+when the proxy is not installed or the gateway has no native socket (its path would exceed 103 bytes); one that is only
+**saved** is reported (`proxy_error`, a warning on the command line, a note in the terminal) and the gateway starts
+without it. The proxy is found by its command line like the gateway (`proxies NAME`; the process tree shows it as
+`proxy`), and `stop`, the window's Stop and `h` stop it first and then the gateway.
 
 **Stopping an idle model.** A coding client (`moirai-chat --workspace`) that runs its tools can leave the model waiting a
 long time with its memory held. The setting `[memory] idle_suspend_seconds` (window: Settings tab, Gateway box; terminal:

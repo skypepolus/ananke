@@ -9,9 +9,11 @@ struct GatewaySection: View {
     @State private var chosen = ""
     @State private var showLog = false
     @State private var suggested = ""    // the port last proposed; a port the user typed instead is left alone
+    @State private var proxyPort = "8081"
 
     private var running: RunningGateway? { model.runningGateway(installation.name) }
     private var portNumber: Int? { Int(port).flatMap { (1...65535).contains($0) ? $0 : nil } }
+    private var proxyNumber: Int? { Int(proxyPort).flatMap { (1...65535).contains($0) ? $0 : nil } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -26,7 +28,7 @@ struct GatewaySection: View {
             } else {
                 startRow
             }
-            if installation.isLive { idleSuspendRow; diskQuotaRow }
+            if installation.isLive { proxyRow; idleSuspendRow; diskQuotaRow }
             DisclosureGroup("Log", isExpanded: $showLog) {
                 VStack(alignment: .leading, spacing: 4) {
                     ScrollView {
@@ -41,6 +43,29 @@ struct GatewaySection: View {
             }
             .onChange(of: showLog) { open in if open { model.loadGatewayLog(installation.name) } }
         }
+    }
+
+    /// An OpenAI proxy (moirai-proxy) in front of the gateway's native socket, started and stopped with it.
+    private var proxyRow: some View {
+        let saved = model.settings?.proxyPort ?? 0
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Toggle("Start an OpenAI proxy beside the gateway", isOn: Binding(
+                    get: { saved > 0 },
+                    set: { model.setProxyPort($0 ? (proxyNumber ?? 8081) : 0) }))
+                    .disabled(model.busy)
+                TextField("Port", text: $proxyPort).frame(width: 70).accessibilityLabel("Proxy port")
+                Button("Save port") { if let number = proxyNumber { model.setProxyPort(number) } }
+                    .disabled(model.busy || proxyNumber == nil || proxyNumber == saved || saved == 0)
+            }
+            Text("Point Chatbox at the proxy instead of the gateway: it keeps each chat in a conversation of the gateway, so " +
+                 "a long chat is compacted and not refused and going back to a chat is quick. It needs the gateway's " +
+                 "native socket, which gateways started from here have. It applies the next time a gateway is started from " +
+                 "here, and Stop stops both.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { if let port = model.settings?.proxyPort, port > 0 { proxyPort = String(port) } }
+        .onChange(of: model.settings?.proxyPort) { port in if let port, port > 0 { proxyPort = String(port) } }
     }
 
     private static let idleChoices: [(label: String, seconds: Int)] = [
@@ -96,7 +121,7 @@ struct GatewaySection: View {
         }
     }
 
-    private func runningRow(_ running: RunningGateway) -> some View {
+    @ViewBuilder private func runningRow(_ running: RunningGateway) -> some View {
         HStack {
             Circle().fill(.green).frame(width: 9, height: 9)
             Text("Running" + (running.url.map { " at \($0)/v1" } ?? "") + " (pid \(running.pid))")
@@ -110,7 +135,21 @@ struct GatewaySection: View {
             }
             Button("Stop") { model.stopGateway(installation.name) }
                 .disabled(model.busy)
-                .help("Stop the gateway and with it its engine; a conversation in progress is interrupted")
+                .help("Stop the gateway and with it its engine, and its proxy; a conversation in progress is interrupted")
+        }
+        if let proxy = model.runningProxy(installation.name) {
+            HStack {
+                Circle().fill(.green).frame(width: 9, height: 9)
+                Text("OpenAI proxy" + (proxy.url.map { " at \($0)/v1" } ?? "") + " (pid \(proxy.pid))")
+                    .textSelection(.enabled)
+                Spacer()
+                if let url = proxy.url {
+                    Button("Copy URL") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(url + "/v1", forType: .string)
+                    }
+                }
+            }
         }
     }
 

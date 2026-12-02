@@ -139,8 +139,19 @@ def settings_view(name, home=None):
                             for server in settings.BUILTIN},
             "tool_calls": state["display"]["tool_calls"],
             "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
-            "disk_quota_gib": state["disk"]["quota_gib"],
+            "disk_quota_gib": state["disk"]["quota_gib"], "proxy_port": state["proxy"]["port"],
             "environment": settings.environment(name, paths["moirae"], paths["moirai"])}
+
+
+def set_proxy_port(name, port, home=None):
+    """Sets the port of the OpenAI proxy started beside a gateway (0: none); it applies to the next gateway started."""
+    _paths(name, home)
+    return settings.set_proxy_port(name, port)
+
+
+def proxies(name, home=None):
+    """The OpenAI proxies running against installation `name`."""
+    return tools.proxies(name, _paths(name, home))
 
 
 def set_idle_suspend(name, seconds, home=None):
@@ -287,8 +298,10 @@ def gateway_models(name, home=None):
     return gateway.models(paths["moirae"], paths["moirai"], environment)
 
 
-def start_gateway(name, port=gateway.DEFAULT_PORT, host=gateway.DEFAULT_HOST, model=None, config=None, home=None):
-    """Starts a detached gateway on installation `name`, with its settings; see gateway.start."""
+def start_gateway(name, port=gateway.DEFAULT_PORT, host=gateway.DEFAULT_HOST, model=None, config=None, home=None,
+                  proxy_port=None):
+    """Starts a detached gateway on installation `name`, with its settings; see gateway.start. An OpenAI proxy starts
+    beside it on `proxy_port`, which is the installation's `[proxy] port` setting when it is None (0: none)."""
     paths, environment = _gateway_paths(name, home)
     running = gateways(name, home)
     if running:
@@ -301,18 +314,26 @@ def start_gateway(name, port=gateway.DEFAULT_PORT, host=gateway.DEFAULT_HOST, mo
         except disk.DiskError:
             pass
         environment = gateway_environment(name, home)    # the KV limit is what the quota leaves after the collection
-    started = gateway.start(name, paths["moirae"], paths["moirai"], environment, port, host, model, config)
+    saved = proxy_port is None
+    if saved:
+        proxy_port = settings.load(name)["proxy"]["port"]
+    started = gateway.start(name, paths["moirae"], paths["moirai"], environment, port, host, model, config,
+                            proxy_port=proxy_port or None, proxy_optional=saved)
     if collected and (collected["caches"] or collected["archived"]):
         started["disk"] = collected
     return started
 
 
 def stop_gateway(name, force=False, home=None):
-    """Stops the gateways of installation `name`; returns {"stopped": [pid...], "running": [pid...]}."""
+    """Stops the OpenAI proxies, then the gateways, of installation `name`; returns {"stopped": [pid...], "running":
+    [pid...]}."""
     running = gateways(name, home)
-    if not running:
+    fronts = proxies(name, home)
+    if not running and not fronts:
         raise gateway.GatewayError("no gateway is running against %s" % name)
-    return gateway.stop([item["pid"] for item in running], force=force)
+    stopped = gateway.stop([item["pid"] for item in fronts], force=force) if fronts else {"stopped": [], "running": []}
+    result = gateway.stop([item["pid"] for item in running], force=force) if running else {"stopped": [], "running": []}
+    return {"stopped": stopped["stopped"] + result["stopped"], "running": stopped["running"] + result["running"]}
 
 
 def gateway_log(name, lines=40, home=None):

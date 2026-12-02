@@ -64,6 +64,17 @@ def _port_of(command):
     return host, number
 
 
+def proxies(name, installation_paths):
+    """The OpenAI proxies running against installation `name`: [{"pid", "host", "port", "url"}], oldest first."""
+    found = procs.snapshot({name: installation_paths}, measure=False)[name]["roots"]
+    result = []
+    for node in sorted(_flatten(found), key=lambda n: n["pid"]):
+        if node["kind"] == "proxy":
+            host, port = _port_of(node["command"])
+            result.append({"pid": node["pid"], "host": host, "port": port, "url": "http://%s:%d" % (host, port)})
+    return result
+
+
 def _socket_of(command, moirai_root):
     """The native socket a gateway's command line says it serves, or None: `--socket PATH`, or `--socket` alone (the default,
     under its MOIRAI_PATH), else the configuration's `socket` (a path or "default")."""

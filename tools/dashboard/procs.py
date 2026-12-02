@@ -1,6 +1,7 @@
 """The processes of each installation, as trees, with the memory they hold.
 
-A gateway (`moirai` or `python -m moirai`) is the root of a tree: it starts an engine's session tools, input and
+A proxy (`moirai-proxy`, the OpenAI-compatible front of a gateway) is a root of its own, and so is a gateway (`moirai` or
+`python -m moirai`), the root of a tree: it starts an engine's session tools, input and
 output frontends and the backend, and its MCP servers. An engine started by hand has no gateway and is a root of its
 own. A process belongs to the installation whose MOIRAE_PATH it was started with (the default tree when it has none),
 or, for the engines, whose `session/` holds the `--session-id` they were given.
@@ -73,7 +74,7 @@ def footprints(pids):
 
 
 def kind_of(command):
-    """"gateway", "engine", "mcp" or "" for a command line."""
+    """"gateway", "proxy", "engine", "mcp" or "" for a command line."""
     words = command.split()
     if not words:
         return ""
@@ -88,8 +89,11 @@ def kind_of(command):
         # python -m moirai ..., or a script of the history and reflection MCP servers
         for index, word in enumerate(words[1:], 1):
             if word == "-m" and index + 1 < len(words):
-                return "gateway" if words[index + 1] == "moirai" else ""
+                module = words[index + 1]
+                return "gateway" if module == "moirai" else "proxy" if module in ("moirai.proxy", "moirai_proxy.proxy") else ""
             if not word.startswith("-"):
+                if os.path.basename(word) in ("moirai_proxy_main.py", "moirai-proxy"):    # what the installed launcher runs
+                    return "proxy"
                 return "mcp" if re.search(r"(history|reflection)_mcp", word) else ""
     return ""
 
@@ -122,7 +126,7 @@ def snapshot(installations, measure=True):
                 if match.group(1).upper() in ids:
                     name = installation
         if name is None:
-            environment = _environment(pid) if kind_of(command) in ("gateway", "mcp") else {}
+            environment = _environment(pid) if kind_of(command) in ("gateway", "proxy", "mcp") else {}
             path = environment.get("MOIRAE_PATH")
             if not path and environment.get("MYTH_OF_ER_HOME"):
                 path = environment["MYTH_OF_ER_HOME"].rstrip("/") + "/.moirae"    # the tree it takes without MOIRAE_PATH

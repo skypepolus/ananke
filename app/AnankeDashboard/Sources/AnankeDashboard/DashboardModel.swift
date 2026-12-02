@@ -166,6 +166,24 @@ final class DashboardModel: ObservableObject {
         return nil
     }
 
+    /// The OpenAI proxy running against `name`, read from the process list of the last refresh.
+    func runningProxy(_ name: String) -> RunningProxy? {
+        var stack = processes[name]?.roots ?? []
+        while let node = stack.popLast() {
+            if node.kind == "proxy" {
+                let words = (node.command ?? "").split(separator: " ").map(String.init)
+                func option(_ flag: String) -> String? {
+                    guard let index = words.firstIndex(of: flag), index + 1 < words.count else { return nil }
+                    return words[index + 1]
+                }
+                let url = option("--port").map { "http://\(option("--host") ?? "127.0.0.1"):\($0)" }
+                return RunningProxy(pid: node.pid, url: url)
+            }
+            stack += node.children
+        }
+        return nil
+    }
+
     func startGateway(_ name: String, model: String, port: Int) {
         var arguments = ["start", name, "--port", String(port)]
         if !model.isEmpty { arguments += ["--model", model] }
@@ -402,6 +420,18 @@ final class DashboardModel: ObservableObject {
         }
         loadModels()
         refresh(full: true)
+    }
+
+    // ---- the OpenAI proxy beside the gateway ----
+
+    /// The port of the proxy that the next gateway started from here gets beside it (0: none).
+    func setProxyPort(_ port: Int) {
+        guard let name = selection else { return }
+        change(["proxy", name, port == 0 ? "off" : String(port)],
+               done: port == 0 ? "no proxy beside the next gateway of \(name)" :
+                   "a proxy on port \(port) beside the next gateway of \(name)") { [weak self] in
+            self?.loadDetail()
+        }
     }
 
     // ---- stopping an idle model under memory pressure ----

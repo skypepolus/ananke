@@ -5,6 +5,7 @@ They live beside the sandbox registry, never in it (the registry reads only `~/.
     ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
                                             [memory] idle_suspend_seconds = 120   (absent: 60; 0: off)
                                             [disk] quota_gib = 200                (absent or 0: no quota; disk.py)
+                                            [proxy] port = 8081                   (absent or 0: no OpenAI proxy beside the gateway)
     ~/.ananke/settings/<name>.system.txt    the default system prompt (absent: none)
 
 `<name>` is `default` for the default installation or a sandbox's name. The gateways read them from their
@@ -92,12 +93,15 @@ def load(name):
     disk = data.get("disk")
     quota = disk.get("quota_gib") if isinstance(disk, dict) else 0
     idle = memory.get("idle_suspend_seconds") if isinstance(memory, dict) else None
+    section = data.get("proxy")
+    proxy = section.get("port") if isinstance(section, dict) else 0
     if type(idle) is not int or not 0 <= idle <= MAX_IDLE_SUSPEND:
         idle = DEFAULT_IDLE_SUSPEND    # not set, or not a usable number
     return {"managed": managed, "builtin_mcp": selection,
             "display": {"tool_calls": isinstance(display, dict) and display.get("tool_calls") is True},
             "memory": {"idle_suspend_seconds": idle},
-            "disk": {"quota_gib": quota if type(quota) in (int, float) and 0 < quota <= MAX_QUOTA_GIB else 0}}
+            "disk": {"quota_gib": quota if type(quota) in (int, float) and 0 < quota <= MAX_QUOTA_GIB else 0},
+            "proxy": {"port": proxy if type(proxy) is int and 1 <= proxy <= 65535 else 0}}
 
 
 def set_idle_suspend(name, seconds):
@@ -109,6 +113,17 @@ def set_idle_suspend(name, seconds):
     data["memory"] = {"idle_suspend_seconds": seconds}
     _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))
     return seconds
+
+
+def set_proxy_port(name, port):
+    """Sets the port of the OpenAI proxy that the dashboard starts beside a gateway (0: none). It applies to the next
+    gateway started from the dashboard."""
+    if type(port) is not int or not 0 <= port <= 65535:
+        raise SettingsError("the proxy port is a number from 1 to 65535, or 0 for no proxy")
+    data = _data(name)
+    data["proxy"] = {"port": port}
+    _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))
+    return port
 
 
 def set_quota(name, gib):
@@ -243,7 +258,7 @@ def summary(name):
     state = load(name)
     return {"prompt": has_prompt(name), "managed": state["managed"], "tool_calls": state["display"]["tool_calls"],
             "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
-            "disk_quota_gib": state["disk"]["quota_gib"],
+            "disk_quota_gib": state["disk"]["quota_gib"], "proxy_port": state["proxy"]["port"],
             "builtin_mcp": [server for server in BUILTIN if state["builtin_mcp"][server]]}
 
 

@@ -7,7 +7,7 @@ into a sandbox, a attach a sandbox, d detach, f forget, o export the selected in
 settings, l import an export into a new sandbox, p edit the default system prompt, m turn a built-in MCP server
 on or off, x show how to run a gateway by hand, u start a gateway for the selected installation (detached; it keeps running
 when the dashboard quits) and h stop it, s conversations (e edits the system prompt of one that no
-gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
+gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of an OpenAI proxy that u starts beside the gateway (h stops both), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
 t show or hide the realtime tool calls of the selected installation's gateway (a bearer token, if
 the gateway needs one, is read from $ANANKE_GATEWAY_TOKEN), n the models that can be installed (i installs one after
 you accept its license, k cancels), q quit.
@@ -286,9 +286,10 @@ def _settings_line(entry):
         else "not chosen (the configuration file decides)"
     idle = info.get("idle_suspend_seconds") or 0
     quota = info.get("disk_quota_gib") or 0
-    return "   system prompt: %s    built-in MCP: %s    tool calls: %s    idle suspend: %s    disk quota: %s" % (
+    return "   system prompt: %s    built-in MCP: %s    tool calls: %s    idle suspend: %s    disk quota: %s    proxy: %s" % (
         "set" if info.get("prompt") else "none", chosen, "shown" if info.get("tool_calls") else "hidden",
-        "%d s" % idle if idle else "off", "%g GiB" % quota if quota else "none")
+        "%d s" % idle if idle else "off", "%g GiB" % quota if quota else "none",
+        "port %d" % info["proxy_port"] if info.get("proxy_port") else "none")
 
 
 def _render_sessions(state, width, height):
@@ -386,7 +387,7 @@ def _render_main(state, width, height):
                 lines.append(("     nothing yet: the display shows calls made while it is open", "dim"))
     return _footer(state, width, height, lines,
                    (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t tools n models",
-                    " u start h stop z idle suspend b disk quota v approvals x run r auto i rate g refresh q quit"))
+                    " u start h stop w proxy z idle suspend b disk quota v approvals x run r auto i rate g refresh q quit"))
 
 
 def _prompt(screen, label, default=""):
@@ -487,10 +488,15 @@ def _act(state, screen, key):
             info = api.start_gateway(entry["name"], int(port), model=model, home=state.home)
             state.message = "gateway %s at %s/v1 (pid %d); log: %s" % (
                 "ready" if info["ready"] else "starting", info["url"], info["pid"], info["log"])
+            if info.get("proxy"):
+                state.message += "; proxy at %s/v1 (pid %d)" % (info["proxy"]["url"], info["proxy"]["pid"])
+            elif info.get("proxy_error"):
+                state.message += "; ! no proxy: %s" % info["proxy_error"]
             state.refresh(force=True)
         elif key == ord("h") and entry is not None:
             running = api.gateways(entry["name"], state.home)
-            if running and _confirm(screen, "stop the gateway at %s (pid %d)?" % (running[0]["url"], running[0]["pid"])):
+            if running and _confirm(screen, "stop the gateway at %s (pid %d)%s?" % (
+                    running[0]["url"], running[0]["pid"], " and its proxy" if api.proxies(entry["name"], state.home) else "")):
                 result = api.stop_gateway(entry["name"], home=state.home)
                 state.message = ("stopped the gateway" if not result["running"] else
                                  "! pid %s is still stopping; try again" % result["running"][0])
@@ -564,6 +570,13 @@ def _act(state, screen, key):
                 entry["name"], human(view["total"]), human(view["caches"]), view["archived"], quota,
                 "; collected when a gateway starts here, or run: ananke_dash.py disk %s --collect" % entry["name"]
                 if view["over"] else "")
+        elif key == ord("w") and entry is not None:
+            answer = _prompt(screen, "port of an OpenAI proxy to start beside the gateway (off for none):").lower()
+            if answer:
+                port = api.set_proxy_port(entry["name"], 0 if answer == "off" else int(answer), state.home)
+                state.read_scan()
+                state.message = ("no proxy will start beside the gateway of %s" % entry["name"] if not port else
+                                 "a proxy on port %d will start beside the next gateway of %s" % (port, entry["name"]))
         elif key == ord("v") and entry is not None:
             state.view, state.approval, state.message = "approvals", 0, ""
             _read_approvals(state)
@@ -676,7 +689,7 @@ def _act_session(state, screen):
 
 
 # The keys of the main view that _act handles; the loop in run() sends only these there (tests check the two agree).
-ACT_KEYS = tuple(ord(letter) for letter in "cadfpmxstnoluhzvb")
+ACT_KEYS = tuple(ord(letter) for letter in "cadfpmxstnoluhzvbw")
 
 
 def run(home=None):

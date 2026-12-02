@@ -51,6 +51,25 @@ http.server.HTTPServer((value("--host"), int(value("--port"))), Handler).serve_f
 ''' % sys.executable
 
 
+PROXY_STUB = '''#!%s
+import http.server, os, sys
+arguments = sys.argv[1:]
+def value(flag):
+    return arguments[arguments.index(flag) + 1]
+print("stub proxy", " ".join(arguments), flush=True)
+if os.environ.get("STUB_PROXY_CRASH"):
+    sys.exit(3)
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer((value("--host"), int(value("--port"))), Handler).serve_forever()
+''' % sys.executable
+
+
 def free_port():
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
@@ -71,6 +90,9 @@ class GatewayCase(HomeCase):
         program = self.moirai / "bin" / "moirai"
         program.write_text(STUB)
         program.chmod(0o755)
+        self.proxy_program = self.moirai / "bin" / "moirai-proxy"
+        self.proxy_program.write_text(PROXY_STUB)
+        self.proxy_program.chmod(0o755)
         self.started = []
         self.addCleanup(self.kill_started)
 
@@ -86,10 +108,19 @@ class GatewayCase(HomeCase):
         options.setdefault("port", free_port())
         info = api.start_gateway("default", home=self.home, **options)
         self.started.append(info["pid"])
+        if info.get("proxy"):
+            self.started.append(info["proxy"]["pid"])
         return info
 
     def reachable(self, port):
         return gateway._healthy("127.0.0.1", port)
+
+    def run_cli(self, *argv):
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out), mock.patch.object(api, "default_install", lambda home=None: {
+                "moirae": self.home / ".moirae", "moirai": self.moirai}):
+            code = cli.main(list(argv))
+        return code, out.getvalue()
 
 
 class StartStopTest(GatewayCase):
@@ -202,6 +233,106 @@ class StartStopTest(GatewayCase):
             api.start_gateway("box", home=self.home)
 
 
+class ProxyTest(GatewayCase):
+    def stop(self, info, *argv):
+        """Stops what `info` started. A stub gateway is a script, which the process list does not know as a gateway."""
+        with mock.patch.object(api, "gateways", return_value=[{"pid": info["pid"], "url": info["url"]}]):
+            return api.stop_gateway("default", home=self.home) if not argv else self.run_cli("stop", "default")
+
+    def test_a_proxy_starts_beside_the_gateway_on_the_port_asked_for_and_stops_with_it(self):
+        port, proxy = free_port(), free_port()
+        info = self.start(port=port, proxy_port=proxy)
+        self.assertTrue(info["ready"])
+        self.assertEqual((info["proxy"]["port"], info["proxy"]["ready"], info["proxy_error"]), (proxy, True, None))
+        self.assertTrue(self.reachable(proxy))
+        log = Path(info["proxy"]["log"]).read_text()
+        self.assertIn("--socket %s" % info["socket"], log, "in front of the gateway's native socket")
+        self.assertIn("--port %d" % proxy, log)
+        self.assertEqual(Path(info["proxy"]["log"]).name, "default.proxy.log")
+        self.assertEqual([item["pid"] for item in api.proxies("default", self.home)], [info["proxy"]["pid"]])
+        result = self.stop(info)
+        self.assertEqual(sorted(result["stopped"]), sorted([info["pid"], info["proxy"]["pid"]]))
+        self.assertEqual(result["running"], [])
+        self.assertFalse(self.reachable(proxy) or self.reachable(port))
+
+    def test_the_saved_port_is_used_unless_the_start_says_otherwise(self):
+        saved = free_port()
+        api.set_proxy_port("default", saved, self.home)
+        self.assertEqual(api.settings_view("default", self.home)["proxy_port"], saved)
+        info = self.start()
+        self.assertEqual(info["proxy"]["port"], saved)
+        self.stop(info)
+        info = self.start(proxy_port=0)
+        self.assertIsNone(info["proxy"], "--no-proxy beats what is saved")
+        self.stop(info)
+        with self.assertRaisesRegex(Exception, "from 1 to 65535"):
+            api.set_proxy_port("default", 70000, self.home)
+        self.assertEqual(api.set_proxy_port("default", 0, self.home), 0)
+        self.assertIsNone(self.start()["proxy"])
+
+    def test_a_proxy_that_was_asked_for_must_be_possible_and_one_that_is_only_saved_may_not_be(self):
+        taken = socket.socket()
+        taken.bind(("127.0.0.1", 0))
+        self.addCleanup(taken.close)
+        busy = taken.getsockname()[1]
+        for options, message in (({"proxy_port": busy}, "is in use"), ({"proxy_port": 70000}, "from 1 to 65535")):
+            with self.subTest(options=options), self.assertRaisesRegex(gateway.GatewayError, message):
+                self.start(**options)
+        self.assertEqual(api.gateways("default", self.home), [], "nothing was left running")
+        port = free_port()
+        with self.assertRaisesRegex(gateway.GatewayError, "cannot both listen"):
+            self.start(port=port, proxy_port=port)
+        self.proxy_program.unlink()
+        with self.assertRaisesRegex(gateway.GatewayError, "the proxy is not installed"):
+            self.start(proxy_port=free_port())
+        self.proxy_program.write_text(PROXY_STUB)
+        self.proxy_program.chmod(0o755)
+        api.set_proxy_port("default", busy, self.home)    # saved, and in use: the gateway starts without it
+        info = self.start()
+        self.assertTrue(info["ready"])
+        self.assertIsNone(info["proxy"])
+        self.assertIn("is in use", info["proxy_error"])
+
+    def test_a_proxy_that_stops_at_once_is_reported_and_leaves_the_gateway_running(self):
+        with mock.patch.dict(os.environ, {"STUB_PROXY_CRASH": "1"}):
+            info = self.start(proxy_port=free_port())
+        self.assertTrue(info["ready"])
+        self.assertIsNone(info["proxy"])
+        self.assertIn("the proxy stopped at once (exit 3)", info["proxy_error"])
+
+    def test_the_command_line_saves_a_port_starts_with_it_and_lists_it(self):
+        proxy = free_port()
+        code, out = self.run_cli("proxy", "default", str(proxy))
+        self.assertEqual(code, 0)
+        self.assertIn("port %d" % proxy, out)
+        code, out = self.run_cli("settings", "default")
+        self.assertIn("OpenAI proxy beside the gateway: on port %d" % proxy, out)
+        code, out = self.run_cli("start", "default", "--port", str(free_port()), "--json")
+        info = json.loads(out)
+        self.started += [info["pid"], info["proxy"]["pid"]]
+        self.assertEqual((code, info["proxy"]["port"]), (0, proxy))
+        code, out = self.run_cli("proxies", "default", "--json")
+        self.assertEqual([item["port"] for item in json.loads(out)], [proxy])
+        code, out = self.stop(info, "cli")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count(str(info["proxy"]["pid"])), 1, out)
+        code, out = self.run_cli("proxy", "default", "off")
+        self.assertIn("no proxy", out)
+        code, out = self.run_cli("proxies", "default")
+        self.assertIn("no proxy is running", out)
+
+
+class KindTest(unittest.TestCase):
+    def test_a_proxy_is_known_by_its_command_line(self):
+        from dashboard import procs
+        for command in ("/usr/bin/python3 /h/.moirai/lib/moirai-proxy/moirai_proxy_main.py --port 8081",
+                        "/usr/bin/python3 -m moirai.proxy --socket /s --port 8081",
+                        "python3.12 -m moirai_proxy.proxy --port 1"):
+            self.assertEqual(procs.kind_of(command), "proxy", command)
+        self.assertEqual(procs.kind_of("/usr/bin/python3 -m moirai --config c.json"), "gateway")
+        self.assertEqual(procs.kind_of("/usr/bin/python3 -m http.server"), "")
+
+
 class LogTest(GatewayCase):
     def test_tail_and_trimming(self):
         self.assertEqual(api.gateway_log("default", 5, self.home), "")
@@ -217,13 +348,6 @@ class LogTest(GatewayCase):
 
 
 class CommandLineTest(GatewayCase):
-    def run_cli(self, *argv):
-        out = io.StringIO()
-        with mock.patch("sys.stdout", out), mock.patch.object(api, "default_install", lambda home=None: {
-                "moirae": self.home / ".moirae", "moirai": self.moirai}):
-            code = cli.main(list(argv))
-        return code, out.getvalue()
-
     def test_start_log_models_and_stop(self):
         code, out = self.run_cli("gateway-models", "default")
         self.assertEqual((code, out), (0, "alpha  (default)\nbeta\n"))

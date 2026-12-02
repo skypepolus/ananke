@@ -1,4 +1,5 @@
-"""Following the tool calls a gateway publishes (GET /v1/moirai/events), for the terminal and the window.
+"""Following the tool calls a gateway publishes (its native `events.subscribe`, or GET /v1/moirai/events), for the terminal
+and the window.
 
 A gateway publishes `tool_call` and `tool_result` events while it runs a model's MCP tool calls and history searches
 (moirai/README.md, "Tool calls"). Nothing is recorded: what is shown is what arrives while the dashboard is
@@ -8,6 +9,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
 import shlex
 import socket
@@ -15,7 +17,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from . import procs
+from . import native, procs
 
 DEFAULT_PORT = 8080
 KEEP = 200
@@ -62,24 +64,65 @@ def _port_of(command):
     return host, number
 
 
+def _socket_of(command, moirai_root):
+    """The native socket a gateway's command line says it serves, or None: `--socket PATH`, or `--socket` alone (the default,
+    under its MOIRAI_PATH), else the configuration's `socket` (a path or "default")."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    value = None
+    for index, word in enumerate(words):
+        if word == "--socket":
+            following = words[index + 1] if index + 1 < len(words) else "-"
+            value = following if not following.startswith("-") else "default"
+        elif word == "--config" and value is None and index + 1 < len(words):
+            try:
+                with open(words[index + 1], encoding="utf-8") as source:
+                    value = json.load(source).get("socket")
+            except (OSError, ValueError, AttributeError):
+                pass
+    if not value:
+        return None
+    if value == "default":
+        return str(os.path.join(str(moirai_root), "run", "moirai.sock"))
+    return _expand(value)
+
+
+def _expand(path):
+    """`~/.moirai` and the like, as the gateway reads them: under the suite home when there is one."""
+    from . import suite
+    for tree in (".moirae", ".moirai", ".ananke"):
+        if path == "~/" + tree or path.startswith("~/" + tree + "/"):
+            return str(suite.tree(tree) / path[len("~/" + tree) + 1:])
+    return os.path.expanduser(path)
+
+
 def gateways(name, installation_paths):
-    """The gateways running against installation `name` (its paths: {"moirae", "moirai"}): [{"pid", "host",
-    "port", "url"}], oldest first."""
+    """The gateways running against installation `name` (its paths: {"moirae", "moirai"}): [{"pid", "host", "port", "url",
+    "socket", "target"}], oldest first. `url` is the HTTP address; `socket` the native socket the gateway serves, or None;
+    `target` what to follow and answer through: `unix:SOCKET` when there is one, else the URL."""
     found = procs.snapshot({name: installation_paths}, measure=False)[name]["roots"]
     result = []
     for node in sorted(_flatten(found), key=lambda n: n["pid"]):
         if node["kind"] != "gateway":
             continue
         host, port = _port_of(node["command"])
-        result.append({"pid": node["pid"], "host": host, "port": port, "url": "http://%s:%d" % (host, port)})
+        path = _socket_of(node["command"], installation_paths.get("moirai", ""))
+        url = "http://%s:%d" % (host, port)
+        result.append({"pid": node["pid"], "host": host, "port": port, "url": url, "socket": path,
+                       "target": native.PREFIX + path if path else url})
     return result
 
 
 def events_url(base, conversation=None):
+    """Where a gateway's events are, for `follow`: its HTTP stream, or `unix:PATH?conversation=ID` for a socket."""
+    if conversation and not re.fullmatch(r"[0-9A-Fa-f]{16}", conversation):
+        raise FeedError("a conversation ID is 16 hexadecimal digits")
+    if native.is_target(base):
+        return base.split("?")[0] + ("?conversation=" + conversation.upper() if conversation else "")
     url = base.rstrip("/") + "/v1/moirai/events"
     if conversation:
-        if not re.fullmatch(r"[0-9A-Fa-f]{16}", conversation):
-            raise FeedError("a conversation ID is 16 hexadecimal digits")
         url += "?conversation=" + conversation.upper()
     return url
 
@@ -109,7 +152,19 @@ def is_tool_event(event):
 
 def _base(url):
     """The gateway's own address from the URL of its event stream (or itself)."""
+    if native.is_target(url):
+        return url.split("?")[0]
     return url.split("/v1/moirai/", 1)[0].rstrip("/")
+
+
+def _native_call(base, request):
+    path = native.split(base)[0]
+    try:
+        return native.call(path, request)
+    except native.NativeError as error:
+        raise FeedError("the gateway answered %s: %s" % (error.code or "an error", error)) from None
+    except (OSError, ValueError) as error:
+        raise FeedError("cannot reach the gateway at %s: %s" % (path, error)) from None
 
 
 def _gateway_call(base, method, path, body=None, token=None, timeout=30.0):
@@ -136,6 +191,8 @@ def _gateway_call(base, method, path, body=None, token=None, timeout=30.0):
 def list_approvals(base, token=None):
     """The questions whether a client's tool call may run that wait for an answer: [{"id", "conversation", "tool",
     "summary", "detail", "can_suspend", ...}], oldest first."""
+    if native.is_target(base):
+        return _native_call(base, {"op": "approval.list"})["approvals"]
     return _gateway_call(base, "GET", "/v1/moirai/approvals", token=token)["approvals"]
 
 
@@ -149,6 +206,9 @@ def answer_approval(base, approval_id, decision, token=None, by="dashboard"):
         raise FeedError("an answer is approve, deny or suspend")
     if not re.fullmatch(r"[0-9A-Fa-f]{16}", approval_id or ""):
         raise FeedError("an approval ID is 16 hexadecimal digits")
+    if native.is_target(base):
+        return _native_call(base, {"op": "approval.decide", "id": approval_id.upper(), "decision": decision,
+                                   "by": by})["approval"]
     return _gateway_call(base, "POST", "/v1/moirai/approvals/" + approval_id.upper(),
                          {"decision": decision, "by": by}, token)
 
@@ -194,6 +254,12 @@ def follow(url, handler, token=None, stop=None, timeout=30.0, opened=None):
     `opened(response)` is called once the gateway has accepted the connection. The gateway sends a comment every 15
     seconds, so a silence longer than `timeout` is a dead connection.
     """
+    if native.is_target(url):
+        path, query = native.split(url)
+        conversation = query.partition("conversation=")[2] or None
+        for frame in native.events(path, conversation, opened, stop):
+            handler(frame.get("type", ""), {key: value for key, value in frame.items() if key != "event"})
+        return
     request = urllib.request.Request(url, headers={"Accept": "text/event-stream"})
     if token:
         request.add_header("Authorization", "Bearer " + token)
@@ -209,7 +275,7 @@ def follow(url, handler, token=None, stop=None, timeout=30.0, opened=None):
 def _abort(response):
     """Ends a read of `response` that another thread is blocked in: closing the file would not wake it, but shutting
     the socket down gives it end-of-file."""
-    sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+    sock = getattr(response, "sock", None) or getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
     if sock is None:
         return
     try:
@@ -286,6 +352,8 @@ class ToolFeed(threading.Thread):
             except urllib.error.HTTPError as error:
                 self.status = "refused: HTTP %d%s" % (error.code, " (a bearer token is needed)" if error.code in
                                                       (401, 403) else "")
+            except native.NativeError as error:
+                self.status = "refused: %s" % error
             except (OSError, ValueError, urllib.error.URLError) as error:
                 self.status = "not connected: %s" % getattr(error, "reason", error)
             self._response = None

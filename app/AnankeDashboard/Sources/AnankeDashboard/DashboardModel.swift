@@ -489,7 +489,7 @@ final class DashboardModel: ObservableObject {
         Task {
             let running = (try? await backend.gateways(name)) ?? []
             guard selection == name, settings?.toolCalls == true else { return }
-            guard let url = running.first?.url else {
+            guard let url = running.first.map({ $0.target ?? $0.url }) else {
                 stopFeed(status: "no gateway is running against \(name)")
                 return
             }
@@ -502,7 +502,46 @@ final class DashboardModel: ObservableObject {
         }
     }
 
+    /// One event of a gateway, as JSON: an approval is kept apart, a tool call or result is shown.
+    private func handle(_ payload: Data) {
+        if let asked = try? JSONDecoder().decode(ApprovalEvent.self, from: payload),
+           asked.type == "approval_request" || asked.type == "approval_decided" {
+            take(asked)
+            return
+        }
+        guard let event = try? JSONDecoder().decode(ToolEvent.self, from: payload),
+              event.type == "tool_call" || event.type == "tool_result" else { return }
+        toolEvents.append(event)
+        if toolEvents.count > 300 { toolEvents.removeFirst(toolEvents.count - 300) }
+    }
+
+    /// The events through the gateway's native socket (`unix:PATH`), where there is one.
+    private func followSocket(_ path: String, _ name: String) async {
+        while !Task.isCancelled {
+            do {
+                toolStatus = "connecting"
+                for try await item in NativeSocket.events(path: path) {
+                    switch item {
+                    case .subscribed:
+                        toolStatus = "connected"
+                        await loadApprovals(name)
+                    case .event(let payload):
+                        handle(payload)
+                    }
+                }
+                toolStatus = "disconnected"
+            } catch is CancellationError {
+                return
+            } catch {
+                if Task.isCancelled { return }
+                toolStatus = "not connected: \(error.localizedDescription)"
+            }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+    }
+
     private func follow(_ base: String, _ name: String) async {
+        if base.hasPrefix("unix:") { return await followSocket(String(base.dropFirst(5)), name) }
         let token = ProcessInfo.processInfo.environment["ANANKE_GATEWAY_TOKEN"]
         while !Task.isCancelled {
             do {
@@ -519,16 +558,7 @@ final class DashboardModel: ObservableObject {
                     toolStatus = "connected"
                     await loadApprovals(name)
                     for try await line in bytes.lines where line.hasPrefix("data:") {
-                        let payload = Data(line.dropFirst(5).trimmingCharacters(in: .whitespaces).utf8)
-                        if let asked = try? JSONDecoder().decode(ApprovalEvent.self, from: payload),
-                           asked.type == "approval_request" || asked.type == "approval_decided" {
-                            take(asked)
-                            continue
-                        }
-                        guard let event = try? JSONDecoder().decode(ToolEvent.self, from: payload),
-                              event.type == "tool_call" || event.type == "tool_result" else { continue }
-                        toolEvents.append(event)
-                        if toolEvents.count > 300 { toolEvents.removeFirst(toolEvents.count - 300) }
+                        handle(Data(line.dropFirst(5).trimmingCharacters(in: .whitespaces).utf8))
                     }
                     toolStatus = "disconnected"
                 }

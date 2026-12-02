@@ -167,9 +167,11 @@ struct DiskUsage: Codable, Hashable {
 struct GatewayInfo: Codable, Hashable {
     var pid: Int
     var url: String
+    var socket: String?    // the native socket the gateway serves, if it does
+    var target: String?    // what to follow it through: `unix:SOCKET` when there is a socket, else the URL
 }
 
-/// A `tool_call` or `tool_result` event of a gateway (GET /v1/moirai/events).
+/// A `tool_call` or `tool_result` event of a gateway (its native `events.subscribe`, or GET /v1/moirai/events).
 struct ToolEvent: Codable, Identifiable, Hashable {
     var type: String
     var sequence: Int

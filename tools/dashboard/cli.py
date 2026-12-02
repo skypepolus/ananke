@@ -273,7 +273,7 @@ def _follow_tools(args):
         running = api.gateways(args.name)
         if not running:
             raise registry.RegistryError("no gateway is running against %s (give --url to follow another)" % args.name)
-        url = running[0]["url"]
+        url = running[0]["target"]
     token = os.environ.get(args.token_env) if args.token_env else None
     if args.token_env and not token:
         raise settings.SettingsError("%s is not set" % args.token_env)
@@ -295,7 +295,7 @@ def _follow_tools(args):
         return 0
     except KeyboardInterrupt:
         return 0
-    except OSError as error:
+    except (OSError, tools.native.NativeError) as error:
         print("ananke_dash: cannot follow %s: %s" % (url, getattr(error, "reason", error)), file=sys.stderr)
         return 1
     return 0
@@ -453,14 +453,16 @@ def main(argv=None):
     running.add_argument("--json", action="store_true")
     follow = sub.add_parser("tools", help="follow the tool calls of a running gateway as they happen")
     follow.add_argument("name")
-    follow.add_argument("--url", help="the gateway's URL (default: the first running against the installation)")
+    follow.add_argument("--url", help="the gateway's URL, or unix:SOCKET (default: the first running against the "
+                        "installation, by its socket when it serves one)")
     follow.add_argument("--conversation", help="only this conversation")
     follow.add_argument("--token-env", metavar="VAR", help="the environment variable that holds the gateway's bearer token")
     follow.add_argument("--json", action="store_true", help="one JSON event per line")
     follow.add_argument("--count", type=int, default=0, help="stop after N events (default: until interrupted)")
     ask = sub.add_parser("approvals", help="the questions a client asks whether its tool calls may run, and the answers")
     ask.add_argument("name")
-    ask.add_argument("--url", help="the gateway's URL (default: the first running against the installation)")
+    ask.add_argument("--url", help="the gateway's URL, or unix:SOCKET (default: the first running against the "
+                        "installation, by its socket when it serves one)")
     ask.add_argument("--token-env", metavar="VAR", help="the environment variable that holds the gateway's bearer token")
     ask.add_argument("--json", action="store_true")
     answer = ask.add_mutually_exclusive_group()
@@ -605,7 +607,8 @@ def main(argv=None):
                 print(json.dumps(found, indent=1))
             else:
                 for item in found:
-                    print("pid %d  %s" % (item["pid"], item["url"]))
+                    print("pid %d  %s%s" % (item["pid"], item["url"],
+                                            "  socket %s" % item["socket"] if item["socket"] else ""))
                 if not found:
                     print("no gateway is running against %s" % args.name)
         elif args.command == "tools":

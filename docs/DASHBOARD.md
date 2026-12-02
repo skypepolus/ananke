@@ -56,7 +56,7 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `display NAME on\|off` | the realtime tool-call display option |
 | `idle-suspend NAME SECONDS\|off` | stop a Qwen model that has waited this long for its client's tool results when memory is short (see "Starting a gateway") |
 | `disk NAME [--quota GIB\|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]` | the disk quota of an installation: show what it keeps, set the quota, bring it under the quota, list or restore archived conversations (see "Disk quota") |
-| `gateways NAME [--json]` | the gateways running against an installation, with their URLs |
+| `gateways NAME [--json]` | the gateways running against an installation, with their URLs and sockets |
 | `tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]` | follow a gateway's tool calls as they happen |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
 | `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
@@ -102,7 +102,9 @@ attached sandbox can run one. Starting:
    your own instead);
 2. refuses when a gateway already runs against the installation, when the port is in use (the window proposes the first
    free port from 8080) or when `moirai --check-config` rejects the configuration;
-3. starts `moirai --config FILE --host H --port N` detached (its own session, no terminal), in the installation's
+3. starts `moirai --config FILE --host H --port N --socket` detached (`--socket` serves the native protocol on
+   `<MOIRAI_PATH>/run/moirai.sock`, where `moirai-chat` and the dashboard find it; it is left out when that path would
+   exceed the 103 bytes a Unix socket holds, or your own configuration names a socket) (its own session, no terminal), in the installation's
    environment: its `MOIRAE_PATH` and `MOIRAI_PATH`, the settings chosen in the dashboard (default system prompt,
    built-in MCP servers) and `ANANKE_CHAT_TEMPLATES`, which points at this checkout's `chat_templates.json` (a gateway
    otherwise looks for it relative to the directory it runs in; a value you set yourself is kept);
@@ -231,14 +233,17 @@ Settings and Conversations tabs do the same, with a field for the prompt and a c
 
 ## Realtime tool calls (phase 3)
 
-Both gateways publish a `tool_call` and a `tool_result` event on `GET /v1/moirai/events` for every MCP tool call and
+Both gateways publish a `tool_call` and a `tool_result` event, on their native socket (`events.subscribe`) and on
+`GET /v1/moirai/events`, for every MCP tool call and
 history search of a model (moirai/README.md, "Tool calls"). The display is an option, kept per installation in
 `~/.ananke/settings/<name>.toml` (`[display] tool_calls = true`, which `display NAME on` sets and neither gateway
 reads). While it is on and a gateway runs against the installation, the dashboard holds one connection to that
-gateway's stream and lists the calls: the terminal under the processes (`t` switches it), the window in its Tool calls
+gateway's stream and lists the calls (through its native socket when it serves one, else over HTTP; the questions of
+"approvals" travel the same way): the terminal under the processes (`t` switches it), the window in its Tool calls
 tab. With it off nothing connects. `tools NAME` does the same on a command line and `gateways NAME` shows how the
 gateway is found: from `--host` and `--port` of the process, else the `host` and `port` of its configuration file
-(8080 when neither is given).
+(8080 when neither is given), and its socket from `--socket [PATH]` (no PATH: `<MOIRAI_PATH>/run/moirai.sock`), else the
+`socket` of its configuration. `--url` of `tools` and `approvals` also takes `unix:SOCKET`.
 
 A line is the clock time, the call's number and the tool; the call shows its arguments, the result its outcome
 (`ok` or `FAIL`), the seconds it took and the result's text, each cut to 2,000 bytes:

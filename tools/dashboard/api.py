@@ -226,7 +226,7 @@ def _gateway_url(name, url, home):
     running = gateways(name, home)
     if not running:
         raise registry.RegistryError("no gateway is running against %s (give --url to use another)" % name)
-    return running[0]["url"]
+    return running[0]["target"]
 
 
 def approvals(name, url=None, token=None, home=None):
@@ -244,7 +244,7 @@ def tool_feed(name, token=None, home=None):
     running = gateways(name, home)
     if not running:
         raise registry.RegistryError("no gateway is running against %s" % name)
-    feed = tools.ToolFeed(running[0]["url"], token)
+    feed = tools.ToolFeed(running[0]["target"], token)
     feed.start()
     return feed
 

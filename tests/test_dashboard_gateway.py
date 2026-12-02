@@ -121,12 +121,22 @@ class StartStopTest(GatewayCase):
         log = Path(info["log"]).read_text()
         self.assertIn("--port %d" % info["port"], log)
         self.assertIn("MOIRAI_PATH=%s" % self.moirai, log)      # the environment of the installation
+        self.assertEqual(info["socket"], str(self.moirai / "run" / "moirai.sock"))
+        self.assertIn("--socket", log.split("--port %d" % info["port"], 1)[1].split("\n", 1)[0])    # the native socket too
         self.assertIn("catalog=%s" % (Path(__file__).resolve().parents[1] / "chat_templates.json"), log)    # found from any directory
         self.assertEqual(stat.S_IMODE(Path(info["log"]).stat().st_mode), 0o600)
         self.assertEqual(os.getsid(info["pid"]), info["pid"])    # its own session: it outlives the dashboard
         result = gateway.stop([info["pid"]])
         self.assertEqual(result, {"stopped": [info["pid"]], "running": []})
         self.assertFalse(self.reachable(info["port"]))
+
+    def test_the_native_socket_is_the_default_one_unless_it_cannot_be_or_the_configuration_names_one(self):
+        config = Path(self.moirai) / "c.json"
+        config.write_text("{}")
+        self.assertEqual(gateway._socket_for("/m/.moirai", config), "/m/.moirai/run/moirai.sock")
+        self.assertIsNone(gateway._socket_for("/m/" + "d" * 100, config), "a path the engines could not bind")
+        config.write_text(json.dumps({"socket": "/elsewhere/g.sock"}))
+        self.assertIsNone(gateway._socket_for("/m/.moirai", config))
 
     @mock.patch.dict(os.environ, {"STUB_QWEN": "1"})
     def test_the_configuration_carries_the_idle_suspend_for_qwen_models_only(self):

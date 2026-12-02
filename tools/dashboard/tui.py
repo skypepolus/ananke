@@ -94,7 +94,7 @@ class State:
                 running = api.gateways(entry["name"], self.home)
             except (registry.RegistryError, OSError):
                 running = []
-            wanted = running[0]["url"] if running else None
+            wanted = running[0]["target"] if running else None
             self.feed_note = "" if running else "no gateway is running against %s" % entry["name"]
         else:
             self.feed_note = ""

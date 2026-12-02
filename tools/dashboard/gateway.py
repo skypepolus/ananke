@@ -135,6 +135,22 @@ def port_free(host, port):
         probe.close()
 
 
+SOCKET_LIMIT = 103    # a Unix socket path may hold this many characters on macOS
+
+
+def _socket_for(moirai_root, config):
+    """The native socket a gateway started for `config` serves: the default one under `moirai_root`, so that the dashboard,
+    `moirai-chat` and the proxy find it. None when the path would be too long to bind, or the configuration names its own."""
+    try:
+        with open(config, encoding="utf-8") as source:
+            if json.load(source).get("socket"):
+                return None
+    except (OSError, ValueError, AttributeError):
+        pass
+    path = os.path.join(str(moirai_root), "run", "moirai.sock")
+    return path if len(path) <= SOCKET_LIMIT else None
+
+
 def _healthy(host, port):
     try:
         with urllib.request.urlopen("http://%s:%d/health" % (host if ":" not in host else "[%s]" % host, port),
@@ -170,7 +186,7 @@ def start(name, moirae_root, moirai_root, environment, port=DEFAULT_PORT, host=D
           wait=20.0):
     """Starts a gateway for installation `name`, detached, and waits until it answers /health (or `wait` seconds).
 
-    `environment` is the full process environment. Returns {"pid", "host", "port", "url", "config", "log", "ready"}.
+    `environment` is the full process environment. Returns {"pid", "host", "port", "url", "socket" (the native socket, or None), "config", "log", "ready"}.
     """
     if not isinstance(port, int) or not 1 <= port <= 65535:
         raise GatewayError("the port is a number from 1 to 65535")
@@ -188,16 +204,18 @@ def start(name, moirae_root, moirai_root, environment, port=DEFAULT_PORT, host=D
         config = make_config(name, moirae_root, moirai_root, environment, model)
     if not port_free(host, port):
         raise GatewayError("port %d on %s is in use (another gateway, perhaps); choose another port" % (port, host))
+    sock = _socket_for(moirai_root, config)
     checked = _run([str(binary), "--config", str(config), "--check-config"], environment)
     if checked.returncode != 0:
         raise GatewayError(_first_line(checked.stderr) or _first_line(checked.stdout) or "the configuration is refused")
 
     descriptor, log = _open_log(name)
     try:
-        os.write(descriptor, ("\n--- %s: %s --config %s --host %s --port %d\n" % (
-            time.strftime("%Y-%m-%d %H:%M:%S"), binary, config, host, port)).encode("utf-8"))
-        process = subprocess.Popen([str(binary), "--config", str(config), "--host", host, "--port", str(port)],
-                                   env=environment, stdin=subprocess.DEVNULL, stdout=descriptor, stderr=descriptor,
+        arguments = [str(binary), "--config", str(config), "--host", host, "--port", str(port)]
+        if sock:
+            arguments.append("--socket")    # the default path, which is `sock`
+        os.write(descriptor, ("\n--- %s: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), " ".join(arguments))).encode("utf-8"))
+        process = subprocess.Popen(arguments, env=environment, stdin=subprocess.DEVNULL, stdout=descriptor, stderr=descriptor,
                                    start_new_session=True)
     except OSError as error:
         raise GatewayError("cannot start %s: %s" % (binary, error))
@@ -214,7 +232,7 @@ def start(name, moirae_root, moirai_root, environment, port=DEFAULT_PORT, host=D
             ready = True
             break
         time.sleep(0.2)
-    return {"pid": process.pid, "host": host, "port": port, "url": "http://%s:%d" % (host, port),
+    return {"pid": process.pid, "host": host, "port": port, "url": "http://%s:%d" % (host, port), "socket": sock,
             "config": str(config), "log": str(log), "ready": ready}
 
 

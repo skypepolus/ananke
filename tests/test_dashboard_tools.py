@@ -117,6 +117,146 @@ class StreamTest(unittest.TestCase):
             tools.events_url("http://h:1", "nope")
 
 
+class NativeServer:
+    """A gateway's native socket, as far as the dashboard uses it: the questions, answers and the event stream."""
+
+    def __init__(self, directory, events=(), asked=None):
+        import socket as sockets
+        import struct
+        self.sockets, self.struct = sockets, struct
+        self.path = os.path.join(directory, "g.sock")
+        self.events = list(events)
+        self.approval = dict(asked or ASKED, state="pending")
+        self.requests = []
+        self.server = sockets.socket(sockets.AF_UNIX, sockets.SOCK_STREAM)
+        self.server.bind(self.path)
+        self.server.listen(8)
+        self.closing = False
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while not self.closing:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def send(self, conn, frame):
+        body = json.dumps(frame).encode()
+        conn.sendall(self.struct.pack(">I", len(body)) + body)
+
+    def serve(self, conn):
+        try:
+            length = self.struct.unpack(">I", conn.recv(4))[0]
+            request = json.loads(conn.recv(length))
+            self.requests.append(request)
+            if request["op"] == "approval.list":
+                self.send(conn, {"ok": True, "approvals": [self.approval] if self.approval["state"] == "pending" else []})
+            elif request["op"] == "approval.decide":
+                if self.approval["state"] != "pending":
+                    self.send(conn, {"ok": False, "error": {"code": "conflict", "message": "already " + self.approval["state"],
+                                                             "approval": self.approval}})
+                else:
+                    state = {"approve": "approved", "deny": "denied"}.get(request["decision"], request["decision"])
+                    self.approval = dict(self.approval, state=state, by=request.get("by"))
+                    self.send(conn, {"ok": True, "approval": self.approval})
+            elif request["op"] == "events.subscribe":
+                self.send(conn, {"event": "subscribed"})
+                for event in self.events:
+                    self.send(conn, dict(event, event="gateway"))
+                conn.recv(1)    # until the client goes away
+        except (OSError, ValueError, self.struct.error):
+            pass
+        finally:
+            conn.close()
+
+    def close(self):
+        self.closing = True
+        self.server.close()
+
+
+class NativeToolsTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.directory = tempfile.TemporaryDirectory(prefix="ad-")
+        self.addCleanup(self.directory.cleanup)
+        patcher = mock.patch.object(tools, "RETRY_SECONDS", 0.05)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def server(self, **options):
+        server = NativeServer(self.directory.name, **options)
+        self.addCleanup(server.close)
+        return server, "unix:" + server.path
+
+    def test_the_socket_comes_from_the_command_or_the_configuration(self):
+        root = "/m/.moirai"
+        self.assertIsNone(tools._socket_of("/x/moirai --config /nowhere.json --port 9", root))
+        self.assertEqual(tools._socket_of("moirai --socket /s/g.sock --port 9", root), "/s/g.sock")
+        self.assertEqual(tools._socket_of("moirai --port 9 --socket", root), "/m/.moirai/run/moirai.sock")
+        self.assertEqual(tools._socket_of("moirai --socket --port 9", root), "/m/.moirai/run/moirai.sock")
+        path = os.path.join(self.directory.name, "c.json")
+        for value, expected in (("default", "/m/.moirai/run/moirai.sock"), ("/c/g.sock", "/c/g.sock"), (None, None)):
+            Path(path).write_text(json.dumps({"socket": value} if value else {}))
+            self.assertEqual(tools._socket_of("moirai --config %s" % path, root), expected)
+        with mock.patch.dict(os.environ, {"MYTH_OF_ER_HOME": "/h"}):
+            self.assertEqual(tools._socket_of("moirai --socket ~/.moirai/run/x.sock", root), "/h/.moirai/run/x.sock")
+
+    def test_events_url_of_a_socket(self):
+        self.assertEqual(tools.events_url("unix:/s/g.sock"), "unix:/s/g.sock")
+        self.assertEqual(tools.events_url("unix:/s/g.sock", "abcdef0123456789"), "unix:/s/g.sock?conversation=ABCDEF0123456789")
+
+    def test_the_questions_are_listed_and_answered_through_the_socket(self):
+        server, target = self.server()
+        self.assertEqual(tools.list_approvals(target), [server.approval])
+        done = tools.answer_approval(target, ASKED["id"].lower(), "suspend")
+        self.assertEqual((done["state"], done["by"]), ("suspend", "dashboard"))
+        self.assertEqual(server.requests[-1]["id"], ASKED["id"])
+        with self.assertRaisesRegex(tools.FeedError, "conflict: already suspend"):
+            tools.answer_approval(target, ASKED["id"], "deny")
+        with self.assertRaisesRegex(tools.FeedError, "cannot reach"):
+            tools.list_approvals("unix:" + os.path.join(self.directory.name, "nobody.sock"))
+
+    def test_the_feed_follows_the_socket(self):
+        later = dict(ASKED, id="00000000000000B2", type="approval_request", approval="00000000000000B2", sequence=1,
+                     time="2026-11-30T13:40:02-06:00")
+        server, target = self.server(events=[CALL, RESULT, later,
+                                             {"type": "compaction_progress", "sequence": 4, "conversation": "A" * 16,
+                                              "phase": "summarizing"}])
+        feed = tools.ToolFeed(target)
+        feed.start()
+        self.addCleanup(feed.stop)
+        self.assertTrue(wait_for(lambda: len(feed.snapshot()[0]) == 3))
+        self.assertEqual(feed.snapshot()[1], "connected")
+        self.assertEqual([event["type"] for event in feed.snapshot()[0]], ["tool_call", "tool_result", "approval_request"])
+        self.assertNotIn("event", feed.snapshot()[0][0], "the frame's own marker is not part of the event")
+        self.assertEqual(sorted(item["id"] for item in feed.pending()), [ASKED["id"], "00000000000000B2"])
+        self.assertEqual(len(feed.compacting()), 1)
+        feed.stop()
+        feed.join(5)
+        self.assertFalse(feed.is_alive(), "stopping wakes the reader")
+
+    def test_the_feed_says_when_there_is_no_socket(self):
+        feed = tools.ToolFeed("unix:" + os.path.join(self.directory.name, "nobody.sock"))
+        feed.start()
+        self.addCleanup(feed.stop)
+        self.assertTrue(wait_for(lambda: feed.snapshot()[1].startswith("not connected")))
+
+    def test_the_command_line_lists_answers_and_follows_through_the_socket(self):
+        server, target = self.server(events=[CALL, RESULT])
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out):
+            self.assertEqual(cli.main(["approvals", "default", "--url", target]), 0)
+            self.assertEqual(cli.main(["approvals", "default", "--url", target, "--approve", ASKED["id"]]), 0)
+        self.assertIn("00000000000000A1 run_command run: make test", out.getvalue())
+        self.assertIn("00000000000000A1: approved", out.getvalue())
+        out = io.StringIO()
+        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(cli.main(["tools", "default", "--url", target, "--json", "--count", "2"]), 0)
+        self.assertEqual([json.loads(line)["type"] for line in out.getvalue().splitlines()], ["tool_call", "tool_result"])
+
+
 class FeedTest(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.object(tools, "RETRY_SECONDS", 0.05)
@@ -269,11 +409,11 @@ class TuiToolsTest(HomeCase):
                 self.stopped = True
 
         with mock.patch.object(tui.tools, "ToolFeed", Feed), \
-                mock.patch.object(api, "gateways", return_value=[{"url": "http://127.0.0.1:9"}]):
+                mock.patch.object(api, "gateways", return_value=[{"url": "http://127.0.0.1:9", "target": "http://127.0.0.1:9"}]):
             state.sync_feed()
             state.sync_feed()
             self.assertEqual([f.url for f in started], ["http://127.0.0.1:9"])      # one connection, not two
-            with mock.patch.object(api, "gateways", return_value=[{"url": "http://127.0.0.1:10"}]):
+            with mock.patch.object(api, "gateways", return_value=[{"url": "http://127.0.0.1:10", "target": "http://127.0.0.1:10"}]):
                 state.sync_feed()
             self.assertTrue(started[0].stopped)
             self.assertEqual(started[1].url, "http://127.0.0.1:10")
@@ -425,7 +565,7 @@ class ApprovalTest(HomeCase):
     def test_the_terminal_view_lists_and_answers(self):
         from dashboard import registry
         server_url = self.server.url
-        with mock.patch.object(api, "gateways", return_value=[{"url": server_url}]):
+        with mock.patch.object(api, "gateways", return_value=[{"url": server_url, "target": server_url}]):
             state = tui.State(self.root)
             state.scan = api.snapshot(self.root, with_processes=False)
             state.selected = 0

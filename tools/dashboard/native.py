@@ -1,7 +1,7 @@
 """A gateway's native protocol (moirai/NATIVE_PROTOCOL.md) from the dashboard's side: frames over its Unix socket.
 
-A gateway that serves a socket is named by a target, `unix:PATH` (with `?conversation=ID` to filter its events), where an
-HTTP gateway is `http://HOST:PORT`. Length-prefixed JSON, one exchange per connection; standard library only.
+A gateway is named by a target, `unix:PATH` (with `?conversation=ID` to filter its events). Length-prefixed JSON, one
+exchange per connection; standard library only.
 """
 from __future__ import annotations
 

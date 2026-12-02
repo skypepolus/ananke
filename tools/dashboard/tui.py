@@ -7,9 +7,8 @@ into a sandbox, a attach a sandbox, d detach, f forget, o export the selected in
 settings, l import an export into a new sandbox, p edit the default system prompt, m turn a built-in MCP server
 on or off, x show how to run a gateway by hand, u start a gateway for the selected installation (detached; it keeps running
 when the dashboard quits) and h stop it, s conversations (e edits the system prompt of one that no
-gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of an OpenAI proxy that u starts beside the gateway (h stops both), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
-t show or hide the realtime tool calls of the selected installation's gateway (a bearer token, if
-the gateway needs one, is read from $ANANKE_GATEWAY_TOKEN), n the models that can be installed (i installs one after
+gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of the OpenAI proxy that u starts beside the gateway (8080 unless set; off for none; h stops both), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
+t show or hide the realtime tool calls of the selected installation's gateway (followed through its native socket), n the models that can be installed (i installs one after
 you accept its license, k cancels), q quit.
 """
 from __future__ import annotations
@@ -104,7 +103,7 @@ class State:
             self.feed = None
             self.feed_url = wanted
             if wanted:
-                self.feed = tools.ToolFeed(wanted, os.environ.get("ANANKE_GATEWAY_TOKEN"))
+                self.feed = tools.ToolFeed(wanted)
                 self.feed.start()
 
     def close(self):
@@ -184,7 +183,7 @@ def _read_approvals(state):
     """Reads the questions waiting at the selected installation's gateway into the state."""
     entry = state.current()
     try:
-        state.approvals = api.approvals(entry["name"], token=os.environ.get("ANANKE_GATEWAY_TOKEN"), home=state.home)
+        state.approvals = api.approvals(entry["name"], home=state.home)
         state.approval = max(0, min(state.approval, len(state.approvals) - 1))
     except (registry.RegistryError, tools.FeedError) as error:
         state.approvals = []
@@ -196,8 +195,7 @@ def _answer_approval(state, decision):
     """Answers the selected question (approve, deny or suspend) and reads the list again."""
     item = state.approvals[state.approval]
     try:
-        done = api.answer_approval(state.current()["name"], item["id"], decision,
-                                   token=os.environ.get("ANANKE_GATEWAY_TOKEN"), home=state.home)
+        done = api.answer_approval(state.current()["name"], item["id"], decision, home=state.home)
         state.message = "%s: %s" % (done["id"], done["state"])
     except (registry.RegistryError, tools.FeedError) as error:
         state.message = "! %s" % error
@@ -481,13 +479,12 @@ def _act(state, screen, key):
             model = _prompt(screen, "default model (%s):" % ", ".join(available["models"][:3]
                                                                       + (["..."] if len(available["models"]) > 3 else [])),
                             available["default"])
-            port = _prompt(screen, "port (%d):" % gatewaying.DEFAULT_PORT, str(gatewaying.DEFAULT_PORT))
             state.message = "starting the gateway (this can take a few seconds)..."
             screen.addstr(screen.getmaxyx()[0] - 3, 1, _fit(state.message, screen.getmaxyx()[1] - 2))
             screen.refresh()
-            info = api.start_gateway(entry["name"], int(port), model=model, home=state.home)
-            state.message = "gateway %s at %s/v1 (pid %d); log: %s" % (
-                "ready" if info["ready"] else "starting", info["url"], info["pid"], info["log"])
+            info = api.start_gateway(entry["name"], model, home=state.home)
+            state.message = "gateway %s on socket %s (pid %d); log: %s" % (
+                "ready" if info["ready"] else "starting", info["socket"], info["pid"], info["log"])
             if info.get("proxy"):
                 state.message += "; proxy at %s/v1 (pid %d)" % (info["proxy"]["url"], info["proxy"]["pid"])
             elif info.get("proxy_error"):
@@ -495,8 +492,8 @@ def _act(state, screen, key):
             state.refresh(force=True)
         elif key == ord("h") and entry is not None:
             running = api.gateways(entry["name"], state.home)
-            if running and _confirm(screen, "stop the gateway at %s (pid %d)%s?" % (
-                    running[0]["url"], running[0]["pid"], " and its proxy" if api.proxies(entry["name"], state.home) else "")):
+            if running and _confirm(screen, "stop the gateway on %s (pid %d)%s?" % (
+                    running[0]["socket"], running[0]["pid"], " and its proxy" if api.proxies(entry["name"], state.home) else "")):
                 result = api.stop_gateway(entry["name"], home=state.home)
                 state.message = ("stopped the gateway" if not result["running"] else
                                  "! pid %s is still stopping; try again" % result["running"][0])
@@ -571,7 +568,7 @@ def _act(state, screen, key):
                 "; collected when a gateway starts here, or run: ananke_dash.py disk %s --collect" % entry["name"]
                 if view["over"] else "")
         elif key == ord("w") and entry is not None:
-            answer = _prompt(screen, "port of an OpenAI proxy to start beside the gateway (off for none):").lower()
+            answer = _prompt(screen, "port of the OpenAI proxy that u starts beside the gateway (off for none):").lower()
             if answer:
                 port = api.set_proxy_port(entry["name"], 0 if answer == "off" else int(answer), state.home)
                 state.read_scan()

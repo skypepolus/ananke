@@ -15,7 +15,7 @@ from dashboard import api, cli, gateway, registry, settings, tui  # noqa: E402
 from test_dashboard import HomeCase, make_installation  # noqa: E402
 
 STUB = '''#!%s
-import json, os, signal, sys, http.server
+import json, os, signal, socket, struct, sys
 arguments = sys.argv[1:]
 def value(flag):
     return arguments[arguments.index(flag) + 1]
@@ -40,14 +40,28 @@ if os.environ.get("STUB_CRASH"):
     sys.exit(3)
 if os.environ.get("STUB_IGNORE_TERM"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b'{"status":"ok"}')
-    def log_message(self, *a):
-        pass
-http.server.HTTPServer((value("--host"), int(value("--port"))), Handler).serve_forever()
+def frames(connection):
+    header = connection.recv(4)
+    if len(header) < 4:
+        return None
+    body = b""
+    while len(body) < struct.unpack(">I", header)[0]:
+        body += connection.recv(65536)
+    return json.loads(body)
+path = value("--socket")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+if os.path.exists(path):
+    os.unlink(path)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(path)
+server.listen(8)
+while True:
+    connection, _ = server.accept()
+    request = frames(connection)
+    reply = {"ok": True, "v": 1, "ready": True} if request else {"ok": False}
+    body = json.dumps(reply).encode()
+    connection.sendall(struct.pack(">I", len(body)) + body)
+    connection.close()
 ''' % sys.executable
 
 
@@ -93,6 +107,7 @@ class GatewayCase(HomeCase):
         self.proxy_program = self.moirai / "bin" / "moirai-proxy"
         self.proxy_program.write_text(PROXY_STUB)
         self.proxy_program.chmod(0o755)
+        api.set_proxy_port("default", 0, self.home)    # no proxy unless a test asks for one (the default is 8080)
         self.started = []
         self.addCleanup(self.kill_started)
 
@@ -105,7 +120,6 @@ class GatewayCase(HomeCase):
                 pass
 
     def start(self, **options):
-        options.setdefault("port", free_port())
         info = api.start_gateway("default", home=self.home, **options)
         self.started.append(info["pid"])
         if info.get("proxy"):
@@ -114,6 +128,9 @@ class GatewayCase(HomeCase):
 
     def reachable(self, port):
         return gateway._healthy("127.0.0.1", port)
+
+    def answers(self, info):
+        return gateway._answers(info["socket"])
 
     def run_cli(self, *argv):
         out = io.StringIO()
@@ -127,13 +144,7 @@ class StartStopTest(GatewayCase):
     def test_models_come_from_discovery(self):
         found = api.gateway_models("default", self.home)
         self.assertEqual((found["default"], found["models"]), ("alpha", ["alpha", "beta"]))
-        taken = socket.socket()
-        taken.bind(("127.0.0.1", 0))
-        self.addCleanup(taken.close)
-        busy = taken.getsockname()[1]
-        self.assertEqual(gateway.suggest_port(start=busy), busy + 1 if gateway.port_free("127.0.0.1", busy + 1)
-                         else gateway.suggest_port(start=busy))
-        self.assertNotEqual(gateway.suggest_port(start=busy), busy)
+        self.assertNotIn("port", found)
         with mock.patch.dict(os.environ, {"STUB_NO_MODELS": "1"}):
             with self.assertRaisesRegex(gateway.GatewayError, "no installed models"):
                 api.gateway_models("default", self.home)
@@ -144,30 +155,35 @@ class StartStopTest(GatewayCase):
     def test_start_runs_a_detached_gateway_with_the_installations_settings_then_stops_it(self):
         info = self.start(model="beta")
         self.assertTrue(info["ready"])
-        self.assertTrue(self.reachable(info["port"]))
+        self.assertTrue(self.answers(info))
+        self.assertEqual(sorted(info), ["config", "log", "pid", "proxy", "proxy_error", "ready", "socket"])
         config = json.loads(Path(info["config"]).read_text())
         self.assertEqual(config["default_model"], "beta")
         self.assertEqual(stat.S_IMODE(Path(info["config"]).stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(Path(info["config"]).parent.stat().st_mode), 0o700)
         log = Path(info["log"]).read_text()
-        self.assertIn("--port %d" % info["port"], log)
+        self.assertNotIn("--port", log)
+        self.assertNotIn("--host", log)
         self.assertIn("MOIRAI_PATH=%s" % self.moirai, log)      # the environment of the installation
         self.assertEqual(info["socket"], str(self.moirai / "run" / "moirai.sock"))
-        self.assertIn("--socket", log.split("--port %d" % info["port"], 1)[1].split("\n", 1)[0])    # the native socket too
+        self.assertIn("--socket %s" % info["socket"], log)
         self.assertIn("catalog=%s" % (Path(__file__).resolve().parents[1] / "chat_templates.json"), log)    # found from any directory
         self.assertEqual(stat.S_IMODE(Path(info["log"]).stat().st_mode), 0o600)
         self.assertEqual(os.getsid(info["pid"]), info["pid"])    # its own session: it outlives the dashboard
         result = gateway.stop([info["pid"]])
         self.assertEqual(result, {"stopped": [info["pid"]], "running": []})
-        self.assertFalse(self.reachable(info["port"]))
+        self.assertFalse(self.answers(info))
 
-    def test_the_native_socket_is_the_default_one_unless_it_cannot_be_or_the_configuration_names_one(self):
+    def test_the_native_socket_is_the_default_one_unless_the_configuration_names_one_or_the_path_is_too_long(self):
         config = Path(self.moirai) / "c.json"
         config.write_text("{}")
-        self.assertEqual(gateway._socket_for("/m/.moirai", config), "/m/.moirai/run/moirai.sock")
-        self.assertIsNone(gateway._socket_for("/m/" + "d" * 100, config), "a path the engines could not bind")
+        self.assertEqual(gateway.socket_for("/m/.moirai", config), "/m/.moirai/run/moirai.sock")
+        with self.assertRaisesRegex(gateway.GatewayError, "too long"):
+            gateway.socket_for("/m/" + "d" * 100, config)
         config.write_text(json.dumps({"socket": "/elsewhere/g.sock"}))
-        self.assertIsNone(gateway._socket_for("/m/.moirai", config))
+        self.assertEqual(gateway.socket_for("/m/.moirai", config), "/elsewhere/g.sock")
+        config.write_text(json.dumps({"socket": "default"}))
+        self.assertEqual(gateway.socket_for("/m/.moirai", config), "/m/.moirai/run/moirai.sock")
 
     @mock.patch.dict(os.environ, {"STUB_QWEN": "1"})
     def test_the_configuration_carries_the_idle_suspend_for_qwen_models_only(self):
@@ -191,13 +207,6 @@ class StartStopTest(GatewayCase):
     def test_refusals_leave_nothing_running(self):
         with self.assertRaisesRegex(gateway.GatewayError, "not installed here"):
             self.start(model="gamma")
-        with self.assertRaisesRegex(gateway.GatewayError, "1 to 65535"):
-            self.start(port=70000)
-        taken = socket.socket()
-        taken.bind(("127.0.0.1", 0))
-        self.addCleanup(taken.close)
-        with self.assertRaisesRegex(gateway.GatewayError, "in use"):
-            self.start(port=taken.getsockname()[1])
         with mock.patch.dict(os.environ, {"STUB_BAD_CONFIG": "1"}):
             with self.assertRaisesRegex(gateway.GatewayError, "missing or non-executable"):
                 self.start()
@@ -207,7 +216,7 @@ class StartStopTest(GatewayCase):
         self.assertEqual(self.started, [])
 
     def test_a_second_start_is_refused_while_one_runs(self):
-        with mock.patch.object(api, "gateways", return_value=[{"pid": 7, "url": "http://127.0.0.1:1"}]):
+        with mock.patch.object(api, "gateways", return_value=[{"pid": 7, "socket": "/s", "target": "unix:/s"}]):
             with self.assertRaisesRegex(gateway.GatewayError, "already runs"):
                 self.start()
             with mock.patch.object(gateway, "stop", return_value={"stopped": [7], "running": []}) as stopped:
@@ -236,12 +245,12 @@ class StartStopTest(GatewayCase):
 class ProxyTest(GatewayCase):
     def stop(self, info, *argv):
         """Stops what `info` started. A stub gateway is a script, which the process list does not know as a gateway."""
-        with mock.patch.object(api, "gateways", return_value=[{"pid": info["pid"], "url": info["url"]}]):
+        with mock.patch.object(api, "gateways", return_value=[{"pid": info["pid"], "socket": info["socket"], "target": "unix:" + info["socket"]}]):
             return api.stop_gateway("default", home=self.home) if not argv else self.run_cli("stop", "default")
 
     def test_a_proxy_starts_beside_the_gateway_on_the_port_asked_for_and_stops_with_it(self):
-        port, proxy = free_port(), free_port()
-        info = self.start(port=port, proxy_port=proxy)
+        proxy = free_port()
+        info = self.start(proxy_port=proxy)
         self.assertTrue(info["ready"])
         self.assertEqual((info["proxy"]["port"], info["proxy"]["ready"], info["proxy_error"]), (proxy, True, None))
         self.assertTrue(self.reachable(proxy))
@@ -253,20 +262,28 @@ class ProxyTest(GatewayCase):
         result = self.stop(info)
         self.assertEqual(sorted(result["stopped"]), sorted([info["pid"], info["proxy"]["pid"]]))
         self.assertEqual(result["running"], [])
-        self.assertFalse(self.reachable(proxy) or self.reachable(port))
+        self.assertFalse(self.reachable(proxy) or self.answers(info))
+
+    def test_the_port_is_8080_until_one_is_saved_and_zero_is_the_choice_of_none(self):
+        self.assertEqual(settings.DEFAULT_PROXY_PORT, 8080)
+        (settings.toml_path("default")).unlink(missing_ok=True)
+        self.assertEqual(api.settings_view("default", self.home)["proxy_port"], 8080)
+        self.assertEqual(api.set_proxy_port("default", 0, self.home), 0)
+        self.assertEqual(api.settings_view("default", self.home)["proxy_port"], 0)
+        self.assertEqual(api.set_proxy_port("default", 9000, self.home), 9000)
+        self.assertEqual(api.settings_view("default", self.home)["proxy_port"], 9000)
+        with self.assertRaisesRegex(Exception, "from 1 to 65535"):
+            api.set_proxy_port("default", 70000, self.home)
 
     def test_the_saved_port_is_used_unless_the_start_says_otherwise(self):
         saved = free_port()
         api.set_proxy_port("default", saved, self.home)
-        self.assertEqual(api.settings_view("default", self.home)["proxy_port"], saved)
         info = self.start()
         self.assertEqual(info["proxy"]["port"], saved)
         self.stop(info)
         info = self.start(proxy_port=0)
         self.assertIsNone(info["proxy"], "--no-proxy beats what is saved")
         self.stop(info)
-        with self.assertRaisesRegex(Exception, "from 1 to 65535"):
-            api.set_proxy_port("default", 70000, self.home)
         self.assertEqual(api.set_proxy_port("default", 0, self.home), 0)
         self.assertIsNone(self.start()["proxy"])
 
@@ -279,9 +296,6 @@ class ProxyTest(GatewayCase):
             with self.subTest(options=options), self.assertRaisesRegex(gateway.GatewayError, message):
                 self.start(**options)
         self.assertEqual(api.gateways("default", self.home), [], "nothing was left running")
-        port = free_port()
-        with self.assertRaisesRegex(gateway.GatewayError, "cannot both listen"):
-            self.start(port=port, proxy_port=port)
         self.proxy_program.unlink()
         with self.assertRaisesRegex(gateway.GatewayError, "the proxy is not installed"):
             self.start(proxy_port=free_port())
@@ -307,7 +321,7 @@ class ProxyTest(GatewayCase):
         self.assertIn("port %d" % proxy, out)
         code, out = self.run_cli("settings", "default")
         self.assertIn("OpenAI proxy beside the gateway: on port %d" % proxy, out)
-        code, out = self.run_cli("start", "default", "--port", str(free_port()), "--json")
+        code, out = self.run_cli("start", "default", "--json")
         info = json.loads(out)
         self.started += [info["pid"], info["proxy"]["pid"]]
         self.assertEqual((code, info["proxy"]["port"]), (0, proxy))
@@ -352,15 +366,15 @@ class CommandLineTest(GatewayCase):
         code, out = self.run_cli("gateway-models", "default")
         self.assertEqual((code, out), (0, "alpha  (default)\nbeta\n"))
         code, out = self.run_cli("gateway-models", "default", "--json")
-        self.assertGreaterEqual(json.loads(out)["port"], 8080)
-        port = free_port()
-        code, out = self.run_cli("start", "default", "--port", str(port), "--json")
+        self.assertNotIn("port", json.loads(out))
+        code, out = self.run_cli("start", "default", "--json")
         info = json.loads(out)
         self.started.append(info["pid"])
-        self.assertEqual((code, info["ready"], info["url"]), (0, True, "http://127.0.0.1:%d" % port))
+        self.assertEqual((code, info["ready"], info["socket"]), (0, True, str(self.moirai / "run" / "moirai.sock")))
         code, out = self.run_cli("log", "default", "--lines", "2")
         self.assertIn("stub gateway", out)
-        with mock.patch.object(api, "gateways", return_value=[{"pid": info["pid"], "url": info["url"]}]):
+        with mock.patch.object(api, "gateways", return_value=[{"pid": info["pid"], "socket": info["socket"],
+                                                              "target": "unix:" + info["socket"]}]):
             code, out = self.run_cli("stop", "default")
         self.assertEqual((code, out), (0, "stopped pid %d\n" % info["pid"]))
         code, _ = self.run_cli("stop", "default")
@@ -377,13 +391,13 @@ class TuiTest(GatewayCase):
     def test_u_starts_and_h_stops(self):
         state, screen = self.state(), mock.MagicMock()
         screen.getmaxyx.return_value = (24, 100)
-        answers = iter(["beta", str(free_port())])
+        answers = iter(["beta"])
         with mock.patch.object(tui, "_prompt", lambda screen, label, default="": next(answers) or default):
             tui._act(state, screen, ord("u"))
-        self.assertIn("gateway ready at http://127.0.0.1:", state.message)
+        self.assertIn("gateway ready on socket %s" % (self.moirai / "run" / "moirai.sock"), state.message)
         pid = int(state.message.split("pid ")[1].split(")")[0])
         self.started.append(pid)
-        running = [{"pid": pid, "url": "http://127.0.0.1:1"}]
+        running = [{"pid": pid, "socket": "/s", "target": "unix:/s"}]
         with mock.patch.object(api, "gateways", return_value=running), mock.patch.object(tui, "_confirm", return_value=True):
             tui._act(state, screen, ord("h"))
         self.assertEqual(state.message, "stopped the gateway")

@@ -158,8 +158,7 @@ final class DashboardModel: ObservableObject {
                     guard let index = words.firstIndex(of: flag), index + 1 < words.count else { return nil }
                     return words[index + 1]
                 }
-                let url = option("--port").map { "http://\(option("--host") ?? "127.0.0.1"):\($0)" }
-                return RunningGateway(pid: node.pid, url: url)
+                return RunningGateway(pid: node.pid, socket: option("--socket"))
             }
             stack += node.children
         }
@@ -184,10 +183,10 @@ final class DashboardModel: ObservableObject {
         return nil
     }
 
-    func startGateway(_ name: String, model: String, port: Int) {
-        var arguments = ["start", name, "--port", String(port)]
+    func startGateway(_ name: String, model: String) {
+        var arguments = ["start", name]
         if !model.isEmpty { arguments += ["--model", model] }
-        perform(arguments, done: "gateway started on port \(port)") { [weak self] in self?.loadGatewayLog(name) }
+        perform(arguments, done: "gateway started") { [weak self] in self?.loadGatewayLog(name) }
     }
 
     func stopGateway(_ name: String) {
@@ -519,7 +518,7 @@ final class DashboardModel: ObservableObject {
         Task {
             let running = (try? await backend.gateways(name)) ?? []
             guard selection == name, settings?.toolCalls == true else { return }
-            guard let url = running.first.map({ $0.target ?? $0.url }) else {
+            guard let url = running.first.flatMap({ $0.target }) else {
                 stopFeed(status: "no gateway is running against \(name)")
                 return
             }
@@ -571,34 +570,7 @@ final class DashboardModel: ObservableObject {
     }
 
     private func follow(_ base: String, _ name: String) async {
-        if base.hasPrefix("unix:") { return await followSocket(String(base.dropFirst(5)), name) }
-        let token = ProcessInfo.processInfo.environment["ANANKE_GATEWAY_TOKEN"]
-        while !Task.isCancelled {
-            do {
-                toolStatus = "connecting"
-                guard let url = URL(string: base + "/v1/moirai/events") else { return }
-                var request = URLRequest(url: url, timeoutInterval: 60)    // the gateway sends a comment every 15 s
-                request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-                let (bytes, response) = try await URLSession.shared.bytes(for: request)
-                if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                    toolStatus = "refused: HTTP \(http.statusCode)" + (http.statusCode == 401 || http.statusCode == 403
-                        ? " (set ANANKE_GATEWAY_TOKEN to the gateway's bearer token)" : "")
-                } else {
-                    toolStatus = "connected"
-                    await loadApprovals(name)
-                    for try await line in bytes.lines where line.hasPrefix("data:") {
-                        handle(Data(line.dropFirst(5).trimmingCharacters(in: .whitespaces).utf8))
-                    }
-                    toolStatus = "disconnected"
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                if Task.isCancelled { return }
-                toolStatus = "not connected: \(error.localizedDescription)"
-            }
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-        }
+        guard base.hasPrefix("unix:") else { return }
+        await followSocket(String(base.dropFirst(5)), name)
     }
 }

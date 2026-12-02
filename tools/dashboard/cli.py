@@ -14,17 +14,17 @@
     python3 tools/ananke_dash.py sessions NAME [--json] [--limit N]
     python3 tools/ananke_dash.py session-prompt NAME ID get|set|clear [--file F | --text T]
     python3 tools/ananke_dash.py display NAME on|off
-    python3 tools/ananke_dash.py approvals NAME [--approve ID | --deny ID | --suspend ID] [--url URL] [--token-env VAR]
+    python3 tools/ananke_dash.py approvals NAME [--approve ID | --deny ID | --suspend ID] [--url unix:SOCKET]
     python3 tools/ananke_dash.py idle-suspend NAME SECONDS|off
     python3 tools/ananke_dash.py disk NAME [--quota GIB|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]
     python3 tools/ananke_dash.py gateways NAME [--json]
-    python3 tools/ananke_dash.py start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--proxy-port N | --no-proxy] [--json]
+    python3 tools/ananke_dash.py start NAME [--host ADDR] [--model ID] [--config FILE] [--proxy-port N | --no-proxy] [--json]
     python3 tools/ananke_dash.py proxy NAME PORT|off
     python3 tools/ananke_dash.py proxies NAME [--json]
     python3 tools/ananke_dash.py stop NAME [--force]
     python3 tools/ananke_dash.py log NAME [--lines N]
     python3 tools/ananke_dash.py gateway-models NAME [--json]
-    python3 tools/ananke_dash.py tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]
+    python3 tools/ananke_dash.py tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]
     python3 tools/ananke_dash.py models [NAME] [--json]
     python3 tools/ananke_dash.py preflight NAME MODEL [--precision P]... [--force] [--json]
     python3 tools/ananke_dash.py install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force]
@@ -244,17 +244,13 @@ def _install(args):
 
 def _approvals(args):
     """Lists the pending questions of a gateway's clients, or answers one."""
-    import os
-    token = os.environ.get(args.token_env) if args.token_env else None
-    if args.token_env and not token:
-        raise settings.SettingsError("%s is not set" % args.token_env)
     chosen = [(decision, ident) for decision, ident in (("approve", args.approve), ("deny", args.deny),
                                                           ("suspend", args.suspend)) if ident]
     if chosen:
-        entry = api.answer_approval(args.name, chosen[0][1], chosen[0][0], args.url, token)
+        entry = api.answer_approval(args.name, chosen[0][1], chosen[0][0], args.url)
         print(json.dumps(entry) if args.json else "%s: %s" % (entry["id"], entry["state"]))
         return 0
-    found = api.approvals(args.name, args.url, token)
+    found = api.approvals(args.name, args.url)
     if args.json:
         print(json.dumps(found, indent=1))
         return 0
@@ -270,7 +266,6 @@ def _approvals(args):
 
 def _follow_tools(args):
     """Prints a gateway's tool calls as they arrive, until interrupted (or --count events)."""
-    import os
     from . import tools
     url = args.url
     if not url:
@@ -278,9 +273,6 @@ def _follow_tools(args):
         if not running:
             raise registry.RegistryError("no gateway is running against %s (give --url to follow another)" % args.name)
         url = running[0]["target"]
-    token = os.environ.get(args.token_env) if args.token_env else None
-    if args.token_env and not token:
-        raise settings.SettingsError("%s is not set" % args.token_env)
     seen = [0]
 
     def show(name, event):
@@ -293,14 +285,14 @@ def _follow_tools(args):
             raise StopIteration
 
     try:
-        tools.follow(tools.events_url(url, args.conversation), show, token,
-                     opened=lambda response: print("following %s" % url, file=sys.stderr, flush=True))
+        tools.follow(tools.events_target(url, args.conversation), show,
+                     opened=lambda exchange: print("following %s" % url, file=sys.stderr, flush=True))
     except StopIteration:
         return 0
     except KeyboardInterrupt:
         return 0
-    except (OSError, tools.native.NativeError) as error:
-        print("ananke_dash: cannot follow %s: %s" % (url, getattr(error, "reason", error)), file=sys.stderr)
+    except (OSError, ValueError, tools.native.NativeError, tools.FeedError) as error:
+        print("ananke_dash: cannot follow %s: %s" % (url, error), file=sys.stderr)
         return 1
     return 0
 
@@ -395,13 +387,13 @@ def main(argv=None):
     sub.add_parser("tui", help="the terminal dashboard")
     start = sub.add_parser("start", help="start a gateway (moirai) for an installation, with its settings")
     start.add_argument("name")
-    start.add_argument("--port", type=int, default=gatewaying.DEFAULT_PORT)
-    start.add_argument("--host", default=gatewaying.DEFAULT_HOST)
+    start.add_argument("--host", default=gatewaying.DEFAULT_HOST, help="the address the OpenAI proxy listens on (the "
+                       "gateway itself has no network listener)")
     start.add_argument("--model", help="the default model ID (see gateway-models); the first installed by default")
     start.add_argument("--config", help="use this configuration instead of one made from the installed models")
     front = start.add_mutually_exclusive_group()
-    front.add_argument("--proxy-port", type=int, metavar="N", help="also start the OpenAI proxy (moirai-proxy) on this port "
-                       "(default: the port saved with `proxy NAME PORT`, if any)")
+    front.add_argument("--proxy-port", type=int, metavar="N", help="start the OpenAI proxy (moirai-proxy) on this port "
+                       "(default: the port saved with `proxy NAME PORT`, else 8080)")
     front.add_argument("--no-proxy", action="store_true", help="start no proxy, whatever is saved")
     start.add_argument("--json", action="store_true")
     proxy = sub.add_parser("proxy", help="save the port of the OpenAI proxy started beside this installation's gateway")
@@ -467,17 +459,15 @@ def main(argv=None):
     running.add_argument("--json", action="store_true")
     follow = sub.add_parser("tools", help="follow the tool calls of a running gateway as they happen")
     follow.add_argument("name")
-    follow.add_argument("--url", help="the gateway's URL, or unix:SOCKET (default: the first running against the "
-                        "installation, by its socket when it serves one)")
+    follow.add_argument("--url", help="the gateway's socket, unix:PATH (default: the first gateway running against the "
+                        "installation)")
     follow.add_argument("--conversation", help="only this conversation")
-    follow.add_argument("--token-env", metavar="VAR", help="the environment variable that holds the gateway's bearer token")
     follow.add_argument("--json", action="store_true", help="one JSON event per line")
     follow.add_argument("--count", type=int, default=0, help="stop after N events (default: until interrupted)")
     ask = sub.add_parser("approvals", help="the questions a client asks whether its tool calls may run, and the answers")
     ask.add_argument("name")
-    ask.add_argument("--url", help="the gateway's URL, or unix:SOCKET (default: the first running against the "
-                        "installation, by its socket when it serves one)")
-    ask.add_argument("--token-env", metavar="VAR", help="the environment variable that holds the gateway's bearer token")
+    ask.add_argument("--url", help="the gateway's socket, unix:PATH (default: the first gateway running against the "
+                     "installation)")
     ask.add_argument("--json", action="store_true")
     answer = ask.add_mutually_exclusive_group()
     answer.add_argument("--approve", metavar="ID", help="let the call run")
@@ -540,13 +530,13 @@ def main(argv=None):
         elif args.command == "forget":
             print(json.dumps(api.forget_sandbox(args.name).to_dict()))
         elif args.command == "start":
-            info = api.start_gateway(args.name, args.port, args.host, args.model, args.config,
-                                     proxy_port=0 if args.no_proxy else args.proxy_port)
+            info = api.start_gateway(args.name, args.model, args.config, proxy_port=0 if args.no_proxy else args.proxy_port,
+                                     host=args.host)
             if args.json:
                 print(json.dumps(info))
             else:
-                print("gateway %s at %s/v1 (pid %d, log %s)" % ("ready" if info["ready"] else "starting", info["url"],
-                                                                 info["pid"], info["log"]))
+                print("gateway %s on socket %s (pid %d, log %s)" % ("ready" if info["ready"] else "starting", info["socket"],
+                                                                     info["pid"], info["log"]))
                 if info["proxy"]:
                     print("proxy %s at %s/v1 (pid %d, log %s)" % ("ready" if info["proxy"]["ready"] else "starting",
                                                                    info["proxy"]["url"], info["proxy"]["pid"],
@@ -642,8 +632,7 @@ def main(argv=None):
                 print(json.dumps(found, indent=1))
             else:
                 for item in found:
-                    print("pid %d  %s%s" % (item["pid"], item["url"],
-                                            "  socket %s" % item["socket"] if item["socket"] else ""))
+                    print("pid %d  %s" % (item["pid"], item["target"]))
                 if not found:
                     print("no gateway is running against %s" % args.name)
         elif args.command == "tools":

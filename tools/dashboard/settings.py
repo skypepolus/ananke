@@ -5,7 +5,7 @@ They live beside the sandbox registry, never in it (the registry reads only `~/.
     ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
                                             [memory] idle_suspend_seconds = 120   (absent: 60; 0: off)
                                             [disk] quota_gib = 200                (absent or 0: no quota; disk.py)
-                                            [proxy] port = 8081                   (absent or 0: no OpenAI proxy beside the gateway)
+                                            [proxy] port = 8081                   (absent: 8080; 0: no OpenAI proxy beside the gateway)
     ~/.ananke/settings/<name>.system.txt    the default system prompt (absent: none)
 
 `<name>` is `default` for the default installation or a sandbox's name. The gateways read them from their
@@ -29,6 +29,7 @@ MAX_IDLE_SUSPEND = 24 * 60 * 60
 # (the gateway checks the pressure itself). A resume is cheap now that the engine keeps a checkpoint of its state and
 # its KV cache (moirae/README.md), so it is on unless the person turns it off.
 DEFAULT_IDLE_SUSPEND = 60
+DEFAULT_PROXY_PORT = 8080
 MAX_QUOTA_GIB = 1_000_000
 DEFAULT = "default"
 # The chat-template catalog a gateway needs; it only looks for it beside a checkout, from the directory it runs in.
@@ -78,8 +79,9 @@ def _data(name):
 
 def load(name):
     """{"managed": bool, "builtin_mcp": {server: bool}, "display": {"tool_calls": bool}, "memory":
-    {"idle_suspend_seconds": int}}; `managed` is whether the MCP selection was ever saved. The idle suspend is
-    DEFAULT_IDLE_SUSPEND seconds until it is set; 0 is off."""
+    {"idle_suspend_seconds": int}, "disk": {"quota_gib": number}, "proxy": {"port": int}}; `managed` is whether the MCP
+    selection was ever saved. The idle suspend is DEFAULT_IDLE_SUSPEND seconds until it is set; 0 is off. The proxy port
+    is DEFAULT_PROXY_PORT until it is set; 0 is none."""
     selection = {server: False for server in BUILTIN}
     managed = False
     data = _data(name)
@@ -94,14 +96,16 @@ def load(name):
     quota = disk.get("quota_gib") if isinstance(disk, dict) else 0
     idle = memory.get("idle_suspend_seconds") if isinstance(memory, dict) else None
     section = data.get("proxy")
-    proxy = section.get("port") if isinstance(section, dict) else 0
+    proxy = section.get("port") if isinstance(section, dict) else None
+    if type(proxy) is not int or not 0 <= proxy <= 65535:
+        proxy = DEFAULT_PROXY_PORT    # not set, or not a usable port; an explicit 0 is the choice of none
     if type(idle) is not int or not 0 <= idle <= MAX_IDLE_SUSPEND:
         idle = DEFAULT_IDLE_SUSPEND    # not set, or not a usable number
     return {"managed": managed, "builtin_mcp": selection,
             "display": {"tool_calls": isinstance(display, dict) and display.get("tool_calls") is True},
             "memory": {"idle_suspend_seconds": idle},
             "disk": {"quota_gib": quota if type(quota) in (int, float) and 0 < quota <= MAX_QUOTA_GIB else 0},
-            "proxy": {"port": proxy if type(proxy) is int and 1 <= proxy <= 65535 else 0}}
+            "proxy": {"port": proxy}}
 
 
 def set_idle_suspend(name, seconds):
@@ -116,8 +120,8 @@ def set_idle_suspend(name, seconds):
 
 
 def set_proxy_port(name, port):
-    """Sets the port of the OpenAI proxy that the dashboard starts beside a gateway (0: none). It applies to the next
-    gateway started from the dashboard."""
+    """Sets the port of the OpenAI proxy that the dashboard starts beside a gateway (0: none, written out so that it is
+    not the default, 8080, that an absent setting means). It applies to the next gateway started from the dashboard."""
     if type(port) is not int or not 0 <= port <= 65535:
         raise SettingsError("the proxy port is a number from 1 to 65535, or 0 for no proxy")
     data = _data(name)

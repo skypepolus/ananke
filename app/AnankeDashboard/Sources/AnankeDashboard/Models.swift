@@ -138,7 +138,7 @@ func shellQuote(_ text: String) -> String {
 /// where it listens (a configuration file does).
 struct RunningGateway: Hashable {
     var pid: Int
-    var url: String?
+    var socket: String?    // the native socket it serves; a gateway has no HTTP address
 }
 
 /// An OpenAI proxy the dashboard sees running against an installation.
@@ -151,7 +151,6 @@ struct RunningProxy: Hashable {
 struct GatewayModels: Codable, Hashable {
     var `default`: String
     var models: [String]
-    var port: Int?    // the first free port from 8080
 }
 
 /// `ananke_dash.py disk NAME --json`: what the installation keeps on disk against its quota.
@@ -174,12 +173,11 @@ struct DiskUsage: Codable, Hashable {
 
 struct GatewayInfo: Codable, Hashable {
     var pid: Int
-    var url: String
-    var socket: String?    // the native socket the gateway serves, if it does
-    var target: String?    // what to follow it through: `unix:SOCKET` when there is a socket, else the URL
+    var socket: String?    // the native socket the gateway serves
+    var target: String?    // what to follow it through: `unix:SOCKET`
 }
 
-/// A `tool_call` or `tool_result` event of a gateway (its native `events.subscribe`, or GET /v1/moirai/events).
+/// A `tool_call` or `tool_result` event of a gateway (its native `events.subscribe`).
 struct ToolEvent: Codable, Identifiable, Hashable {
     var type: String
     var sequence: Int

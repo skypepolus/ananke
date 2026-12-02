@@ -50,7 +50,7 @@ struct ToolsTab: View {
             }
             Text("Connects to the gateway running against this installation and lists each MCP tool call and history " +
                  "search as it starts and ends. Only calls made while this is open are shown; the full record is in the " +
-                 "conversation. A gateway that needs a bearer token is read from ANANKE_GATEWAY_TOKEN.")
+                 "conversation.")
                 .font(.callout).foregroundStyle(.secondary)
             if !model.approvals.isEmpty { approvalsBox }
             if !installation.isLive {

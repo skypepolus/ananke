@@ -49,17 +49,17 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `run NAME -- COMMAND...` | run a command (a gateway) in that environment |
 | `proxy NAME PORT\|off` | save the port of the OpenAI proxy that `start` starts beside the gateway (see "Starting a gateway") |
 | `proxies NAME [--json]` | the OpenAI proxies running against an installation |
-| `start NAME [--port N] [--host ADDR] [--model ID] [--config FILE] [--proxy-port N \| --no-proxy] [--json]` | start a detached gateway for the installation, with its settings (see "Starting a gateway") |
+| `start NAME [--host ADDR] [--model ID] [--config FILE] [--proxy-port N \| --no-proxy] [--json]` | start a detached gateway for the installation, with its settings (see "Starting a gateway") |
 | `stop NAME [--force]` | stop the installation's gateway (SIGTERM, which lets it shut its engines down; `--force` kills one that has not stopped in 30 s) |
 | `log NAME [--lines N]` | the end of the log of the gateway the dashboard started |
-| `gateway-models NAME [--json]` | the models a gateway on the installation could serve, and the first free port from 8080 |
+| `gateway-models NAME [--json]` | the models a gateway on the installation could serve |
 | `sessions NAME [--json] [--limit N]` | the newest conversations and which can be edited |
 | `session-prompt NAME ID get\|set\|clear [--file F \| --text T]` | the system prompt of one conversation |
 | `display NAME on\|off` | the realtime tool-call display option |
 | `idle-suspend NAME SECONDS\|off` | stop a Qwen model that has waited this long for its client's tool results when memory is short (see "Starting a gateway") |
 | `disk NAME [--quota GIB\|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]` | the disk quota of an installation: show what it keeps, set the quota, bring it under the quota, list or restore archived conversations (see "Disk quota") |
-| `gateways NAME [--json]` | the gateways running against an installation, with their URLs and sockets |
-| `tools NAME [--url URL] [--conversation ID] [--token-env VAR] [--json] [--count N]` | follow a gateway's tool calls as they happen |
+| `gateways NAME [--json]` | the gateways running against an installation, with their sockets (`{pid, socket, target}`) |
+| `tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]` | follow a gateway's tool calls as they happen |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
 | `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
 | `install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force] [--json]` | stream a model's weights into `NAME` |
@@ -96,33 +96,31 @@ name, or the name is attached elsewhere.
 ## Starting a gateway
 
 The window (Settings tab, **Gateway** box), the terminal (`u`, `h`) and the command line (`start`, `stop`, `log`) start
-and stop the OpenAI-compatible gateway (`<moirai>/bin/moirai`) of an installation; the default installation or any
+and stop the gateway (`<moirai>/bin/moirai`, which serves a Unix socket and no HTTP) of an installation, and the OpenAI proxy beside it; the default installation or any
 attached sandbox can run one. Starting:
 
 1. makes a configuration with `moirai --discover --prefix <moirae>` for the models the installation holds, with the
    chosen model as its default, in `<ANANKE_HOME>/gateway/NAME.json` (replaced at every start; `--config FILE` uses
    your own instead);
-2. refuses when a gateway already runs against the installation, when the port is in use (the window proposes the first
-   free port from 8080) or when `moirai --check-config` rejects the configuration;
-3. starts `moirai --config FILE --host H --port N --socket` detached (`--socket` serves the native protocol on
-   `<MOIRAI_PATH>/run/moirai.sock`, where `moirai-chat` and the dashboard find it; it is left out when that path would
-   exceed the 103 bytes a Unix socket holds, or your own configuration names a socket) (its own session, no terminal), in the installation's
-   environment: its `MOIRAE_PATH` and `MOIRAI_PATH`, the settings chosen in the dashboard (default system prompt,
+2. refuses when a gateway already runs against the installation, or when `moirai --check-config` rejects the configuration;
+3. starts `moirai --config FILE --socket SOCKET` detached (its own session, no terminal), where SOCKET is
+   `<MOIRAI_PATH>/run/moirai.sock` (where `moirai-chat` and the dashboard find it) or the `socket` your own configuration
+   names; a path over the 103 bytes a Unix socket holds is refused with a message that says so. The environment is the
+   installation's: its `MOIRAE_PATH` and `MOIRAI_PATH`, the settings chosen in the dashboard (default system prompt,
    built-in MCP servers) and `ANANKE_CHAT_TEMPLATES`, which points at this checkout's `chat_templates.json` (a gateway
    otherwise looks for it relative to the directory it runs in; a value you set yourself is kept);
-4. waits up to 20 s for `/health`, and reports the URL, the process ID and the log, `<ANANKE_HOME>/logs/NAME.gateway.log`
-   (private, appended to, and cut back to its last 512 KiB when it passes 4 MiB);
-5. with an OpenAI proxy asked for, starts `moirai-proxy --socket <the gateway's socket> --host H --port P` the same way
+4. waits up to 20 s until the socket answers the native `hello` and `ready`, and reports the socket, the process ID and the
+   log, `<ANANKE_HOME>/logs/NAME.gateway.log` (private, appended to, and cut back to its last 512 KiB when it passes 4 MiB);
+5. with an OpenAI proxy (the default), starts `moirai-proxy --socket <the gateway's socket> --host H --port P` the same way
    (detached, the same environment, its log `NAME.proxy.log`) and waits up to 10 s for its `/health`.
 
 **The proxy beside the gateway.** The proxy (moirai/README.md, "OpenAI proxy") is what Chatbox and other OpenAI clients
 should talk to: it keeps each chat in a conversation of the gateway, so a long chat is compacted and not refused and
-going back to a chat is quick. The port is saved per installation (`[proxy] port` in its settings; none until set): the
-window's **Start an OpenAI proxy beside the gateway** switch and port, `w` in the terminal, `proxy NAME PORT|off` on the
+going back to a chat is quick. The proxy is on by default, on port 8080; the port is saved per installation (`[proxy] port` in its settings; `0` is the
+saved choice of none): the window's **Start the OpenAI proxy beside the gateway** switch and port, `w` in the terminal, `proxy NAME PORT|off` on the
 command line. `start` uses the saved port; `--proxy-port N` overrides it for one start and `--no-proxy` leaves it out. A
-proxy that was **asked for** on the command line is refused with the gateway when its port is in use or is the gateway's, or
-when the proxy is not installed or the gateway has no native socket (its path would exceed 103 bytes); one that is only
-**saved** is reported (`proxy_error`, a warning on the command line, a note in the terminal) and the gateway starts
+proxy that was **asked for** on the command line is refused with the gateway when its port is in use or when the proxy is not installed; one that is only
+**saved** (or the default) is reported (`proxy_error`, a warning on the command line, a note in the terminal) and the gateway starts
 without it. The proxy is found by its command line like the gateway (`proxies NAME`; the process tree shows it as
 `proxy`), and `stop`, the window's Stop and `h` stop it first and then the gateway.
 
@@ -162,7 +160,7 @@ collection would do).
 The gateway keeps running when the dashboard closes. The window and the terminal find it from its process (so one
 started by hand shows up too) and **Stop** works on it either way. Stopping interrupts a conversation in progress; the
 engine loads on the first request, not at start, so a started gateway uses almost no memory until used. There is one
-gateway per installation; start another installation's gateway on another port.
+gateway per installation; start another installation's proxy on another port (its gateway has its own socket).
 
 ## Export and import
 
@@ -248,17 +246,15 @@ Settings and Conversations tabs do the same, with a field for the prompt and a c
 
 ## Realtime tool calls (phase 3)
 
-Both gateways publish a `tool_call` and a `tool_result` event, on their native socket (`events.subscribe`) and on
-`GET /v1/moirai/events`, for every MCP tool call and
+Both gateways publish a `tool_call` and a `tool_result` event, on their native socket (`events.subscribe`), for every MCP tool call and
 history search of a model (moirai/README.md, "Tool calls"). The display is an option, kept per installation in
 `~/.ananke/settings/<name>.toml` (`[display] tool_calls = true`, which `display NAME on` sets and neither gateway
 reads). While it is on and a gateway runs against the installation, the dashboard holds one connection to that
-gateway's stream and lists the calls (through its native socket when it serves one, else over HTTP; the questions of
+gateway's stream and lists the calls (through its native socket; the questions of
 "approvals" travel the same way): the terminal under the processes (`t` switches it), the window in its Tool calls
 tab. With it off nothing connects. `tools NAME` does the same on a command line and `gateways NAME` shows how the
-gateway is found: from `--host` and `--port` of the process, else the `host` and `port` of its configuration file
-(8080 when neither is given), and its socket from `--socket [PATH]` (no PATH: `<MOIRAI_PATH>/run/moirai.sock`), else the
-`socket` of its configuration. `--url` of `tools` and `approvals` also takes `unix:SOCKET`.
+gateway is found: its socket from `--socket [PATH]` of the process (no PATH: `<MOIRAI_PATH>/run/moirai.sock`), else the
+`socket` of its configuration, else the default. `--url` of `tools` and `approvals` takes `unix:SOCKET`.
 
 A line is the clock time, the call's number and the tool; the call shows its arguments, the result its outcome
 (`ok` or `FAIL`), the seconds it took and the result's text, each cut to 2,000 bytes:
@@ -272,9 +268,8 @@ The terminal view also lists the compactions that go on, from the gateway's `com
 (`compacting 4C70BAA1: summarizing, part 2 of 3 (120 pieces), 41 s`); a line goes when the compaction is done or
 fails. The window does not show them yet.
 
-Only the calls made while the display is connected are shown; the full record stays in the conversation. If the
-gateway needs a bearer token (`auth_token_env`), give it in `$ANANKE_GATEWAY_TOKEN` (the terminal and the window) or
-`--token-env VAR` (`tools`).
+Only the calls made while the display is connected are shown; the full record stays in the conversation. Reaching the
+socket needs the gateway's own user, so there is no token.
 
 ## Approvals
 
@@ -288,10 +283,10 @@ waiting, with the command or the diff, and answers:
 - the terminal: `v` opens the questions of the selected installation's gateway; `y` approves, `n` denies and `s` approves
   and stops the model meanwhile;
 - the command line: `approvals NAME` lists them (with the detail), and `--approve ID`, `--deny ID` or `--suspend ID`
-  answers one. `--url` and `--token-env` are as for `tools`.
+  answers one. `--url` is as for `tools`.
 
 The first answer wins, whether it comes from here or from the client's own terminal; a question nobody answers waits
-(the client decides how long). Approvals travel through the gateway, so whoever can reach it with its bearer token can
+(the client decides how long). Approvals travel through the gateway's socket, so whoever can reach it (its own user) can
 answer; a client takes them only when it was started to.
 
 ## Installing models (phase 3)

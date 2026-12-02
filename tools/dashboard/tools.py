@@ -1,5 +1,4 @@
-"""Following the tool calls a gateway publishes (its native `events.subscribe`, or GET /v1/moirai/events), for the terminal
-and the window.
+"""Following the tool calls a gateway publishes (its native `events.subscribe`), for the terminal and the window.
 
 A gateway publishes `tool_call` and `tool_result` events while it runs a model's MCP tool calls and history searches
 (moirai/README.md, "Tool calls"). Nothing is recorded: what is shown is what arrives while the dashboard is
@@ -14,12 +13,10 @@ import re
 import shlex
 import socket
 import threading
-import urllib.error
-import urllib.request
 
-from . import native, procs
+from . import native, procs, settings
 
-DEFAULT_PORT = 8080
+DEFAULT_PROXY_PORT = settings.DEFAULT_PROXY_PORT
 KEEP = 200
 RETRY_SECONDS = 2.0
 
@@ -38,7 +35,7 @@ def _flatten(roots):
 
 
 def _port_of(command):
-    """(host, port) a gateway's command line says it listens on: --host and --port, else the configuration's."""
+    """(host, port) a proxy's command line says it listens on: --host and --port, else the configuration's."""
     try:
         words = shlex.split(command)
     except ValueError:
@@ -57,9 +54,9 @@ def _port_of(command):
         except (OSError, ValueError):
             pass
     try:
-        number = int(port) if port is not None else DEFAULT_PORT
+        number = int(port) if port is not None else DEFAULT_PROXY_PORT
     except ValueError:
-        number = DEFAULT_PORT
+        number = DEFAULT_PROXY_PORT
     host = host if host and host not in ("0.0.0.0", "::") else "127.0.0.1"
     return host, number
 
@@ -109,63 +106,44 @@ def _expand(path):
     return os.path.expanduser(path)
 
 
+def default_socket(moirai_root):
+    return str(os.path.join(str(moirai_root), "run", "moirai.sock"))
+
+
 def gateways(name, installation_paths):
-    """The gateways running against installation `name` (its paths: {"moirae", "moirai"}): [{"pid", "host", "port", "url",
-    "socket", "target"}], oldest first. `url` is the HTTP address; `socket` the native socket the gateway serves, or None;
-    `target` what to follow and answer through: `unix:SOCKET` when there is one, else the URL."""
+    """The gateways running against installation `name` (its paths: {"moirae", "moirai"}): [{"pid", "socket", "target"}],
+    oldest first. `socket` is the native socket the gateway serves (the default one when its command line and configuration
+    do not say), `target` what to follow and answer through: `unix:SOCKET`."""
     found = procs.snapshot({name: installation_paths}, measure=False)[name]["roots"]
     result = []
     for node in sorted(_flatten(found), key=lambda n: n["pid"]):
         if node["kind"] != "gateway":
             continue
-        host, port = _port_of(node["command"])
-        path = _socket_of(node["command"], installation_paths.get("moirai", ""))
-        url = "http://%s:%d" % (host, port)
-        result.append({"pid": node["pid"], "host": host, "port": port, "url": url, "socket": path,
-                       "target": native.PREFIX + path if path else url})
+        path = _socket_of(node["command"], installation_paths.get("moirai", "")) or default_socket(
+            installation_paths.get("moirai", ""))
+        result.append({"pid": node["pid"], "socket": path, "target": native.PREFIX + path})
     return result
 
 
-def events_url(base, conversation=None):
-    """Where a gateway's events are, for `follow`: its HTTP stream, or `unix:PATH?conversation=ID` for a socket."""
+def events_target(target, conversation=None):
+    """Where a gateway's events are, for `follow`: `unix:PATH`, with `?conversation=ID` for one conversation's."""
     if conversation and not re.fullmatch(r"[0-9A-Fa-f]{16}", conversation):
         raise FeedError("a conversation ID is 16 hexadecimal digits")
-    if native.is_target(base):
-        return base.split("?")[0] + ("?conversation=" + conversation.upper() if conversation else "")
-    url = base.rstrip("/") + "/v1/moirai/events"
-    if conversation:
-        url += "?conversation=" + conversation.upper()
-    return url
+    target = _target(target)
+    return target.split("?")[0] + ("?conversation=" + conversation.upper() if conversation else "")
 
 
-def parse_stream(lines):
-    """Yields (event name, data) from the lines (bytes or str) of a server-sent event stream."""
-    name = data = None
-    for raw in lines:
-        line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
-        line = line.rstrip("\r\n")
-        if line.startswith("event:"):
-            name = line[6:].strip()
-        elif line.startswith("data:"):
-            try:
-                data = json.loads(line[5:].strip())
-            except ValueError:
-                data = None
-        elif not line:
-            if data is not None and isinstance(data, dict):
-                yield name or data.get("type", ""), data
-            name = data = None
+def _target(target):
+    """`unix:PATH`, from that or a bare socket path."""
+    if native.is_target(target):
+        return target
+    if isinstance(target, str) and target.startswith("/"):
+        return native.PREFIX + target
+    raise FeedError("a gateway is named by its socket, unix:PATH (%s)" % target)
 
 
 def is_tool_event(event):
     return event.get("type") in ("tool_call", "tool_result", "approval_request", "approval_decided")
-
-
-def _base(url):
-    """The gateway's own address from the URL of its event stream (or itself)."""
-    if native.is_target(url):
-        return url.split("?")[0]
-    return url.split("/v1/moirai/", 1)[0].rstrip("/")
 
 
 def _native_call(base, request):
@@ -178,50 +156,24 @@ def _native_call(base, request):
         raise FeedError("cannot reach the gateway at %s: %s" % (path, error)) from None
 
 
-def _gateway_call(base, method, path, body=None, token=None, timeout=30.0):
-    request = urllib.request.Request(
-        _base(base) + path, None if body is None else json.dumps(body).encode(), method=method,
-        headers={"Content-Type": "application/json", "Accept": "application/json"})
-    if token:
-        request.add_header("Authorization", "Bearer " + token)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read())
-    except urllib.error.HTTPError as error:
-        message = error.reason
-        try:
-            message = json.loads(error.read())["error"]["message"]
-        except (ValueError, KeyError, TypeError):
-            pass
-        suffix = " (a bearer token is needed)" if error.code in (401, 403) else ""
-        raise FeedError("the gateway answered HTTP %d: %s%s" % (error.code, message, suffix)) from None
-    except (OSError, ValueError, urllib.error.URLError) as error:
-        raise FeedError("cannot reach the gateway at %s: %s" % (_base(base), getattr(error, "reason", error))) from None
-
-
-def list_approvals(base, token=None):
+def list_approvals(target):
     """The questions whether a client's tool call may run that wait for an answer: [{"id", "conversation", "tool",
     "summary", "detail", "can_suspend", ...}], oldest first."""
-    if native.is_target(base):
-        return _native_call(base, {"op": "approval.list"})["approvals"]
-    return _gateway_call(base, "GET", "/v1/moirai/approvals", token=token)["approvals"]
+    return _native_call(_target(target), {"op": "approval.list"})["approvals"]
 
 
 DECISIONS = ("approve", "deny", "suspend")
 
 
-def answer_approval(base, approval_id, decision, token=None, by="dashboard"):
+def answer_approval(target, approval_id, decision, by="dashboard"):
     """Answers a question: approve, deny, or suspend (approve, and the model is stopped while the command runs). The
     first answer wins; one that came too late is an error saying what the answer was."""
     if decision not in DECISIONS:
         raise FeedError("an answer is approve, deny or suspend")
     if not re.fullmatch(r"[0-9A-Fa-f]{16}", approval_id or ""):
         raise FeedError("an approval ID is 16 hexadecimal digits")
-    if native.is_target(base):
-        return _native_call(base, {"op": "approval.decide", "id": approval_id.upper(), "decision": decision,
-                                   "by": by})["approval"]
-    return _gateway_call(base, "POST", "/v1/moirai/approvals/" + approval_id.upper(),
-                         {"decision": decision, "by": by}, token)
+    return _native_call(_target(target), {"op": "approval.decide", "id": approval_id.upper(), "decision": decision,
+                                          "by": by})["approval"]
 
 
 def format_approval(entry):
@@ -259,34 +211,22 @@ def format_event(event):
                                         event.get("result", ""))
 
 
-def follow(url, handler, token=None, stop=None, timeout=30.0, opened=None):
+def follow(target, handler, stop=None, opened=None):
     """Reads one connection's events into `handler(event_name, data)` until it ends or `stop` is set.
 
-    `opened(response)` is called once the gateway has accepted the connection. The gateway sends a comment every 15
-    seconds, so a silence longer than `timeout` is a dead connection.
+    `target` is `unix:PATH`, with `?conversation=ID` to follow one conversation. `opened(exchange)` is called once the
+    gateway has accepted the subscription.
     """
-    if native.is_target(url):
-        path, query = native.split(url)
-        conversation = query.partition("conversation=")[2] or None
-        for frame in native.events(path, conversation, opened, stop):
-            handler(frame.get("type", ""), {key: value for key, value in frame.items() if key != "event"})
-        return
-    request = urllib.request.Request(url, headers={"Accept": "text/event-stream"})
-    if token:
-        request.add_header("Authorization", "Bearer " + token)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        if opened is not None:
-            opened(response)
-        for name, data in parse_stream(response):
-            handler(name, data)
-            if stop is not None and stop.is_set():
-                return
+    path, query = native.split(_target(target))
+    conversation = query.partition("conversation=")[2] or None
+    for frame in native.events(path, conversation, opened, stop):
+        handler(frame.get("type", ""), {key: value for key, value in frame.items() if key != "event"})
 
 
-def _abort(response):
-    """Ends a read of `response` that another thread is blocked in: closing the file would not wake it, but shutting
-    the socket down gives it end-of-file."""
-    sock = getattr(response, "sock", None) or getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+def _abort(exchange):
+    """Ends a read of `exchange` that another thread is blocked in: closing the socket would not wake it, but shutting
+    it down gives it end-of-file."""
+    sock = getattr(exchange, "sock", None)
     if sock is None:
         return
     try:
@@ -298,17 +238,16 @@ def _abort(response):
 class ToolFeed(threading.Thread):
     """A background reader of one gateway's tool-call events; reconnects until stopped."""
 
-    def __init__(self, url, token=None, keep=KEEP):
+    def __init__(self, target, keep=KEEP):
         super().__init__(name="ananke-tool-feed", daemon=True)
-        self.url = url
-        self.token = token
+        self.target = target
         self.events = collections.deque(maxlen=keep)
         self.approvals = {}    # the questions waiting for an answer, by ID
         self.compactions = {}  # the conversations being compacted, by ID: the latest event of each
         self.status = "connecting"
         self._lock = threading.Lock()
         self._halt = threading.Event()
-        self._response = None
+        self._exchange = None
 
     def _handle(self, name, data):
         if data.get("type") == "compaction_progress":
@@ -325,11 +264,11 @@ class ToolFeed(threading.Thread):
                 elif data.get("type") == "approval_decided":
                     self.approvals.pop(data.get("approval"), None)
 
-    def _opened(self, response):
-        self._response = response
+    def _opened(self, exchange):
+        self._exchange = exchange
         self.status = "connected"
         try:    # the questions that were asked before this connection
-            found = list_approvals(self.url, self.token)
+            found = list_approvals(self.target)
         except FeedError:
             return
         with self._lock:
@@ -352,20 +291,17 @@ class ToolFeed(threading.Thread):
 
     def stop(self):
         self._halt.set()
-        _abort(self._response)
+        _abort(self._exchange)
 
     def run(self):
         while not self._halt.is_set():
             try:
                 self.status = "connecting"
-                follow(self.url, self._handle, self.token, self._halt, opened=self._opened)
+                follow(self.target, self._handle, self._halt, opened=self._opened)
                 self.status = "disconnected"
-            except urllib.error.HTTPError as error:
-                self.status = "refused: HTTP %d%s" % (error.code, " (a bearer token is needed)" if error.code in
-                                                      (401, 403) else "")
             except native.NativeError as error:
                 self.status = "refused: %s" % error
-            except (OSError, ValueError, urllib.error.URLError) as error:
-                self.status = "not connected: %s" % getattr(error, "reason", error)
-            self._response = None
+            except (OSError, ValueError, FeedError) as error:
+                self.status = "not connected: %s" % error
+            self._exchange = None
             self._halt.wait(RETRY_SECONDS)

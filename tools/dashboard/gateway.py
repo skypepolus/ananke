@@ -9,9 +9,11 @@ dashboard recognises gateways by their command line and environment (see procs.p
     <ANANKE_HOME>/logs/<name>.gateway.log     what the gateway wrote (appended to; trimmed when it grows large)
     <ANANKE_HOME>/logs/<name>.proxy.log       the same for the OpenAI proxy that is started beside it
 
-A proxy (`moirai-proxy`, moirai/README.md "OpenAI proxy") is started after the gateway when a port is asked for (the
-installation's `[proxy] port` setting, or the caller's), in front of the gateway's native socket. It is a process of its
-own, found and stopped by its command line like the gateway, and it outlives the dashboard too.
+The gateway has no network listener: it serves its native protocol (moirai/NATIVE_PROTOCOL.md) on a Unix socket, which is
+also how it is found ready. A proxy (`moirai-proxy`, moirai/README.md "OpenAI proxy") is the only HTTP listener; it is started
+after the gateway when a port is asked for (the caller's, or the installation's `[proxy] port` setting, 8080 unless it
+says otherwise), in front of the gateway's socket. It is a process of its own, found and stopped by its command line like
+the gateway, and it outlives the dashboard too.
 """
 from __future__ import annotations
 
@@ -25,10 +27,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import registry, settings
+from . import native, registry, settings, tools
 
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8080
 MAX_LOG_BYTES = 4 * 1024 * 1024
 KEEP_LOG_BYTES = 512 * 1024
 
@@ -112,20 +113,10 @@ def discover(moirae_root, moirai_root, environment):
     return config
 
 
-def suggest_port(host=DEFAULT_HOST, start=DEFAULT_PORT):
-    """The first port from `start` that nothing listens on (`start` itself when none of the next 100 is free)."""
-    for port in range(start, start + 100):
-        if port_free(host, port):
-            return port
-    return start
-
-
 def models(moirae_root, moirai_root, environment):
-    """{"default": ID, "models": [ID, ...], "port": N} of what a gateway on this installation could serve, and the
-    first free port from 8080 to listen on."""
+    """{"default": ID, "models": [ID, ...]} of what a gateway on this installation could serve."""
     config = discover(moirae_root, moirai_root, environment)
-    return {"default": config.get("default_model", ""), "models": sorted(config["models"]),
-            "port": suggest_port()}
+    return {"default": config.get("default_model", ""), "models": sorted(config["models"])}
 
 
 def make_config(name, moirae_root, moirai_root, environment, model=None):
@@ -155,20 +146,36 @@ def port_free(host, port):
 SOCKET_LIMIT = 103    # a Unix socket path may hold this many characters on macOS
 
 
-def _socket_for(moirai_root, config):
-    """The native socket a gateway started for `config` serves: the default one under `moirai_root`, so that the dashboard,
-    `moirai-chat` and the proxy find it. None when the path would be too long to bind, or the configuration names its own."""
+def socket_for(moirai_root, config):
+    """The native socket a gateway started for `config` serves: the configuration's `socket` when it names a path, else the
+    default one under `moirai_root`, where the dashboard, `moirai-chat` and the proxy find it."""
+    named = None
     try:
         with open(config, encoding="utf-8") as source:
-            if json.load(source).get("socket"):
-                return None
+            named = json.load(source).get("socket")
     except (OSError, ValueError, AttributeError):
         pass
-    path = os.path.join(str(moirai_root), "run", "moirai.sock")
-    return path if len(path) <= SOCKET_LIMIT else None
+    path = tools._expand(named) if isinstance(named, str) and named not in ("", "default") else \
+        tools.default_socket(moirai_root)
+    if len(path) > SOCKET_LIMIT:
+        raise GatewayError("the socket path %s is too long (%d characters; a Unix socket holds %d): use a shorter "
+                           "installation path, or name a socket in the configuration" % (path, len(path), SOCKET_LIMIT))
+    return path
+
+
+def _answers(sock):
+    """Whether the gateway at `sock` answers its native protocol: a `hello`, and the `ready` report (which is not an error
+    whatever it says of the models)."""
+    try:
+        native.call(sock, {"op": "hello"}, timeout=2)
+        native.call(sock, {"op": "ready"}, timeout=5)
+        return True
+    except (OSError, ValueError, native.NativeError):
+        return False
 
 
 def _healthy(host, port):
+    """Whether the proxy at `host`:`port` answers /health (which it does when its gateway answers it)."""
     try:
         with urllib.request.urlopen("http://%s:%d/health" % (host if ":" not in host else "[%s]" % host, port),
                                     timeout=1) as response:
@@ -228,20 +235,27 @@ def start_proxy(name, moirai_root, environment, sock, host, port, wait=10.0):
             "ready": ready}
 
 
-def start(name, moirae_root, moirai_root, environment, port=DEFAULT_PORT, host=DEFAULT_HOST, model=None, config=None,
-          wait=20.0, proxy_port=None, proxy_optional=False):
-    """Starts a gateway for installation `name`, detached, and waits until it answers /health (or `wait` seconds).
+def _proxy_check(moirai_root, host, proxy_port):
+    if not isinstance(proxy_port, int) or isinstance(proxy_port, bool) or not 1 <= proxy_port <= 65535:
+        raise GatewayError("the proxy port is a number from 1 to 65535")
+    if not host:
+        raise GatewayError("the proxy host is an address such as %s" % DEFAULT_HOST)
+    proxy_program(moirai_root)
+    if not port_free(host, proxy_port):
+        raise GatewayError("port %d on %s is in use; choose another port for the proxy" % (proxy_port, host))
+
+
+def start(name, moirae_root, moirai_root, environment, host=DEFAULT_HOST, model=None, config=None, wait=20.0,
+          proxy_port=None, proxy_optional=False):
+    """Starts a gateway for installation `name`, detached, serving its native socket, and waits until the socket answers
+    (or `wait` seconds).
 
     `environment` is the full process environment. With `proxy_port` an OpenAI proxy is started beside it, on `host`; with
-    `proxy_optional` (a port that came from a saved setting) a proxy that cannot be started is reported in "proxy_error"
-    and the gateway starts without it, where an explicit request for one is refused.
-    Returns {"pid", "host", "port", "url", "socket" (the native socket, or None), "config", "log", "ready", "proxy" (what
-    start_proxy returns, or None), "proxy_error" (why there is none, when one was asked for)}.
+    `proxy_optional` (a port that came from a saved setting or the default) a proxy that cannot be started is reported in
+    "proxy_error" and the gateway starts without it, where an explicit request for one is refused.
+    Returns {"pid", "socket", "config", "log", "ready", "proxy" (what start_proxy returns, or None), "proxy_error" (why
+    there is none, when one was asked for)}.
     """
-    if not isinstance(port, int) or not 1 <= port <= 65535:
-        raise GatewayError("the port is a number from 1 to 65535")
-    if not host:
-        raise GatewayError("the host is an address such as %s" % DEFAULT_HOST)
     binary = program(moirai_root)
     if config:
         config = Path(config).expanduser()
@@ -252,22 +266,11 @@ def start(name, moirae_root, moirai_root, environment, port=DEFAULT_PORT, host=D
             raise GatewayError("--model chooses the default of a generated configuration; edit %s instead" % config)
     else:
         config = make_config(name, moirae_root, moirai_root, environment, model)
-    if not port_free(host, port):
-        raise GatewayError("port %d on %s is in use (another gateway, perhaps); choose another port" % (port, host))
-    sock = _socket_for(moirai_root, config)
+    sock = socket_for(moirai_root, config)
     proxy_error = None
     if proxy_port:
         try:
-            if not isinstance(proxy_port, int) or not 1 <= proxy_port <= 65535:
-                raise GatewayError("the proxy port is a number from 1 to 65535")
-            proxy_program(moirai_root)
-            if proxy_port == port:
-                raise GatewayError("the proxy and the gateway cannot both listen on port %d" % port)
-            if not port_free(host, proxy_port):
-                raise GatewayError("port %d on %s is in use; choose another port for the proxy" % (proxy_port, host))
-            if sock is None:
-                raise GatewayError("the proxy needs the gateway's native socket, and this gateway has none (its path would "
-                                   "be too long, or its configuration names one); start it without a proxy")
+            _proxy_check(moirai_root, host, proxy_port)
         except GatewayError as error:
             if not proxy_optional:
                 raise
@@ -278,9 +281,7 @@ def start(name, moirae_root, moirai_root, environment, port=DEFAULT_PORT, host=D
 
     descriptor, log = _open_log(name)
     try:
-        arguments = [str(binary), "--config", str(config), "--host", host, "--port", str(port)]
-        if sock:
-            arguments.append("--socket")    # the default path, which is `sock`
+        arguments = [str(binary), "--config", str(config), "--socket", sock]
         os.write(descriptor, ("\n--- %s: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), " ".join(arguments))).encode("utf-8"))
         process = subprocess.Popen(arguments, env=environment, stdin=subprocess.DEVNULL, stdout=descriptor, stderr=descriptor,
                                    start_new_session=True)
@@ -295,12 +296,12 @@ def start(name, moirae_root, moirai_root, environment, port=DEFAULT_PORT, host=D
         if process.poll() is not None:
             raise GatewayError("the gateway stopped at once (exit %d): %s" % (
                 process.returncode, " | ".join(tail(name, 3).splitlines())))
-        if _healthy(host, port):
+        if _answers(sock):
             ready = True
             break
         time.sleep(0.2)
-    result = {"pid": process.pid, "host": host, "port": port, "url": "http://%s:%d" % (host, port), "socket": sock,
-              "config": str(config), "log": str(log), "ready": ready, "proxy": None, "proxy_error": proxy_error}
+    result = {"pid": process.pid, "socket": sock, "config": str(config), "log": str(log), "ready": ready, "proxy": None,
+              "proxy_error": proxy_error}
     if proxy_port:
         try:
             result["proxy"] = start_proxy(name, moirai_root, environment, sock, host, proxy_port)

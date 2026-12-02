@@ -227,35 +227,36 @@ def start_install(name, model, precisions, accept, quantizer=None, force=False, 
 
 
 def gateways(name, home=None):
-    """The gateways running against installation `name`, with the URLs their event streams are at."""
+    """The gateways running against installation `name`: [{"pid", "socket", "target"}], `target` being `unix:SOCKET`, what
+    their events and questions are followed and answered through."""
     return tools.gateways(name, _paths(name, home))
 
 
-def _gateway_url(name, url, home):
-    if url:
-        return url
+def _gateway_target(name, target, home):
+    if target:
+        return target
     running = gateways(name, home)
     if not running:
         raise registry.RegistryError("no gateway is running against %s (give --url to use another)" % name)
     return running[0]["target"]
 
 
-def approvals(name, url=None, token=None, home=None):
+def approvals(name, url=None, home=None):
     """The questions a client has asked the gateway about its tool calls, which wait for an answer."""
-    return tools.list_approvals(_gateway_url(name, url, home), token)
+    return tools.list_approvals(_gateway_target(name, url, home))
 
 
-def answer_approval(name, approval_id, decision, url=None, token=None, home=None):
+def answer_approval(name, approval_id, decision, url=None, home=None):
     """Approves, denies or approves-and-suspends (`decision` approve, deny, suspend) a client's tool call."""
-    return tools.answer_approval(_gateway_url(name, url, home), approval_id, decision, token)
+    return tools.answer_approval(_gateway_target(name, url, home), approval_id, decision)
 
 
-def tool_feed(name, token=None, home=None):
+def tool_feed(name, home=None):
     """A started ToolFeed on the installation's first gateway (stop it with .stop()), or an error."""
     running = gateways(name, home)
     if not running:
         raise registry.RegistryError("no gateway is running against %s" % name)
-    feed = tools.ToolFeed(running[0]["target"], token)
+    feed = tools.ToolFeed(running[0]["target"])
     feed.start()
     return feed
 
@@ -298,15 +299,15 @@ def gateway_models(name, home=None):
     return gateway.models(paths["moirae"], paths["moirai"], environment)
 
 
-def start_gateway(name, port=gateway.DEFAULT_PORT, host=gateway.DEFAULT_HOST, model=None, config=None, home=None,
-                  proxy_port=None):
-    """Starts a detached gateway on installation `name`, with its settings; see gateway.start. An OpenAI proxy starts
-    beside it on `proxy_port`, which is the installation's `[proxy] port` setting when it is None (0: none)."""
+def start_gateway(name, model=None, config=None, home=None, proxy_port=None, host=gateway.DEFAULT_HOST):
+    """Starts a detached gateway on installation `name`, with its settings; see gateway.start. It serves the native socket
+    only; the OpenAI proxy that starts beside it, on `host` and `proxy_port`, is the one network listener. `proxy_port`
+    is the installation's `[proxy] port` setting (8080 unless it says otherwise) when it is None (0: none)."""
     paths, environment = _gateway_paths(name, home)
     running = gateways(name, home)
     if running:
-        raise gateway.GatewayError("a gateway already runs against %s (pid %d, %s); stop it first" % (
-            name, running[0]["pid"], running[0]["url"]))
+        raise gateway.GatewayError("a gateway already runs against %s (pid %d, socket %s); stop it first" % (
+            name, running[0]["pid"], running[0]["socket"]))
     collected = None
     if settings.quota_bytes(name):    # over the quota, the least recently used go before a gateway starts
         try:
@@ -317,7 +318,7 @@ def start_gateway(name, port=gateway.DEFAULT_PORT, host=gateway.DEFAULT_HOST, mo
     saved = proxy_port is None
     if saved:
         proxy_port = settings.load(name)["proxy"]["port"]
-    started = gateway.start(name, paths["moirae"], paths["moirai"], environment, port, host, model, config,
+    started = gateway.start(name, paths["moirae"], paths["moirai"], environment, host, model, config,
                             proxy_port=proxy_port or None, proxy_optional=saved)
     if collected and (collected["caches"] or collected["archived"]):
         started["disk"] = collected

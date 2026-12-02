@@ -17,6 +17,7 @@ import subprocess
 
 ENGINE = re.compile(r"^(\S*/)?\w[\w.-]*_(backend|input_frontend|output_frontend|session_create|shutdown)$")
 GATEWAY = re.compile(r"^(\S*/)?moirai$")
+PROXY = re.compile(r"^(\S*/)?moirai-proxy$")
 MCP = re.compile(r"^(\S*/)?moirai-(timers|clock|reflection|history)$")
 PYTHON = re.compile(r"^(\S*/)?python[\d.]*$", re.IGNORECASE)
 SESSION_ID = re.compile(r"--session-id\s+([0-9A-Fa-f]{16})")
@@ -85,6 +86,8 @@ def kind_of(command):
         return "engine"
     if GATEWAY.match(program):
         return "gateway"
+    if PROXY.match(program):
+        return "proxy"
     if PYTHON.match(program):
         # python -m moirai ..., or a script of the history and reflection MCP servers
         for index, word in enumerate(words[1:], 1):

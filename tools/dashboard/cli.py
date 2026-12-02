@@ -393,7 +393,7 @@ def main(argv=None):
     start.add_argument("--config", help="use this configuration instead of one made from the installed models")
     front = start.add_mutually_exclusive_group()
     front.add_argument("--proxy-port", type=int, metavar="N", help="start the OpenAI proxy (moirai-proxy) on this port "
-                       "(default: the port saved with `proxy NAME PORT`, else 8080)")
+                       "(default: the port saved with `proxy NAME PORT`, else 8888)")
     front.add_argument("--no-proxy", action="store_true", help="start no proxy, whatever is saved")
     start.add_argument("--json", action="store_true")
     proxy = sub.add_parser("proxy", help="save the port of the OpenAI proxy started beside this installation's gateway")

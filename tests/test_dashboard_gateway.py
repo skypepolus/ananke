@@ -107,7 +107,7 @@ class GatewayCase(HomeCase):
         self.proxy_program = self.moirai / "bin" / "moirai-proxy"
         self.proxy_program.write_text(PROXY_STUB)
         self.proxy_program.chmod(0o755)
-        api.set_proxy_port("default", 0, self.home)    # no proxy unless a test asks for one (the default is 8080)
+        api.set_proxy_port("default", 0, self.home)    # no proxy unless a test asks for one (the default is 8888)
         self.started = []
         self.addCleanup(self.kill_started)
 
@@ -264,10 +264,10 @@ class ProxyTest(GatewayCase):
         self.assertEqual(result["running"], [])
         self.assertFalse(self.reachable(proxy) or self.answers(info))
 
-    def test_the_port_is_8080_until_one_is_saved_and_zero_is_the_choice_of_none(self):
-        self.assertEqual(settings.DEFAULT_PROXY_PORT, 8080)
+    def test_the_port_is_8888_until_one_is_saved_and_zero_is_the_choice_of_none(self):
+        self.assertEqual(settings.DEFAULT_PROXY_PORT, 8888)
         (settings.toml_path("default")).unlink(missing_ok=True)
-        self.assertEqual(api.settings_view("default", self.home)["proxy_port"], 8080)
+        self.assertEqual(api.settings_view("default", self.home)["proxy_port"], 8888)
         self.assertEqual(api.set_proxy_port("default", 0, self.home), 0)
         self.assertEqual(api.settings_view("default", self.home)["proxy_port"], 0)
         self.assertEqual(api.set_proxy_port("default", 9000, self.home), 9000)
@@ -339,7 +339,8 @@ class ProxyTest(GatewayCase):
 class KindTest(unittest.TestCase):
     def test_a_proxy_is_known_by_its_command_line(self):
         from dashboard import procs
-        for command in ("/usr/bin/python3 /h/.moirai/lib/moirai-proxy/moirai_proxy_main.py --port 8081",
+        for command in ("/h/.moirai/bin/moirai-proxy --port 8081",
+                        "/usr/bin/python3 /h/.moirai/lib/moirai-proxy/moirai_proxy_main.py --port 8081",
                         "/usr/bin/python3 -m moirai.proxy --socket /s --port 8081",
                         "python3.12 -m moirai_proxy.proxy --port 1"):
             self.assertEqual(procs.kind_of(command), "proxy", command)

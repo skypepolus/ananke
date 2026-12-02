@@ -5,7 +5,7 @@ They live beside the sandbox registry, never in it (the registry reads only `~/.
     ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
                                             [memory] idle_suspend_seconds = 120   (absent: 60; 0: off)
                                             [disk] quota_gib = 200                (absent or 0: no quota; disk.py)
-                                            [proxy] port = 8081                   (absent: 8080; 0: no OpenAI proxy beside the gateway)
+                                            [proxy] port = 8081                   (absent: 8888; 0: no OpenAI proxy beside the gateway)
     ~/.ananke/settings/<name>.system.txt    the default system prompt (absent: none)
 
 `<name>` is `default` for the default installation or a sandbox's name. The gateways read them from their
@@ -29,7 +29,7 @@ MAX_IDLE_SUSPEND = 24 * 60 * 60
 # (the gateway checks the pressure itself). A resume is cheap now that the engine keeps a checkpoint of its state and
 # its KV cache (moirae/README.md), so it is on unless the person turns it off.
 DEFAULT_IDLE_SUSPEND = 60
-DEFAULT_PROXY_PORT = 8080
+DEFAULT_PROXY_PORT = 8888
 MAX_QUOTA_GIB = 1_000_000
 DEFAULT = "default"
 # The chat-template catalog a gateway needs; it only looks for it beside a checkout, from the directory it runs in.
@@ -121,7 +121,7 @@ def set_idle_suspend(name, seconds):
 
 def set_proxy_port(name, port):
     """Sets the port of the OpenAI proxy that the dashboard starts beside a gateway (0: none, written out so that it is
-    not the default, 8080, that an absent setting means). It applies to the next gateway started from the dashboard."""
+    not the default, 8888, that an absent setting means). It applies to the next gateway started from the dashboard."""
     if type(port) is not int or not 0 <= port <= 65535:
         raise SettingsError("the proxy port is a number from 1 to 65535, or 0 for no proxy")
     data = _data(name)

@@ -157,13 +157,13 @@ class NativeToolsTest(FastRetryCase):
 
         roots = [node(9, "gateway", "/m/.moirai/bin/moirai --config /nowhere.json"),
                  node(4, "gateway", "/m/.moirai/bin/moirai --config c.json --socket /s/g.sock"),
-                 node(6, "proxy", "python3 -m moirai.proxy --socket /s/g.sock --port 8080")]
+                 node(6, "proxy", "python3 -m moirai.proxy --socket /s/g.sock --port 8888")]
         paths = {"moirae": "/m/.moirae", "moirai": "/m/.moirai"}
         with mock.patch.object(tools.procs, "snapshot", return_value={"default": {"roots": roots}}):
             self.assertEqual(tools.gateways("default", paths), [
                 {"pid": 4, "socket": "/s/g.sock", "target": "unix:/s/g.sock"},
                 {"pid": 9, "socket": "/m/.moirai/run/moirai.sock", "target": "unix:/m/.moirai/run/moirai.sock"}])
-            self.assertEqual([item["port"] for item in tools.proxies("default", paths)], [8080])
+            self.assertEqual([item["port"] for item in tools.proxies("default", paths)], [8888])
 
     def test_events_target(self):
         self.assertEqual(tools.events_target("unix:/s/g.sock"), "unix:/s/g.sock")
@@ -173,7 +173,7 @@ class NativeToolsTest(FastRetryCase):
         with self.assertRaisesRegex(tools.FeedError, "16 hexadecimal"):
             tools.events_target("unix:/s/g.sock", "nope")
         with self.assertRaisesRegex(tools.FeedError, "named by its socket"):
-            tools.events_target("http://127.0.0.1:8080")
+            tools.events_target("http://127.0.0.1:8888")
 
     def test_the_questions_are_listed_and_answered_through_the_socket(self):
         server, target = self.server()

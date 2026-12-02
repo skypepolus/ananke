@@ -120,7 +120,7 @@ attached sandbox can run one. Starting:
 
 **The proxy beside the gateway.** The proxy (moirai/README.md, "OpenAI proxy") is what Chatbox and other OpenAI clients
 should talk to: it keeps each chat in a conversation of the gateway, so a long chat is compacted and not refused and
-going back to a chat is quick. The proxy is on by default, on port 8080; the port is saved per installation (`[proxy] port` in its settings; `0` is the
+going back to a chat is quick. The proxy is on by default, on port 8888; the port is saved per installation (`[proxy] port` in its settings; `0` is the
 saved choice of none): the window's **Start the OpenAI proxy beside the gateway** switch and port, `w` in the terminal, `proxy NAME PORT|off` on the
 command line. `start` uses the saved port; `--proxy-port N` overrides it for one start and `--no-proxy` leaves it out. A
 proxy that was **asked for** on the command line is refused with the gateway when its port is in use or when the proxy is not installed; one that is only
@@ -221,7 +221,7 @@ Settings belong to an installation, named `default` or by its sandbox, and are k
                                         [display] tool_calls = true
                                         [memory] idle_suspend_seconds = 120
                                         [disk] quota_gib = 200
-                                        [proxy] port = 8080 (0 turns the proxy off)
+                                        [proxy] port = 8888 (0 turns the proxy off)
 ~/.ananke/settings/<name>.system.txt    the default system prompt
 ```
 

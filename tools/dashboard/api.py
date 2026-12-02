@@ -302,7 +302,7 @@ def gateway_models(name, home=None):
 def start_gateway(name, model=None, config=None, home=None, proxy_port=None, host=gateway.DEFAULT_HOST):
     """Starts a detached gateway on installation `name`, with its settings; see gateway.start. It serves the native socket
     only; the OpenAI proxy that starts beside it, on `host` and `proxy_port`, is the one network listener. `proxy_port`
-    is the installation's `[proxy] port` setting (8080 unless it says otherwise) when it is None (0: none)."""
+    is the installation's `[proxy] port` setting (8888 unless it says otherwise) when it is None (0: none)."""
     paths, environment = _gateway_paths(name, home)
     running = gateways(name, home)
     if running:

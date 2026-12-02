@@ -7,7 +7,7 @@ into a sandbox, a attach a sandbox, d detach, f forget, o export the selected in
 settings, l import an export into a new sandbox, p edit the default system prompt, m turn a built-in MCP server
 on or off, x show how to run a gateway by hand, u start a gateway for the selected installation (detached; it keeps running
 when the dashboard quits) and h stop it, s conversations (e edits the system prompt of one that no
-gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of the OpenAI proxy that u starts beside the gateway (8080 unless set; off for none; h stops both), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
+gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of the OpenAI proxy that u starts beside the gateway (8888 unless set; off for none; h stops both), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
 t show or hide the realtime tool calls of the selected installation's gateway (followed through its native socket), n the models that can be installed (i installs one after
 you accept its license, k cancels), q quit.
 """

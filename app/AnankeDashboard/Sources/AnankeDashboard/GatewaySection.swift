@@ -7,7 +7,7 @@ struct GatewaySection: View {
     var installation: Installation
     @State private var chosen = ""
     @State private var showLog = false
-    @State private var proxyPort = "8080"
+    @State private var proxyPort = "8888"
 
     private var running: RunningGateway? { model.runningGateway(installation.name) }
     private var proxyNumber: Int? { Int(proxyPort).flatMap { (1...65535).contains($0) ? $0 : nil } }
@@ -45,18 +45,18 @@ struct GatewaySection: View {
 
     /// An OpenAI proxy (moirai-proxy) in front of the gateway's native socket, started and stopped with it.
     private var proxyRow: some View {
-        let saved = model.settings?.proxyPort ?? 8080
+        let saved = model.settings?.proxyPort ?? 8888
         return VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Toggle("Start the OpenAI proxy beside the gateway", isOn: Binding(
                     get: { saved > 0 },
-                    set: { model.setProxyPort($0 ? (proxyNumber ?? 8080) : 0) }))
+                    set: { model.setProxyPort($0 ? (proxyNumber ?? 8888) : 0) }))
                     .disabled(model.busy)
                 TextField("Port", text: $proxyPort).frame(width: 70).accessibilityLabel("Proxy port")
                 Button("Save port") { if let number = proxyNumber { model.setProxyPort(number) } }
                     .disabled(model.busy || proxyNumber == nil || proxyNumber == saved || saved == 0)
             }
-            Text("Point Chatbox at the proxy (port 8080 unless you change it): it is the only network listener, and it keeps " +
+            Text("Point Chatbox at the proxy (port 8888 unless you change it): it is the only network listener, and it keeps " +
                  "each chat in a conversation of the gateway, so a long chat is compacted and not refused and going back to a " +
                  "chat is quick. It applies the next time a gateway is started from here, and Stop stops both.")
                 .font(.caption).foregroundStyle(.secondary)

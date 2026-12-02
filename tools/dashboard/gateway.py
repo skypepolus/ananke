@@ -11,7 +11,7 @@ dashboard recognises gateways by their command line and environment (see procs.p
 
 The gateway has no network listener: it serves its native protocol (moirai/NATIVE_PROTOCOL.md) on a Unix socket, which is
 also how it is found ready. A proxy (`moirai-proxy`, moirai/README.md "OpenAI proxy") is the only HTTP listener; it is started
-after the gateway when a port is asked for (the caller's, or the installation's `[proxy] port` setting, 8080 unless it
+after the gateway when a port is asked for (the caller's, or the installation's `[proxy] port` setting, 8888 unless it
 says otherwise), in front of the gateway's socket. It is a process of its own, found and stopped by its command line like
 the gateway, and it outlives the dashboard too.
 """

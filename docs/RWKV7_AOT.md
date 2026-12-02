@@ -6,8 +6,9 @@ tokenizer ABI or the transformer-oriented weight header.
 ## Weight file
 
 `RWKVAOT7` version 1 begins with a 64-byte little-endian prelude followed by a
-canonical JSON metadata object and page-aligned FP16 tensor data. The metadata
-records:
+canonical JSON metadata object and a page-aligned tensor-data region. That
+region contains FP16 data, or a mixture of Q8_0 and FP16 data for selective
+quantization. The metadata records:
 
 - architecture, contract version, and converter version;
 - complete model dimensions and special-token IDs;
@@ -37,9 +38,10 @@ All bytes are represented, so ordinary UTF-8 input never needs an unknown
 token. Token 0 is the added `<|endoftext|>` control token. Decode by joining
 the byte-pool ranges for generated token IDs.
 
-The converter accepts the official `tokenizer.json` ByteLevel/WordPiece
-representation and rejects other normalizers, tokenizers, or vocabulary
-sizes.
+The converter accepts the official `tokenizer.json` representation: a
+`WordPiece` model with a `ByteLevel` pre-tokenizer, no normalizer, and exactly
+65,536 vocabulary entries. It rejects other model, pre-tokenizer, normalizer,
+and vocabulary-size combinations.
 
 ## Installer behavior
 

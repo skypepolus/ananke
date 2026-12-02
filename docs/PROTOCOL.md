@@ -7,6 +7,10 @@ say to each other. It applies to every model: the input side is one implementati
 control tokens and chat template, and `moirae/tests/test_input_protocol.py` runs the same cases
 against each family.
 
+This is the engine transport. It is not Moirai's client-facing transport:
+both Moirai gateway implementations serve their native protocol on a Unix
+socket, and the separate OpenAI proxy is the only HTTP listener.
+
 ```
             prompt bytes                 control frames               control frames
  client ──────────────────▶ input ─────────────────────▶ backend ─────────────────────▶ output ──▶ client
@@ -291,8 +295,9 @@ reply.
 - The reason for a CAN is only on standard error, as text for a person. One reason is stable
   because clients act on it: a prompt that is too large for the model (too much text, too many
   tokens, or a history or context that cannot take it) says "Prompt exceeds", "Prompt is too long"
-  or "it is too long" (as in "Message rejected: it is too long"). Moirai answers such a prompt
-  with HTTP 400 `context_length_exceeded` instead of a server error. Every frontend's tests check
+  or "it is too long" (as in "Message rejected: it is too long"). The OpenAI proxy exposes this
+  as HTTP 400 `context_length_exceeded` instead of a server error; the gateways themselves expose
+  it only through their native socket protocol. Every frontend's tests check
   this. A session whose context or history is full (status 4 or 5) refuses every prompt the same
   way ("Prompt exceeds the context window: the session's context is full"), whatever the prompt
   holds, unless the model starts its history over by itself (RWKV-7, Mamba-Codestral).

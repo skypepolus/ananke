@@ -26,8 +26,10 @@ To have an application you can open from Finder (and put in `~/Applications`), r
 anywhere. A window started by `swift run` is not an application to macOS, so assistive tools and the Dock do not see it;
 the bundle is.
 
-Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 10 s), `g` refresh now, `c` clone,
-`a` attach, `d` detach, `f` forget, `o` export, `l` import, `u` start a gateway, `h` stop it, `q` quit.
+Terminal keys: up/down (or `k`/`j`) select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 10 s), `g` refresh
+now, `c` clone, `a` attach, `d` detach, `f` forget, `o` export, `l` import, `p` default prompt, `m` built-in
+MCP, `s` conversations, `t` tool calls, `n` models, `u` start a gateway, `h` stop it, `w` proxy setting, `z` idle
+suspend, `b` disk quota, `v` approvals, `x` show the run command, and `q` quit.
 
 ## Commands
 
@@ -60,6 +62,7 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 | `disk NAME [--quota GIB\|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]` | the disk quota of an installation: show what it keeps, set the quota, bring it under the quota, list or restore archived conversations (see "Disk quota") |
 | `gateways NAME [--json]` | the gateways running against an installation, with their sockets (`{pid, socket, target}`) |
 | `tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]` | follow a gateway's tool calls as they happen |
+| `approvals NAME [--approve ID \| --deny ID \| --suspend ID] [--url unix:SOCKET] [--json]` | list pending tool-approval questions, or answer one |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
 | `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
 | `install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force] [--json]` | stream a model's weights into `NAME` |
@@ -67,7 +70,8 @@ Terminal keys: up/down select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 1
 
 `--home DIR` (or `$ANANKE_HOME`) replaces `~/.ananke`; so does `$MYTH_OF_ER_HOME/.ananke`, and with `MYTH_OF_ER_HOME` set the
 **default** installation is `$MYTH_OF_ER_HOME/.moirae` and `.moirai` too (a whole installation in one directory, for
-rehearsing QUICKSTART.md; the gateway and engines read the variable as well). Failures print `ananke_dash: <reason>` and exit 1.
+rehearsing QUICKSTART.md; the gateway and engines read the variable as well). Command failures are written to standard
+error and normally exit 1.
 
 ## Sandboxes
 
@@ -175,7 +179,7 @@ A bundle is a folder, or the same files in a `.tar.gz` (`--archive`):
 ```
 export.json                              what is in it, and the SHA-256 and size of every other file
 conversations/<ID>/conversation.json     each conversation, as the gateways keep it
-settings/settings.toml, settings/system.txt   the built-in MCP choice and tool-call display, and the default system prompt
+settings/settings.toml, settings/system.txt   all dashboard settings and the default system prompt
 ```
 
 Weights, programs, timers, wake-ups, reflection state, engine sessions and the history index are not in it: they
@@ -214,8 +218,10 @@ Settings belong to an installation, named `default` or by its sandbox, and are k
 
 ```text
 ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
+                                        [display] tool_calls = true
                                         [memory] idle_suspend_seconds = 120
                                         [disk] quota_gib = 200
+                                        [proxy] port = 8080 (0 turns the proxy off)
 ~/.ananke/settings/<name>.system.txt    the default system prompt
 ```
 
@@ -350,8 +356,8 @@ the machine before anything is downloaded, and `install` runs the same check and
 ## Tests
 
 `tests/test_dashboard.py`, `tests/test_dashboard_settings.py`, `tests/test_dashboard_tools.py`,
-`tests/test_dashboard_transfer.py`, `tests/test_dashboard_gateway.py` and
-`tests/test_dashboard_install.py` (part of `make test`, with `tests/test_aot_install_qwen35.py` for the installer) cover the TOML codec (against
+`tests/test_dashboard_transfer.py`, `tests/test_dashboard_gateway.py`,
+`tests/test_dashboard_install.py`, `tests/test_dashboard_disk.py` and `tests/test_dashboard_suite.py` cover the TOML codec (against
 `tomllib` where available), the registry, scanning, cloning, process attribution with fake `ps` and `footprint`
 output, the command line, the terminal rendering, the settings and the conversation edits (locks, refusals, links),
 the event-stream client (against a local server, with reconnecting, refusals and a prompt stop) and install jobs
@@ -361,3 +367,7 @@ byte for byte what the converters write from the files. The moirai tests `Defaul
 (in `tests/test_gateway.py`) and `tests/test_tool_events.py` run against both gateways to check that they apply the
 prompt, accept an edited conversation or an imported one and replay it, and publish the same tool-call events, which the dashboard's
 `tools` command reads.
+
+The Ananke `make test` target currently runs the first six dashboard modules above plus
+`tests/test_aot_install_qwen35.py`; run `tests/test_dashboard_disk.py` and
+`tests/test_dashboard_suite.py` separately for the disk-quota and suite-home cases.

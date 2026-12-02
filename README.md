@@ -6,7 +6,9 @@ Shared library for the Myth of Er stack: the wire protocol and everything moirae
 include/   moirae_wire.h    text and framing rules of the wire protocol
            moirae_chat_templates.h  canonical C prompt layouts
            ananke_tokenizer.h      shared AOT BPE tokenizer API
-src/       ananke_bpe.c     shared AOT tokenizer runtime
+           ananke_rwkv_tokenizer.h dedicated RWKV-7 sparse-trie API
+src/       ananke_bpe.c     shared BPE tokenizer runtime
+           ananke_rwkv.c    shared RWKV-7 tokenizer runtime
 chat_templates.json          machine-readable catalog for coordinators
 docs/      PROTOCOL.md      specification of the prompt/reply transport
            DASHBOARD.md     terminal and macOS dashboard for installations and sandboxes
@@ -28,13 +30,21 @@ contract and emits the FP32 AOT weights consumed by Moirae's Metal process.
 it requires explicit SPDX license acceptance, resumes interrupted downloads,
 verifies each pinned file SHA-256, reports download and tensor conversion
 progress, writes AOT weights atomically, and removes source checkpoints after
-successful conversion. Run it through Moirae's `make auxiliary_weights`.
+successful conversion. From an Ananke checkout, the small auxiliary pair can
+be installed through Moirae with:
+
+```bash
+make -C ../moirae auxiliary_weights \
+  AOT_ACCEPT_FLAGS="--accept-license apache-2.0 --accept-license cc-by-4.0"
+```
+
 For sharded Granite-H checkpoints, the installer can stream each tensor over
 verified HTTPS ranges instead of downloading a 5–10 GB shard:
 
 ```bash
 python3 tools/aot_install.py mamba-codestral-7b \
-  --prefix ~/.moirae --precision fp16
+  --prefix ~/.moirae --precision fp16 \
+  --accept-license apache-2.0
 ```
 
 Use `--precision` values supported by the selected converter and provide the

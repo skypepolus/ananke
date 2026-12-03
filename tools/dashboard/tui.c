@@ -34,7 +34,10 @@ typedef struct {
     char message[1024];
     int auto_refresh;
     int interval;
+    size_t selected;
 } Dashboard;
+
+static const char *member_string(const JVal *value, const char *name);
 
 static int wait_child(pid_t child, int *status) {
     pid_t result;
@@ -121,31 +124,45 @@ spawn_failed:
     return NULL;
 }
 
+static const JVal *selected_entry(const JVal *snapshot, size_t selected) {
+    const JVal *installations = json_get(snapshot, "installations");
+    if (!installations || installations->type != J_ARR || selected >= installations->count) return NULL;
+    return installations->items[selected];
+}
+
+static const char *selected_name(const JVal *snapshot, size_t selected) {
+    return member_string(selected_entry(snapshot, selected), "name");
+}
+
 static int refresh_dashboard(Dashboard *state) {
     const char *const status_args[] = {"status", "--json", NULL};
-    const char *const settings_args[] = {"settings", "default", "--json", NULL};
     char *status = run_admin(state, status_args, state->message, sizeof state->message);
     if (!status) return 0;
     JVal *snapshot = json_parse(status, strlen(status));
     const JVal *installations = json_get(snapshot, "installations");
-    const JVal *entry = installations && installations->type == J_ARR && installations->count ?
-                        installations->items[0] : NULL;
+    if (installations && installations->type == J_ARR && installations->count &&
+        state->selected >= installations->count) state->selected = installations->count - 1;
+    const JVal *entry = selected_entry(snapshot, state->selected);
     const JVal *name = json_get(entry, "name");
     const JVal *path = json_get(entry, "path");
     const JVal *sessions = json_get(json_get(entry, "moirae"), "sessions");
     const JVal *conversations = json_get(json_get(entry, "moirai"), "conversations");
-    const JVal *processes = json_get(json_get(json_get(snapshot, "processes"), "default"), "count");
-    int valid = name && name->type == J_STR && !strcmp(name->str, "default") &&
+    int valid = name && name->type == J_STR &&
                 path && path->type == J_STR && sessions && sessions->type == J_NUM &&
-                conversations && conversations->type == J_NUM && processes && processes->type == J_NUM;
+                conversations && conversations->type == J_NUM;
+    if (strcmp(member_string(entry, "state"), "default") &&
+        strcmp(member_string(entry, "state"), "attached")) valid = name && name->type == J_STR && path;
     json_free(snapshot);
     if (!valid) {
         free(status);
         snprintf(state->message, sizeof state->message, "native admin returned invalid status JSON");
         return 0;
     }
+    JVal *names = json_parse(status, strlen(status));
+    const char *installation = selected_name(names, state->selected);
+    const char *const settings_args[] = {"settings", installation, "--json", NULL};
     char *settings = run_admin(state, settings_args, state->message, sizeof state->message);
-    if (!settings) { free(status); return 0; }
+    if (!settings) { free(status); json_free(names); return 0; }
     JVal *info = json_parse(settings, strlen(settings));
     const JVal *proxy = json_get(info, "proxy_port");
     const JVal *idle = json_get(info, "idle_suspend_seconds");
@@ -154,9 +171,11 @@ static int refresh_dashboard(Dashboard *state) {
     if (!valid) {
         free(status);
         free(settings);
+        json_free(names);
         snprintf(state->message, sizeof state->message, "native admin returned invalid settings JSON");
         return 0;
     }
+    json_free(names);
     free(state->status);
     free(state->settings);
     state->status = status;
@@ -167,6 +186,15 @@ static int refresh_dashboard(Dashboard *state) {
 static const char *member_string(const JVal *value, const char *name) {
     const char *text = json_str(json_get(value, name));
     return text ? text : "";
+}
+
+static int dashboard_name(const Dashboard *state, char name[65]) {
+    JVal *snapshot = state->status ? json_parse(state->status, strlen(state->status)) : NULL;
+    const char *value = selected_name(snapshot, state->selected);
+    int valid = value && strlen(value) < 65 && *value;
+    if (valid) snprintf(name, 65, "%s", value);
+    json_free(snapshot);
+    return valid;
 }
 
 static void line(int row, int width, const char *text) {
@@ -207,29 +235,42 @@ static void draw(const Dashboard *state) {
     erase();
     if (rows < 6 || columns < 2) { refresh(); goto done; }
     attron(A_REVERSE);
-    line(0, columns - 1, " Ananke native dashboard (experimental; default installation only) ");
+    line(0, columns - 1, " Ananke native dashboard (experimental) ");
     attroff(A_REVERSE);
     const JVal *installations = json_get(status, "installations");
-    const JVal *entry = installations && installations->type == J_ARR && installations->count ?
-                        installations->items[0] : NULL;
-    snprintf(text, sizeof text, " default: %s", member_string(entry, "path"));
-    line(2, columns - 1, text);
+    const JVal *entry = selected_entry(status, state->selected);
+    int row = 2, visible = rows - 10;
+    if (visible < 1) visible = 1;
+    size_t first = state->selected >= (size_t)visible ? state->selected - (size_t)visible + 1 : 0;
+    for (size_t i = installations && installations->type == J_ARR ? first : 0;
+         installations && installations->type == J_ARR && i < installations->count && row < 2 + visible; ++i, ++row) {
+        const JVal *candidate = installations->items[i];
+        if (i == state->selected) attron(A_REVERSE);
+        snprintf(text, sizeof text, " %s %-20s %-9s %s", i == state->selected ? ">" : " ",
+                 member_string(candidate, "name"), member_string(candidate, "state"),
+                 member_string(candidate, "path"));
+        line(row, columns - 1, text);
+        if (i == state->selected) attroff(A_REVERSE);
+    }
+    row += row == 2 ? 0 : 1;
     const JVal *moirae = json_get(entry, "moirae");
     const JVal *moirai = json_get(entry, "moirai");
     const JVal *sessions = json_get(moirae, "sessions");
     const JVal *conversations = json_get(moirai, "conversations");
-    snprintf(text, sizeof text, " sessions: %.0f   conversations: %.0f",
+    snprintf(text, sizeof text, " selected: %s   sessions: %.0f   conversations: %.0f",
+             member_string(entry, "name"),
              sessions && sessions->type == J_NUM ? sessions->num : 0,
              conversations && conversations->type == J_NUM ? conversations->num : 0);
-    line(3, columns - 1, text);
-    const JVal *processes = json_get(json_get(status, "processes"), "default");
+    if (row < rows - 6) line(row++, columns - 1, text);
+    const JVal *processes = json_get(json_get(status, "processes"), member_string(entry, "name"));
     const JVal *process_count = json_get(processes, "count");
     snprintf(text, sizeof text, " gateway/proxy processes: %.0f   proxy port: %.0f   idle suspend: %.0f s",
-             process_count->num, json_get(settings, "proxy_port")->num,
+             process_count && process_count->type == J_NUM ? process_count->num : 0,
+             json_get(settings, "proxy_port")->num,
              json_get(settings, "idle_suspend_seconds")->num);
-    line(4, columns - 1, text);
-    if (rows > 8) line(6, columns - 1, " Sandbox inventory, models, installs, other settings and archives are not yet available.");
-    if (rows > 9) line(7, columns - 1, " Use the existing Python dashboard for those operations.");
+    if (row < rows - 6) line(row++, columns - 1, text);
+    if (row < rows - 5) line(row, columns - 1,
+        " Models, installs, other settings, conversations and archives are not yet available.");
     snprintf(text, sizeof text, " %s", state->message);
     line(rows - 3, columns - 1, text);
     line(rows - 2, columns - 1, " u start  h stop  p prompt  v approvals  g refresh  r auto  i interval  q quit");
@@ -292,7 +333,9 @@ static void command_action(Dashboard *state, const char *const *command, const c
 }
 
 static void approvals(Dashboard *state) {
-    const char *const args[] = {"gateways", "default", "--json", NULL};
+    char name[65];
+    if (!dashboard_name(state, name)) return;
+    const char *const args[] = {"gateways", name, "--json", NULL};
     char *output = run_admin(state, args, state->message, sizeof state->message);
     if (!output) return;
     JVal *gateways = json_parse(output, strlen(output));
@@ -304,7 +347,7 @@ static void approvals(Dashboard *state) {
     }
     const char *socket = gateways->count ? member_string(gateways->items[0], "socket") : "";
     if (!*socket) {
-        snprintf(state->message, sizeof state->message, "no gateway is running for default");
+        snprintf(state->message, sizeof state->message, "no gateway is running for %s", name);
         json_free(gateways);
         return;
     }
@@ -361,7 +404,9 @@ static int editor_arguments(char *text, char **args, size_t capacity) {
 }
 
 static void edit_prompt(Dashboard *state) {
-    const char *const get_args[] = {"prompt", "default", "get", NULL};
+    char name[65];
+    if (!dashboard_name(state, name)) return;
+    const char *const get_args[] = {"prompt", name, "get", NULL};
     char *old = run_admin(state, get_args, state->message, sizeof state->message);
     if (!old) return;
     char directory[] = "/tmp/ananke-tui-edit-XXXXXX";
@@ -449,7 +494,7 @@ static void edit_prompt(Dashboard *state) {
         snprintf(state->message, sizeof state->message, "system prompt unchanged");
         goto cleanup_file;
     }
-    const char *const set_args[] = {"prompt", "default", "set", "--file", path, NULL};
+    const char *const set_args[] = {"prompt", name, "set", "--file", path, NULL};
     char *result = run_admin(state, set_args, state->message, sizeof state->message);
     if (result) {
         snprintf(state->message, sizeof state->message, "%s", result);
@@ -493,15 +538,27 @@ static int dashboard_main(Dashboard *state) {
         } else if (key == 'i') {
             state->interval = state->interval == 1 ? 2 : state->interval == 2 ? 5 : state->interval == 5 ? 10 : 1;
         } else if (key == 'u') {
-            if (confirm(" Start the default gateway and configured proxy? [y/N]")) {
-                const char *const args[] = {"start", "default", "--json", NULL};
+            char name[65] = "", question[256];
+            if (dashboard_name(state, name)) snprintf(question, sizeof question,
+                                                     " Start %s and its configured proxy? [y/N]", name);
+            if (*name && confirm(question)) {
+                const char *const args[] = {"start", name, "--json", NULL};
                 command_action(state, args, "starting the gateway...", 1);
             }
         } else if (key == 'h') {
-            if (confirm(" Stop the default gateway and its proxy? [y/N]")) {
-                const char *const args[] = {"stop", "default", NULL};
+            char name[65] = "", question[256];
+            if (dashboard_name(state, name)) snprintf(question, sizeof question,
+                                                     " Stop %s and its proxy? [y/N]", name);
+            if (*name && confirm(question)) {
+                const char *const args[] = {"stop", name, NULL};
                 command_action(state, args, "stopping the gateway...", 0);
             }
+        } else if (key == KEY_UP || key == 'k') {
+            if (state->selected) --state->selected;
+            if (refresh_dashboard(state)) state->message[0] = '\0';
+        } else if (key == KEY_DOWN || key == 'j') {
+            ++state->selected;
+            if (refresh_dashboard(state)) state->message[0] = '\0';
         } else if (key == 'v') {
             approvals(state);
         } else if (key == 'p') {

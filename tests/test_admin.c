@@ -91,15 +91,31 @@ static void test_native_sandbox_registration(void) {
     assert(root && !strcmp(root, "/tmp/box") && attached == 1);
     free(root);
 
+    const char *valid_python[] = {
+        "path = \"/tmp/box\"\nattached = false\nattached = true\n",
+        "path = \"/tmp/box\"\ncreated = \"one\"\ncreated = \"two\"\n",
+        "path = \"/tmp/box\"\nunknown = [\"value\", 1_000, true]\n",
+        "path = \"/tmp/box\"\n[table]\nkey = \"value\"\n"
+    };
+    for (size_t i = 0; i < sizeof valid_python / sizeof valid_python[0]; ++i) {
+        write_registration(file, valid_python[i]);
+        root = ananke_dashboard_sandbox_root(home, "box", &attached, error, sizeof error);
+        assert(root && !strcmp(root, "/tmp/box") && attached == 1);
+        free(root);
+    }
+    char renamed[PATH_MAX];
+    assert(snprintf(renamed, sizeof renamed, "%s/not-the-name.toml", home) < (int)sizeof renamed);
+    assert(rename(file, renamed) == 0);
+    write_registration(renamed, "name = \"box\"\npath = \"/tmp/renamed\"\nattached = false\n");
+    root = ananke_dashboard_sandbox_root(home, "box", &attached, error, sizeof error);
+    assert(root && !strcmp(root, "/tmp/renamed") && attached == 0);
+    free(root);
+    assert(rename(renamed, file) == 0);
     const char *invalid[] = {
         "name = \"other\"\npath = \"/tmp/box\"\n",
         "path = \"relative\"\n",
-        "path = \"/tmp/box\"\nattached = false\nattached = true\n",
-        "path = \"/tmp/box\"\ncreated = \"one\"\ncreated = \"two\"\n",
-        "path = \"/tmp/box\"\nunknown = \"value\"\n",
-        "path = \"/tmp/box\"\n[table]\n",
+        "path = \"/tmp/box\"\nunknown = nope\n",
         "path = \"/tmp/\\u0000bad\"\n",
-        "path = \"/tmp/\\ud800\"\n",
         "path = \"/tmp/\xff\"\n",
         "path = \"/tmp\\/box\"\n"
     };

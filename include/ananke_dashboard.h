@@ -3,6 +3,18 @@
 
 #include <stddef.h>
 
+typedef struct {
+    char *name;
+    char *path;
+    char *created;
+    char *cloned_from;
+    int attached;
+} AnankeDashboardSandbox;
+
+int ananke_dashboard_sandboxes(const char *home, AnankeDashboardSandbox **sandboxes,
+                               size_t *count, char *error, size_t error_size);
+void ananke_dashboard_sandboxes_free(AnankeDashboardSandbox *sandboxes, size_t count);
+
 /* Returns a malloc-owned JSON reply on success; free it with free().
  * On failure returns NULL and writes a message to error, if provided.
  * A NULL decision lists approvals; otherwise id and decision answer one.
@@ -26,9 +38,9 @@ int ananke_dashboard_disk_collect_json(const char *home, const char *name,
                                        double quota_gib, char **reply,
                                        char *error, size_t error_size);
 
-/* Read a canonical <name>.toml registration in the supported flat format.
- * Returns a malloc-owned absolute root and writes its attached flag. This is
- * not yet equivalent to the dashboard's scan-by-declared-name registry.
+/* Resolve a sandbox by its declared registry name. Unreadable or malformed
+ * registration files are skipped as in the Python dashboard. Returns a
+ * malloc-owned absolute root and writes its attached flag.
  */
 char *ananke_dashboard_sandbox_root(const char *home, const char *name, int *attached,
                                     char *error, size_t error_size);

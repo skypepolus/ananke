@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/file.h>
@@ -42,6 +43,8 @@ typedef struct {
     char *moirai;
     char *ananke;
     char *name;
+    char *sandbox_root;
+    bool attached;
 } AdminPaths;
 
 typedef struct {
@@ -260,17 +263,14 @@ static bool admin_valid_name(const char *name) {
         unsigned char character = (unsigned char)name[index];
         if (!isalnum(character) && character != '.' && character != '_' && character != '-') return false;
     }
-    return strcmp(name, "default") != 0;
+    return strcasecmp(name, "default") != 0;
 }
 
 static bool admin_paths_init(AdminPaths *paths, const char *home, const char *name) {
     const char *override;
     memset(paths, 0, sizeof(*paths));
-    if (!name || strcmp(name, "default") != 0) {
-        if (name && admin_valid_name(name))
-            admin_error("sandbox installations are outside this native command's scope; use NAME default");
-        else
-            admin_error("the installation name must be default");
+    if (!name || (strcmp(name, "default") != 0 && !admin_valid_name(name))) {
+        admin_error("invalid installation name");
         return false;
     }
     paths->name = admin_strdup(name);
@@ -280,12 +280,30 @@ static bool admin_paths_init(AdminPaths *paths, const char *home, const char *na
         admin_error("home must be an absolute path");
         return false;
     }
-    override = home ? NULL : getenv("MOIRAE_PATH");
-    paths->moirae = admin_strdup(override && *override ? override : admin_format("%s/.moirae", paths->suite_home));
-    override = home ? NULL : getenv("MOIRAI_PATH");
-    paths->moirai = admin_strdup(override && *override ? override : admin_format("%s/.moirai", paths->suite_home));
     override = home ? NULL : getenv("ANANKE_HOME");
-    paths->ananke = admin_strdup(override && *override ? override : admin_format("%s/.ananke", paths->suite_home));
+    paths->ananke = override && *override ? admin_strdup(override) :
+                    admin_format("%s/.ananke", paths->suite_home);
+    if (strcmp(name, "default") == 0) {
+        paths->attached = true;
+        override = home ? NULL : getenv("MOIRAE_PATH");
+        paths->moirae = override && *override ? admin_strdup(override) :
+                       admin_format("%s/.moirae", paths->suite_home);
+        override = home ? NULL : getenv("MOIRAI_PATH");
+        paths->moirai = override && *override ? admin_strdup(override) :
+                       admin_format("%s/.moirai", paths->suite_home);
+    } else {
+        int attached = 0;
+        char error[512];
+        paths->sandbox_root = ananke_dashboard_sandbox_root(paths->ananke, name, &attached,
+                                                             error, sizeof error);
+        if (!paths->sandbox_root) {
+            admin_error("%s", error);
+            return false;
+        }
+        paths->attached = attached != 0;
+        paths->moirae = admin_format("%s/moirae", paths->sandbox_root);
+        paths->moirai = admin_format("%s/moirai", paths->sandbox_root);
+    }
     return paths->name && paths->moirae && paths->moirai && paths->ananke;
 }
 
@@ -295,6 +313,7 @@ static void admin_paths_free(AdminPaths *paths) {
     free(paths->moirai);
     free(paths->ananke);
     free(paths->name);
+    free(paths->sandbox_root);
     memset(paths, 0, sizeof(*paths));
 }
 
@@ -1063,9 +1082,11 @@ static bool admin_environment_owns(const char *environment, const AdminPaths *pa
     if (found) {
         found += strlen("MYTH_OF_ER_HOME=");
         length = strcspn(found, " \t\r\n");
-        return length == strlen(paths->suite_home) && strncmp(found, paths->suite_home, length) == 0;
+        return !strcmp(paths->name, "default") &&
+               length == strlen(paths->suite_home) && strncmp(found, paths->suite_home, length) == 0;
     }
-    return !strstr(environment, "MOIRAE_PATH=") && !strstr(environment, "MYTH_OF_ER_HOME=");
+    return !strcmp(paths->name, "default") &&
+           !strstr(environment, "MOIRAE_PATH=") && !strstr(environment, "MYTH_OF_ER_HOME=");
 }
 
 static bool admin_socket_from_config(const char *path, char **socket_path) {
@@ -1204,13 +1225,50 @@ static void admin_json_process_group(AdminBuffer *output, const AdminProcesses *
     admin_buffer_string(output, "}");
 }
 
-static void admin_print_processes(const AdminProcesses *processes) {
+static int admin_print_all_processes(const AdminPaths *paths) {
     AdminBuffer output = {0};
+    AdminPaths item = {0};
+    AdminProcesses processes = {0};
+    AnankeDashboardSandbox *sandboxes = NULL;
+    size_t count = 0;
+    char error[512];
+    if (ananke_dashboard_sandboxes(paths->ananke, &sandboxes, &count, error, sizeof error)) {
+        admin_error("%s", error);
+        return 1;
+    }
     admin_buffer_string(&output, "{\"default\":");
-    admin_json_process_group(&output, processes);
+    if (!admin_processes_scan(paths, &processes)) goto failed;
+    admin_json_process_group(&output, &processes);
+    admin_processes_free(&processes);
+    for (size_t i = 0; i < count; ++i) {
+        struct stat metadata;
+        if (!sandboxes[i].attached || stat(sandboxes[i].path, &metadata) ||
+            !S_ISDIR(metadata.st_mode)) continue;
+        admin_paths_free(&item);
+        item.name = admin_strdup(sandboxes[i].name);
+        item.suite_home = admin_strdup(paths->suite_home);
+        item.moirae = admin_format("%s/moirae", sandboxes[i].path);
+        item.moirai = admin_format("%s/moirai", sandboxes[i].path);
+        admin_buffer_string(&output, ",");
+        admin_json_string(&output, sandboxes[i].name);
+        admin_buffer_string(&output, ":");
+        if (!admin_processes_scan(&item, &processes)) goto failed;
+        admin_json_process_group(&output, &processes);
+        admin_processes_free(&processes);
+    }
     admin_buffer_string(&output, "}\n");
     fputs(output.text, stdout);
+    admin_paths_free(&item);
     admin_buffer_free(&output);
+    ananke_dashboard_sandboxes_free(sandboxes, count);
+    return 0;
+failed:
+    admin_error("cannot inspect running processes");
+    admin_processes_free(&processes);
+    admin_paths_free(&item);
+    admin_buffer_free(&output);
+    ananke_dashboard_sandboxes_free(sandboxes, count);
+    return 1;
 }
 
 static void admin_print_gateways(const AdminProcesses *processes) {
@@ -1444,6 +1502,17 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
     char number[16];
     size_t index;
     AnankeDiskResult disk = {0};
+    struct stat sandbox_stat;
+    if (strcmp(paths->name, "default") != 0) {
+        if (!paths->attached) {
+            admin_error("%s is detached; attach it first", paths->name);
+            return 1;
+        }
+        if (stat(paths->sandbox_root, &sandbox_stat) || !S_ISDIR(sandbox_stat.st_mode)) {
+            admin_error("%s is missing; attach its volume first", paths->name);
+            return 1;
+        }
+    }
     start_lock = admin_start_lock(paths);
     if (start_lock < 0) {
         admin_error(errno == EWOULDBLOCK ? "another start is already in progress for %s" :
@@ -1908,44 +1977,352 @@ static bool admin_directory_exists(const char *path) {
     return stat(path, &metadata) == 0 && S_ISDIR(metadata.st_mode);
 }
 
+static void admin_settings_summary_json(AdminBuffer *output, const AdminPaths *paths) {
+    AdminSettings settings;
+    char *prompt = admin_format("%s/settings/%s.system.txt", paths->ananke, paths->name);
+    struct stat metadata;
+    const char *names[] = {"clock", "timers", "reflection"};
+    bool enabled[3];
+    bool first = true;
+    char number[64];
+    admin_settings_load(paths, &settings);
+    admin_buffer_string(output, "{\"prompt\":");
+    admin_buffer_string(output, prompt && stat(prompt, &metadata) == 0 ? "true" : "false");
+    free(prompt);
+    admin_buffer_string(output, ",\"managed\":");
+    admin_buffer_string(output, settings.managed ? "true" : "false");
+    admin_buffer_string(output, ",\"tool_calls\":");
+    admin_buffer_string(output, settings.tool_calls ? "true" : "false");
+    admin_buffer_string(output, ",\"idle_suspend_seconds\":");
+    snprintf(number, sizeof number, "%ld", settings.idle);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"disk_quota_gib\":");
+    snprintf(number, sizeof number, "%.17g", settings.quota);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"proxy_port\":");
+    snprintf(number, sizeof number, "%ld", settings.proxy_port);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"builtin_mcp\":[");
+    enabled[0] = settings.clock_on;
+    enabled[1] = settings.timers_on;
+    enabled[2] = settings.reflection_on;
+    for (size_t i = 0; i < 3; ++i) if (enabled[i]) {
+        if (!first) admin_buffer_string(output, ",");
+        first = false;
+        admin_json_string(output, names[i]);
+    }
+    admin_buffer_string(output, "]}");
+}
+
+typedef struct {
+    char *name;
+    long long aot_bytes, own_bytes;
+    size_t programs, aot, linked, broken;
+    bool precision_fp16, precision_q8, precision_q4;
+} AdminModel;
+
+static bool admin_aot_file(const char *name, off_t size) {
+    size_t length = strlen(name);
+    return (length >= 8 && !strcmp(name + length - 8, "_aot.bin")) ||
+           (length >= 4 && !strcmp(name + length - 4, ".aot")) ||
+           size >= 256LL * 1024LL * 1024LL;
+}
+
+static bool admin_ends_with(const char *text, const char *suffix) {
+    size_t a = strlen(text), b = strlen(suffix);
+    return a >= b && !strcmp(text + a - b, suffix);
+}
+
+static void admin_model_walk(AdminModel *model, const char *root) {
+    struct dirent **entries = NULL;
+    int count = scandir(root, &entries, NULL, alphasort);
+    if (count < 0) return;
+    for (int i = 0; i < count; ++i) {
+        struct stat link, target;
+        char *path = admin_format("%s/%s", root, entries[i]->d_name);
+        if (!path || !strcmp(entries[i]->d_name, ".") || !strcmp(entries[i]->d_name, "..")) {
+            free(path);
+            free(entries[i]);
+            continue;
+        }
+        if (lstat(path, &link)) ++model->broken;
+        else if (S_ISDIR(link.st_mode)) admin_model_walk(model, path);
+        else {
+            bool linked = S_ISLNK(link.st_mode);
+            bool broken = linked && stat(path, &target);
+            struct stat effective = linked && !broken ? target : link;
+            if (broken) effective.st_size = 0;
+            if (broken) ++model->broken;
+            if (admin_aot_file(entries[i]->d_name, effective.st_size)) {
+                ++model->aot;
+                model->aot_bytes += effective.st_size;
+                if (linked) ++model->linked;
+                else model->own_bytes += effective.st_size;
+                const char *slash = strrchr(root, '/');
+                const char *parent = slash ? slash + 1 : root;
+                if (!strcmp(parent, "fp16")) model->precision_fp16 = true;
+                else if (!strcmp(parent, "q8_0")) model->precision_q8 = true;
+                else if (!strcmp(parent, "q4_k_m")) model->precision_q4 = true;
+            } else {
+                if (!S_ISDIR(effective.st_mode) && (effective.st_mode & 0111)) ++model->programs;
+                if (!linked) model->own_bytes += effective.st_size;
+            }
+        }
+        free(path);
+        free(entries[i]);
+    }
+    free(entries);
+}
+
+static size_t admin_models_json(AdminBuffer *output, const char *root) {
+    char *bin = admin_format("%s/bin", root);
+    struct dirent **entries = NULL;
+    int count = bin ? scandir(bin, &entries, NULL, alphasort) : -1;
+    size_t first = 0, broken_total = 0;
+    admin_buffer_string(output, "[");
+    if (count >= 0) for (int i = 0; i < count; ++i) {
+        char *path = admin_format("%s/%s", bin, entries[i]->d_name);
+        struct stat metadata;
+        if (path && entries[i]->d_name[0] != '.' && stat(path, &metadata) == 0 && S_ISDIR(metadata.st_mode)) {
+            AdminModel model = {.name = entries[i]->d_name};
+            char number[32];
+            admin_model_walk(&model, path);
+            if (first++) admin_buffer_string(output, ",");
+            admin_buffer_string(output, "{\"name\":");
+            admin_json_string(output, model.name);
+            admin_buffer_string(output, ",\"precisions\":[");
+            bool comma = false;
+            if (model.precision_fp16) admin_buffer_string(output, "\"fp16\""), comma = true;
+            if (model.precision_q8) {
+                if (comma) admin_buffer_string(output, ",");
+                admin_buffer_string(output, "\"q8_0\"");
+                comma = true;
+            }
+            if (model.precision_q4) {
+                if (comma) admin_buffer_string(output, ",");
+                admin_buffer_string(output, "\"q4_k_m\"");
+            }
+            admin_buffer_string(output, "],\"programs\":");
+            snprintf(number, sizeof number, "%lu", (unsigned long)model.programs);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"aot\":");
+            snprintf(number, sizeof number, "%lu", (unsigned long)model.aot);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"aot_bytes\":");
+            snprintf(number, sizeof number, "%lld", model.aot_bytes);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"linked\":");
+            snprintf(number, sizeof number, "%lu", (unsigned long)model.linked);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"broken\":");
+            snprintf(number, sizeof number, "%lu", (unsigned long)model.broken);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"own_bytes\":");
+            snprintf(number, sizeof number, "%lld", model.own_bytes);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, "}");
+            broken_total += model.broken;
+        }
+        free(path);
+        free(entries[i]);
+    }
+    free(entries);
+    free(bin);
+    admin_buffer_string(output, "]");
+    return broken_total;
+}
+
+static size_t admin_described_files_json(AdminBuffer *output, const char *root,
+                                         const char *relative, bool directories,
+                                         bool programs_only) {
+    char *directory = admin_format("%s/%s", root, relative);
+    struct dirent **entries = NULL;
+    int count = directory ? scandir(directory, &entries, NULL, alphasort) : -1;
+    size_t first = 0, broken = 0;
+    admin_buffer_string(output, "[");
+    if (count >= 0) for (int i = 0; i < count; ++i) {
+        char *path = admin_format("%s/%s", directory, entries[i]->d_name);
+        struct stat link, target;
+        if (!path || entries[i]->d_name[0] == '.' || lstat(path, &link)) {
+            free(path);
+            free(entries[i]);
+            continue;
+        }
+        if (directories != !!S_ISDIR(link.st_mode)) {
+            free(path);
+            free(entries[i]);
+            continue;
+        }
+        if (directories) {
+            if (first++) admin_buffer_string(output, ",");
+            admin_json_string(output, entries[i]->d_name);
+        } else {
+            bool linked = S_ISLNK(link.st_mode);
+            bool is_broken = linked && stat(path, &target);
+            off_t size = linked && !is_broken ? target.st_size : link.st_size;
+            bool executable = !is_broken && (linked ? target.st_mode : link.st_mode) & 0111;
+            if (is_broken) {
+                free(path);
+                free(entries[i]);
+                continue;
+            }
+            if (programs_only && !executable) {
+                free(path);
+                free(entries[i]);
+                continue;
+            }
+            if (first++) admin_buffer_string(output, ",");
+            admin_buffer_string(output, "{\"path\":");
+            admin_json_string(output, entries[i]->d_name);
+            admin_buffer_string(output, ",\"link\":");
+            if (linked) {
+                char destination[PATH_MAX];
+                ssize_t length = readlink(path, destination, sizeof destination - 1);
+                if (length >= 0) destination[length] = '\0';
+                admin_json_string(output, length >= 0 ? destination : "");
+            } else admin_buffer_string(output, "\"\"");
+            admin_buffer_string(output, ",\"broken\":");
+            admin_buffer_string(output, is_broken ? "true" : "false");
+            admin_buffer_string(output, ",\"size\":");
+            char number[32];
+            snprintf(number, sizeof number, "%lld", (long long)size);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"kind\":");
+            const char *kind = admin_aot_file(entries[i]->d_name, size) ? "aot" :
+                               admin_ends_with(entries[i]->d_name, ".metallib") ? "kernels" :
+                               executable ? "program" : "other";
+            admin_json_string(output, kind);
+            admin_buffer_string(output, "}");
+        }
+        free(path);
+        free(entries[i]);
+    }
+    free(entries);
+    free(directory);
+    admin_buffer_string(output, "]");
+    return broken;
+}
+
+static void admin_installation_json(AdminBuffer *output, const AdminPaths *paths,
+                                    const char *state, const char *display_path,
+                                    const char *cloned_from, const char *created) {
+    bool live = !strcmp(state, "default") || !strcmp(state, "attached");
+    char number[32];
+    admin_buffer_string(output, "{\"name\":");
+    admin_json_string(output, paths->name);
+    admin_buffer_string(output, ",\"state\":");
+    admin_json_string(output, state);
+    admin_buffer_string(output, ",\"path\":");
+    admin_json_string(output, display_path);
+    admin_buffer_string(output, ",\"cloned_from\":");
+    admin_json_string(output, cloned_from);
+    admin_buffer_string(output, ",\"created\":");
+    admin_json_string(output, created);
+    admin_buffer_string(output, ",\"settings\":");
+    admin_settings_summary_json(output, paths);
+    if (live) {
+        size_t broken;
+        admin_buffer_string(output, ",\"moirae\":{\"path\":");
+        admin_json_string(output, paths->moirae);
+        admin_buffer_string(output, ",\"exists\":");
+        admin_buffer_string(output, admin_directory_exists(paths->moirae) ? "true" : "false");
+        admin_buffer_string(output, ",\"models\":");
+        broken = admin_models_json(output, paths->moirae);
+        admin_buffer_string(output, ",\"weights\":");
+        broken += admin_described_files_json(output, paths->moirae, "weights", false, false);
+        admin_buffer_string(output, ",\"sources\":");
+        admin_described_files_json(output, paths->moirae, "models", true, false);
+        admin_buffer_string(output, ",\"sessions\":");
+        snprintf(number, sizeof number, "%lu", (unsigned long)admin_count_sessions(paths->moirae));
+        admin_buffer_string(output, number);
+        admin_buffer_string(output, ",\"broken\":");
+        snprintf(number, sizeof number, "%lu", (unsigned long)broken);
+        admin_buffer_string(output, number);
+        admin_buffer_string(output, "},\"moirai\":{\"path\":");
+        admin_json_string(output, paths->moirai);
+        admin_buffer_string(output, ",\"exists\":");
+        admin_buffer_string(output, admin_directory_exists(paths->moirai) ? "true" : "false");
+        admin_buffer_string(output, ",\"programs\":");
+        admin_described_files_json(output, paths->moirai, "bin", false, true);
+        admin_buffer_string(output, ",\"conversations\":");
+        snprintf(number, sizeof number, "%lu", (unsigned long)admin_count_sessions(paths->moirai));
+        admin_buffer_string(output, number);
+        admin_buffer_string(output, "}");
+    }
+    admin_buffer_string(output, "}");
+}
+
 static int admin_status_json(const AdminPaths *paths, bool with_processes) {
     AdminBuffer output = {0};
+    AdminPaths item_paths = {0};
     AdminProcesses processes = {0};
-    char number[64];
-    if (with_processes && !admin_processes_scan(paths, &processes)) {
-        admin_error("cannot inspect running processes");
+    AnankeDashboardSandbox *sandboxes = NULL;
+    size_t sandbox_count = 0;
+    char number[64], error[512] = "";
+    if (ananke_dashboard_sandboxes(paths->ananke, &sandboxes, &sandbox_count, error, sizeof error)) {
+        admin_error("%s", error);
         return 1;
     }
     admin_buffer_string(&output, "{\"time\":");
-    snprintf(number, sizeof(number), "%.0f", (double)time(NULL));
+    snprintf(number, sizeof number, "%.0f", (double)time(NULL));
     admin_buffer_string(&output, number);
-    admin_buffer_string(&output, ",\"installations\":[{\"name\":\"default\",\"state\":\"default\",\"path\":");
-    admin_json_string(&output, paths->moirae);
-    admin_buffer_string(&output, ",\"cloned_from\":\"\",\"moirae\":{\"path\":");
-    admin_json_string(&output, paths->moirae);
-    admin_buffer_string(&output, ",\"exists\":");
-    admin_buffer_string(&output, admin_directory_exists(paths->moirae) ? "true" : "false");
-    admin_buffer_string(&output, ",\"models\":[],\"sessions\":");
-    snprintf(number, sizeof(number), "%lu", (unsigned long)admin_count_sessions(paths->moirae));
-    admin_buffer_string(&output, number);
-    admin_buffer_string(&output, ",\"broken\":0},\"moirai\":{\"path\":");
-    admin_json_string(&output, paths->moirai);
-    admin_buffer_string(&output, ",\"exists\":");
-    admin_buffer_string(&output, admin_directory_exists(paths->moirai) ? "true" : "false");
-    admin_buffer_string(&output, ",\"conversations\":");
-    snprintf(number, sizeof(number), "%lu", (unsigned long)admin_count_sessions(paths->moirai));
-    admin_buffer_string(&output, number);
-    admin_buffer_string(&output, "}}]");
+    admin_buffer_string(&output, ",\"installations\":[");
+    admin_installation_json(&output, paths, "default", paths->moirae, "", "");
+    for (size_t i = 0; i < sandbox_count; ++i) {
+        struct stat metadata;
+        const char *state = sandboxes[i].attached ?
+            (stat(sandboxes[i].path, &metadata) == 0 && S_ISDIR(metadata.st_mode) ? "attached" : "missing") :
+            "detached";
+        admin_paths_free(&item_paths);
+        item_paths.name = admin_strdup(sandboxes[i].name);
+        item_paths.suite_home = admin_strdup(paths->suite_home);
+        item_paths.ananke = admin_strdup(paths->ananke);
+        item_paths.sandbox_root = admin_strdup(sandboxes[i].path);
+        item_paths.moirae = admin_format("%s/moirae", sandboxes[i].path);
+        item_paths.moirai = admin_format("%s/moirai", sandboxes[i].path);
+        item_paths.attached = sandboxes[i].attached;
+        admin_buffer_string(&output, ",");
+        admin_installation_json(&output, &item_paths, state, sandboxes[i].path,
+                                sandboxes[i].cloned_from, sandboxes[i].created);
+    }
+    admin_buffer_string(&output, "]");
     if (with_processes) {
         admin_buffer_string(&output, ",\"processes\":{\"default\":");
+        if (!admin_processes_scan(paths, &processes)) goto process_failure;
         admin_json_process_group(&output, &processes);
+        admin_processes_free(&processes);
+        for (size_t i = 0; i < sandbox_count; ++i) {
+            struct stat metadata;
+            if (!sandboxes[i].attached || stat(sandboxes[i].path, &metadata) ||
+                !S_ISDIR(metadata.st_mode)) continue;
+            admin_paths_free(&item_paths);
+            item_paths.name = admin_strdup(sandboxes[i].name);
+            item_paths.suite_home = admin_strdup(paths->suite_home);
+            item_paths.ananke = admin_strdup(paths->ananke);
+            item_paths.moirae = admin_format("%s/moirae", sandboxes[i].path);
+            item_paths.moirai = admin_format("%s/moirai", sandboxes[i].path);
+            admin_buffer_string(&output, ",");
+            admin_json_string(&output, sandboxes[i].name);
+            admin_buffer_string(&output, ":");
+            if (!admin_processes_scan(&item_paths, &processes)) goto process_failure;
+            admin_json_process_group(&output, &processes);
+            admin_processes_free(&processes);
+        }
         admin_buffer_string(&output, "}");
     }
     admin_buffer_string(&output, "}\n");
     fputs(output.text, stdout);
     admin_buffer_free(&output);
-    admin_processes_free(&processes);
+    admin_paths_free(&item_paths);
+    ananke_dashboard_sandboxes_free(sandboxes, sandbox_count);
     return 0;
+process_failure:
+    admin_error("cannot inspect running processes");
+    admin_buffer_free(&output);
+    admin_processes_free(&processes);
+    admin_paths_free(&item_paths);
+    ananke_dashboard_sandboxes_free(sandboxes, sandbox_count);
+    return 1;
 }
 
 static void admin_usage(void) {
@@ -2133,13 +2510,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     if (strcmp(command, "processes") == 0) {
-        AdminProcesses processes = {0};
-        if (!admin_processes_scan(&paths, &processes)) admin_error("cannot inspect running processes");
-        else {
-            admin_print_processes(&processes);
-            result = 0;
-        }
-        admin_processes_free(&processes);
+        result = admin_print_all_processes(&paths);
     } else if (strcmp(command, "status") == 0) {
         result = admin_status_json(&paths, !no_processes);
     } else if (strcmp(command, "gateways") == 0 || strcmp(command, "proxies") == 0) {

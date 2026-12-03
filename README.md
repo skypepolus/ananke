@@ -31,7 +31,8 @@ RWKV-7 instead uses the separately documented sparse trie in
 installation's settings and gateway/proxy start-stop/log discovery. Complete
 status, process listings, sandbox operations, model installation, and archival
 operations still use the Python dashboard. The Python-free `ananke-tui` is
-currently a separate, default-installation-only view; see
+currently a separate view that lists registered sandboxes and routes supported
+operations by name; see
 [`docs/DASHBOARD.md`](docs/DASHBOARD.md) for its exact limits.
 Qwen3.8 and all-MiniLM-L6-v2 can be installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and

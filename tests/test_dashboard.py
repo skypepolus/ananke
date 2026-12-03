@@ -2,6 +2,8 @@ import importlib
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -133,6 +135,43 @@ class RegistryTest(HomeCase):
         (self.root / "home").mkdir()
         (self.root / "home" / "broken.toml").write_text("name = \n")
         self.assertEqual(registry.sandboxes(), [])
+
+    def test_native_status_matches_python_sandbox_inventory(self):
+        default_moirae, default_moirai = make_installation(self.root / "default")
+        (self.root / ".moirae").parent.mkdir(parents=True, exist_ok=True)
+        default_moirae.rename(self.root / ".moirae")
+        default_moirai.rename(self.root / ".moirai")
+        model = self.root / ".moirae" / "bin" / "qwen3.5-27b" / "fp16"
+        os.symlink(self.root / "missing-aot.bin", model / "broken_aot.bin")
+        (self.root / ".moirae" / "weights").mkdir()
+        (self.root / ".moirae" / "weights" / "vocab.bin").write_bytes(b"v")
+        (self.root / ".moirae" / "models" / "source-model").mkdir(parents=True)
+        attached = self.sandbox_dir("attached")
+        detached = registry.attach(attached, name="different-file-name")
+        registry.detach(detached.name)
+        registry.attach(self.sandbox_dir("live"))
+        missing = self.sandbox_dir("missing")
+        registry.attach(missing, name="missing")
+        shutil.rmtree(missing)
+        shutil.copytree(self.root / "home", self.root / ".ananke")
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        completed = subprocess.run([admin, "--home", self.root, "status", "--json", "--no-processes"],
+                                   capture_output=True, text=True, check=True)
+        native = json.loads(completed.stdout)["installations"]
+        python = api.snapshot(self.root, with_processes=False)["installations"]
+        self.assertEqual([item["name"] for item in native],
+                         [item["name"] for item in python])
+        self.assertEqual({item["name"]: item["state"] for item in native},
+                         {item["name"]: item["state"] for item in python})
+        self.assertEqual({item["name"]: item["path"] for item in native},
+                         {item["name"]: item["path"] for item in python})
+        native_default = native[0]
+        python_default = python[0]
+        self.assertEqual(native_default["moirae"], python_default["moirae"])
+        self.assertEqual(native_default["moirai"], python_default["moirai"])
+        completed = subprocess.run([admin, "--home", self.root, "processes", "--json"],
+                                   capture_output=True, text=True, check=True)
+        self.assertEqual(set(json.loads(completed.stdout)), {"default", "live"})
 
 
 class ScanTest(HomeCase):

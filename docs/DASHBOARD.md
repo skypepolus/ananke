@@ -12,7 +12,7 @@ and streaming installation of model weights (phase 3).
 ```bash
 python3 tools/ananke_dash.py tui                  # terminal dashboard (curses)
 make build/ananke-tui                            # experimental Python-free dashboard
-build/ananke-tui                                 # default installation only
+build/ananke-tui                                 # default installation and registered sandboxes
 make build/ananke-approvals                       # experimental native approval view
 build/ananke-approvals --socket /absolute/path/to/moirai.sock
 swift run --package-path app/AnankeDashboard --scratch-path /tmp/ananke-swift   # native window
@@ -107,8 +107,10 @@ The window (Settings tab, **Gateway** box), the terminal (`u`, `h`) and the comm
 and stop the gateway (`<moirai>/bin/moirai`, which serves a Unix socket and no HTTP) of an installation, and the OpenAI proxy beside it; the default installation or any
 attached sandbox can run one. The installed Swift window uses the native `ananke-admin` binary for the default
 installation's settings, gateway/proxy start/stop, logs and gateway discovery. Status, process listing and sandbox
-operations still use Python until native registry and inventory parity is complete; tool events, conversation listing and approval list/answer
-go directly through the gateway's Unix socket. For Qwen3.8 and MiniLM, the
+operations still use Python in the Swift frontend; the native admin and TUI now have registry/inventory parity for them.
+Sandbox attach/detach/forget still use the Python dashboard. Tool events,
+conversation listing and approval list/answer use the gateway's Unix socket.
+For Qwen3.8 and MiniLM, the
 Python dashboard starts and observes `ananke-aot-install` when it is present
 and executable; otherwise it uses the Python installer. Other models and
 legacy archive/file-edit operations remain Python-backed.
@@ -122,13 +124,15 @@ An explicitly configured `ANANKE_ADMIN` must be executable. Rebuild and
 reinstall the admin when upgrading; older binaries do not support this command.
 The C API is declared in `include/ananke_dashboard.h` and built as
 `build/libananke-dashboard.a`. The experimental `ananke-tui` uses the native
-admin and approval view without Python for default-installation status,
-gateway/proxy start/stop, quota collection, prompt editing and approvals. It finds these binaries beside
+admin and approval view without Python for status/inventory of the default
+installation and registered sandboxes, and for their gateway/proxy start/stop,
+quota collection, prompt editing and approvals. It finds these binaries beside
 itself when invoked by path, or on `PATH` when invoked by name. `ANANKE_ADMIN`
 overrides the admin and selects the approval view beside that binary (or on
 `PATH` for a bare name). Its `--home` selects an absolute suite home (not the registry
-directory). It does not show sandbox inventory or model listings, and its process
-count covers gateways and proxies, not engine processes. Starting runs the native
+directory). It lists sandboxes and their inventory, including attached, detached
+and missing states. Model details are not yet exposed in the native TUI, and its
+process count covers gateways and proxies, not engine processes. Starting runs the native
 quota collector first, removes eligible caches, creates verified session
 archives when needed, and passes the remaining cache allowance to the engines.
 The full terminal dashboard
@@ -140,9 +144,9 @@ The default installation's system prompt is also read and written by the
 shared C core; the window and existing TUI use native writes when the admin
 is available. Sandbox prompt edits and prompts containing NUL still use the
 Python backend. Other settings, sandbox operations, install job management,
-and archive operations have not yet been migrated. An experimental native reader
-handles canonical flat sandbox registrations, but is not connected to the
-frontends: it does not yet match the Python registry's full discovery semantics.
+and archive operations have not yet been migrated. The native registry reader
+scans registrations by declared name, including differently named TOML files,
+and is used by `ananke-admin status/processes` and `ananke-tui`.
 
 Starting:
 
@@ -430,7 +434,5 @@ suite also invokes `ananke-admin disk default --collect --json` and restores the
 native archive with the Python oracle.
 
 For scripts, the native quota command is
-`ananke-admin disk default --collect --json`. It uses the saved default
-installation quota and has the same cache-first, archive-second policy as the
-Python `disk --collect`; it is available only for the default installation
-until sandbox registry parity is complete.
+`ananke-admin disk NAME --collect --json`. It uses the saved installation quota
+and has the same cache-first, archive-second policy as Python `disk --collect`.

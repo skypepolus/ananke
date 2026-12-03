@@ -50,6 +50,19 @@ static void test_terminal(int editor_fails) {
     pid_t child;
     posix_spawn_file_actions_t actions;
     assert(mkdtemp(home));
+    char sandbox[PATH_MAX], registration[PATH_MAX];
+    assert(snprintf(registry, sizeof registry, "%s/.ananke", home) < (int)sizeof registry);
+    assert(snprintf(sandbox, sizeof sandbox, "%s/sandbox", home) < (int)sizeof sandbox);
+    assert(snprintf(registration, sizeof registration, "%s/sandbox.toml", registry) < (int)sizeof registration);
+    assert(mkdir(registry, 0700) == 0 && mkdir(sandbox, 0700) == 0);
+    char sandbox_moirae[PATH_MAX], sandbox_moirai[PATH_MAX];
+    assert(snprintf(sandbox_moirae, sizeof sandbox_moirae, "%s/moirae", sandbox) < (int)sizeof sandbox_moirae);
+    assert(snprintf(sandbox_moirai, sizeof sandbox_moirai, "%s/moirai", sandbox) < (int)sizeof sandbox_moirai);
+    assert(mkdir(sandbox_moirae, 0700) == 0 && mkdir(sandbox_moirai, 0700) == 0);
+    int registration_fd = open(registration, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(registration_fd >= 0);
+    dprintf(registration_fd, "name = \"sandbox\"\npath = \"%s\"\nattached = true\n", sandbox);
+    assert(close(registration_fd) == 0);
     assert(snprintf(editor, sizeof editor, "%s/editor", home) < (int)sizeof editor);
     int fd = open(editor, O_WRONLY | O_CREAT | O_EXCL, 0700);
     assert(fd >= 0);
@@ -81,7 +94,7 @@ static void test_terminal(int editor_fails) {
             if (n > 0) { used += (size_t)n; output[used] = '\0'; }
         }
         if (!sent && strstr(output, "Ananke native dashboard")) {
-            assert(write(master, "uncpq", 5) == 5);
+            assert(write(master, "junpcq", 6) == 6);
             sent = 1;
         }
         pid_t result = waitpid(child, &status, WNOHANG);
@@ -94,11 +107,10 @@ static void test_terminal(int editor_fails) {
     }
     close(master);
     assert(sent && exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-    assert(strstr(output, "Start the default gateway"));
+    assert(strstr(output, "Start sandbox"));
     assert(strstr(output, "not yet available"));
-    assert(snprintf(registry, sizeof registry, "%s/.ananke", home) < (int)sizeof registry);
     assert(snprintf(settings, sizeof settings, "%s/settings", registry) < (int)sizeof settings);
-    assert(snprintf(prompt, sizeof prompt, "%s/default.system.txt", settings) < (int)sizeof prompt);
+    assert(snprintf(prompt, sizeof prompt, "%s/sandbox.system.txt", settings) < (int)sizeof prompt);
     if (editor_fails) {
         assert(strstr(output, "editor failed"));
         assert(access(prompt, F_OK) == -1 && errno == ENOENT);
@@ -111,9 +123,11 @@ static void test_terminal(int editor_fails) {
         close(fd);
         assert(unlink(prompt) == 0);
         assert(rmdir(settings) == 0);
-        assert(rmdir(registry) == 0);
     }
+    assert(unlink(registration) == 0);
+    assert(rmdir(registry) == 0);
     assert(unlink(editor) == 0);
+    assert(rmdir(sandbox_moirae) == 0 && rmdir(sandbox_moirai) == 0 && rmdir(sandbox) == 0);
     assert(rmdir(home) == 0);
 }
 

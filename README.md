@@ -24,10 +24,16 @@ Consumers add `-I<ananke>/include`; moirae defaults to `ANANKE ?= ../ananke`.
 uses static working storage and is not reentrant; serialize concurrent calls.
 RWKV-7 instead uses the separately documented sparse trie in
 `docs/RWKV7_AOT.md`.
-`make install` puts `ananke-admin` under the suite's `.moirai/bin`. The Swift
-window uses it for serving-time status, settings, process discovery and
-gateway/proxy start-stop/log operations; model installation and legacy file
-editing remain Python-backed.
+`make install` puts `ananke-admin` and `ananke-aot-install` under the suite's
+`.moirai/bin`. The Swift window uses `ananke-admin` for serving-time status,
+settings, process discovery and gateway/proxy start-stop/log operations. The
+Qwen3.8 and all-MiniLM-L6-v2 can be installed by `ananke-aot-install` without
+Python. It reads pinned Qwen Safetensors by range, converts text, vision and
+vocabulary AOT files, and invokes native `moirae_quantize`. For MiniLM it
+downloads the complete pinned checkpoint and converts it to `MINILM01` FP32
+in C. The dashboard's installation job management still uses Python and falls
+back to the Python installer if the native binary is unavailable. Other model
+installers and legacy file editing remain Python-backed.
 The TinyRoBERTa SQuAD2 converter validates the pinned six-layer RoBERTa QA
 contract and emits the FP32 AOT weights consumed by Moirae's Metal process.
 
@@ -73,8 +79,35 @@ passed with the streamed AOT selected explicitly. Live header-only validation
 also accepted all `5,291` DeepSeek-V2-Lite, `18,625` Kanana-2, and `771`
 DeepSeek-R1-Qwen tensor contracts across `4`, `13`, and `8` shards.
 
-The same installer streams `qwen3.8-27b` and `qwen3.5-27b` straight into `<prefix>/bin/<model>/` as FP16 and, with
+The Python reference installer streams `qwen3.8-27b` and `qwen3.5-27b` straight into `<prefix>/bin/<model>/` as FP16 and, with
 `moirae_quantize`, Q4_K_M weights, plus the vision tower and vocabulary (`--precision fp16 --precision q4_k_m`,
 `--accept-license apache-2.0`). It reads a pinned revision with range requests, so the 52 GiB checkpoint is never
 stored, and reports progress as JSON lines with `--progress-json`; [docs/DASHBOARD.md](docs/DASHBOARD.md) describes
 the terminal and window front ends that drive it.
+
+The installed Qwen3.8 path needs no Python process:
+
+```bash
+~/.moirai/bin/ananke-aot-install qwen3.8-27b --prefix ~/.moirae \
+  --precision q4_k_m --accept-license apache-2.0
+~/.moirai/bin/ananke-aot-install all-MiniLM-L6-v2 --prefix ~/.moirae \
+  --accept-license apache-2.0
+```
+
+The dashboard selects this binary for those two models when it is executable. The C
+converter is checked byte-for-byte against the Python converter on both the
+language model and vision checkpoint. The native Qwen3.8 vocabulary matches
+the Python 3.9 converter (Unicode 13); Python 3.12 uses Unicode 15 tables and
+produces a different tokenizer section. The Qwen manifest records
+Hub-reported shard SHA-256 values separately: range reads do not verify the
+whole-shard hashes. MiniLM's downloaded files are checked against pinned
+hashes. The native installer locks each model installation and publishes the
+manifest last. MiniLM checks its manifest, output hash and runtime metadata
+before treating an install as complete. Qwen checks its manifest, required
+metadata hashes, and the structure, recorded sizes and SHA-256 hashes of its
+AOT files. A checksum mismatch stops installation without replacing the file;
+move the affected file aside before retrying. Older manifests without AOT hashes
+are upgraded by hashing the existing structurally valid files: this establishes
+a new baseline, not proof that those files match the original conversion.
+The hashes detect subsequent changes, not malicious changes to both files and
+manifest. Checking existing FP16 or Q4 files requires reading them in full.

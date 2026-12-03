@@ -128,6 +128,24 @@ class CommandTest(unittest.TestCase):
                                          "--progress-json", "--precision", "fp16", "--precision", "q4_k_m",
                                          "--quantizer", "/q", "--force"])
 
+    def test_qwen38_command_can_use_the_native_installer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            native = Path(directory) / "ananke-aot-install"
+            native.write_bytes(b"x")
+            native.chmod(0o755)
+            arguments = install.command("qwen3.8-27b", "/p", ["q4_k_m"], "apache-2.0",
+                                        native_installer=native)
+            self.assertEqual(arguments, [str(native), "qwen3.8-27b", "--prefix", "/p",
+                                         "--accept-license", "apache-2.0", "--progress-json",
+                                         "--precision", "q4_k_m"])
+            with self.assertRaisesRegex(install.InstallError, "supports only"):
+                install.command("qwen3.5-27b", "/p", ["fp16"], "apache-2.0", native_installer=native)
+            arguments = install.command("all-MiniLM-L6-v2", "/p", ["fp32"], "apache-2.0",
+                                        native_installer=native)
+        self.assertEqual(arguments, [str(native), "all-MiniLM-L6-v2", "--prefix", "/p",
+                                     "--accept-license", "apache-2.0", "--progress-json",
+                                     "--precision", "fp32"])
+
     def test_preflight_compares_the_disk_and_memory_with_what_the_install_needs(self):
         installer = install.installer_module()
         sizes = installer.QWEN35_MODELS["qwen3.8-27b"]["sizes"]

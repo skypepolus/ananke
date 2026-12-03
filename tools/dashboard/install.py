@@ -92,7 +92,7 @@ def find(moirae_root, name):
     raise InstallError("unknown model %s (see `models`)" % name)
 
 
-def command(model, prefix, precisions, accept, quantizer=None, force=False):
+def command(model, prefix, precisions, accept, quantizer=None, force=False, native_installer=None):
     """The installer's command line. `accept` must be the model's own license ID: nothing is accepted for the user."""
     installer = installer_module()
     table = {**installer.MODELS, **installer.SHARDED_MODELS, **installer.QWEN35_MODELS}
@@ -102,8 +102,13 @@ def command(model, prefix, precisions, accept, quantizer=None, force=False):
     if accept != license_id:
         raise InstallError("the %s license of %s has not been accepted (it is %s)" % (
             license_id, table[model]["repo_id"], "not given" if not accept else "for %s" % accept))
-    arguments = [sys.executable, str(INSTALLER), model, "--prefix", str(prefix), "--accept-license", license_id,
-                 "--progress-json"]
+    if native_installer is not None and model not in ("qwen3.8-27b", "all-MiniLM-L6-v2"):
+        raise InstallError("the native installer supports only qwen3.8-27b and all-MiniLM-L6-v2")
+    if native_installer is not None and (
+            not Path(native_installer).is_file() or not os.access(native_installer, os.X_OK)):
+        raise InstallError("native installer is not installed: %s" % native_installer)
+    launcher = [str(native_installer)] if native_installer is not None else [sys.executable, str(INSTALLER)]
+    arguments = launcher + [model, "--prefix", str(prefix), "--accept-license", license_id, "--progress-json"]
     for precision in precisions or ():
         arguments += ["--precision", precision]
     if quantizer:
@@ -230,12 +235,12 @@ def preflight(moirae_root, model, precisions=None, force=False):
     return installer.preflight(model, precisions or ("fp16",), Path(moirae_root), force)
 
 
-def start(model, prefix, precisions, accept, quantizer=None, force=False):
+def start(model, prefix, precisions, accept, quantizer=None, force=False, native_installer=None):
     """Starts the install, unless this machine cannot hold it (InstallError says why, before anything is downloaded)."""
     problems = preflight(prefix, model, precisions, force)["problems"]
     if problems:
         raise InstallError(problems[0])
-    job = InstallJob(command(model, prefix, precisions, accept, quantizer, force))
+    job = InstallJob(command(model, prefix, precisions, accept, quantizer, force, native_installer))
     job.start()
     return job
 

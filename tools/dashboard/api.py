@@ -223,7 +223,11 @@ def start_install(name, model, precisions, accept, quantizer=None, force=False, 
     paths = _paths(name, home)
     if name != settings.DEFAULT and _state(registry.get(name)) != "attached":
         raise registry.RegistryError("%s is not attached" % name)
-    return install.start(model, paths["moirae"], precisions, accept, quantizer, force)
+    native_installer = paths["moirai"] / "bin" / "ananke-aot-install"
+    use_native = model in ("qwen3.8-27b", "all-MiniLM-L6-v2") and \
+                 native_installer.is_file() and os.access(native_installer, os.X_OK)
+    return install.start(model, paths["moirae"], precisions, accept, quantizer, force,
+                         native_installer if use_native else None)
 
 
 def gateways(name, home=None):

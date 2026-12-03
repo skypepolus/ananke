@@ -46,6 +46,43 @@ static void test_command_socket_parsing(void) {
     assert(admin_program_is("/h/.moirai/bin/moirai-proxy --port 9000", "moirai-proxy"));
 }
 
+static void test_spawn_preserves_template_and_mcp_settings(void) {
+    AdminPaths paths = {0};
+    AdminSettings settings = {0};
+    char *const arguments[] = {"/usr/bin/env", NULL};
+    char *old_templates = getenv("ANANKE_CHAT_TEMPLATES") ? strdup(getenv("ANANKE_CHAT_TEMPLATES")) : NULL;
+    char *old_mcp = getenv("MOIRAI_BUILTIN_MCP") ? strdup(getenv("MOIRAI_BUILTIN_MCP")) : NULL;
+    paths.suite_home = "/tmp";
+    paths.moirae = "/tmp/.moirae";
+    paths.moirai = "/tmp/.moirai";
+    paths.ananke = "/tmp/.ananke";
+    paths.name = "default";
+    assert(setenv("ANANKE_CHAT_TEMPLATES", "/custom/chat_templates.json", 1) == 0);
+    assert(setenv("MOIRAI_BUILTIN_MCP", "reflection", 1) == 0);
+    for (int managed = 0; managed <= 1; managed++) {
+        char path[] = "build/test-admin-env-XXXXXX";
+        int descriptor = mkstemp(path), status;
+        assert(descriptor >= 0);
+        settings.managed = managed;
+        settings.clock_on = true;
+        pid_t child = admin_spawn("/usr/bin/env", arguments, descriptor, &paths, &settings);
+        assert(child > 0);
+        assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        close(descriptor);
+        char *output = admin_read_file(path, 1024 * 1024);
+        assert(output && strstr(output, "ANANKE_CHAT_TEMPLATES=/custom/chat_templates.json\n"));
+        assert(!strstr(output, "MOIRAI_BUILTIN_MCP=reflection"));
+        assert(managed ? strstr(output, "MOIRAI_BUILTIN_MCP=clock\n") != NULL :
+                         strstr(output, "MOIRAI_BUILTIN_MCP=") == NULL);
+        free(output);
+        assert(unlink(path) == 0);
+    }
+    if (old_templates) { setenv("ANANKE_CHAT_TEMPLATES", old_templates, 1); free(old_templates); }
+    else unsetenv("ANANKE_CHAT_TEMPLATES");
+    if (old_mcp) { setenv("MOIRAI_BUILTIN_MCP", old_mcp, 1); free(old_mcp); }
+    else unsetenv("MOIRAI_BUILTIN_MCP");
+}
+
 static void test_settings_defaults_and_overrides(void) {
     AdminPaths paths = {0};
     AdminSettings settings;
@@ -119,6 +156,7 @@ int main(void) {
     test_numbers_and_names();
     test_json_and_configuration();
     test_command_socket_parsing();
+    test_spawn_preserves_template_and_mcp_settings();
     test_settings_defaults_and_overrides();
     test_process_and_status_shapes();
     return 0;

@@ -103,8 +103,10 @@ The window (Settings tab, **Gateway** box), the terminal (`u`, `h`) and the comm
 and stop the gateway (`<moirai>/bin/moirai`, which serves a Unix socket and no HTTP) of an installation, and the OpenAI proxy beside it; the default installation or any
 attached sandbox can run one. The installed Swift window uses the native `ananke-admin` binary for serving-time status,
 settings, gateway/proxy start/stop, logs and process discovery; tool events, conversation listing and approval list/answer
-go directly through the gateway's Unix socket. Python remains in the window for model installation/conversion and legacy
-archive/file-edit operations. Starting:
+go directly through the gateway's Unix socket. For Qwen3.8 and MiniLM, the
+Python dashboard starts and observes `ananke-aot-install` when it is present
+and executable; otherwise it uses the Python installer. Other models and
+legacy archive/file-edit operations remain Python-backed. Starting:
 
 1. makes a configuration with `moirai --discover --prefix <moirae>` for the models the installation holds, with the
    chosen model as its default, in `<ANANKE_HOME>/gateway/NAME.json` (replaced at every start; `--config FILE` uses
@@ -300,9 +302,10 @@ answer; a client takes them only when it was started to.
 
 ## Installing models (phase 3)
 
-`models NAME` lists what `tools/aot_install.py` can install and what the installation already holds; the terminal
-(`n`) and the window (Models tab) show the same list. `install NAME MODEL` streams a model's weights from Hugging Face
-into the installation's `moirae/` tree, converting them tensor by tensor as they arrive:
+`models NAME` lists what the model installers can install and what the installation already holds; the terminal
+(`n`) and the window (Models tab) show the same list. `install NAME MODEL` downloads model weights from Hugging Face
+into the installation's `moirae/` tree. Qwen and the sharded models are converted from range reads; MiniLM is
+downloaded in full before conversion:
 
 | Model | Precisions | Written to |
 | --- | --- | --- |
@@ -320,26 +323,35 @@ history (moirai/README.md, "History search for Qwen3.8").
 **License first.** Nothing starts until the model's license has been accepted. The terminal shows the license and its
 link and asks; the window shows them with a link and a switch that must be on; `install` refuses without
 `--accept-license ID`, which must be the model's own license ID. The installer records the acceptance in the model's
-`aot-manifest.json`.
+`aot-manifest.json` on successful publication. Native installs take a per-model
+lock and publish the manifest last. MiniLM verifies the manifest, output hash
+and runtime metadata before reporting an existing install as complete.
+Qwen verifies required metadata hashes and AOT structure, recorded sizes and
+SHA-256 hashes. A mismatch stops the install; move the affected file aside
+before retrying. Older manifests without AOT hashes are upgraded using the
+existing structurally valid files as a baseline, which cannot verify their
+original contents. These hashes do not authenticate the manifest itself.
 
 **Qwen3.5-architecture models.** The checkpoint (about 52 GiB for a 27B model) is read with range requests, never stored,
 so a pinned revision of the repository is converted straight to the FP16 AOT file (50.1 GiB), with the vision tower
 (0.9 GiB) and the vocabulary. Q4_K_M (15.1 GiB) is then made from the FP16 file by `moirae_quantize`, which is built with
 `make moirae_quantize` in moirae and found as `--quantizer`, `$MOIRAE_QUANTIZE`, `<prefix>/bin/moirae_quantize` or the
 sibling `moirae/build/`. Asking for Q4_K_M alone removes the FP16 file afterwards (an FP16 file that was there stays).
-A file that is installed is kept unless `--force`. The install needs free disk space for what it writes, about 53 GiB
+A valid installed file is kept unless `--force`; invalid or incomplete files
+are rebuilt. The install needs free disk space for what it writes, about 53 GiB
 for FP16 alone and 68 GiB when Q4_K_M is made (the FP16 file is on disk while it is quantized, and a Q4_K_M-only install
 is 16 GiB once it is removed); see "Before it starts" below. Streaming
 was checked against the real repositories: the headers and tensors read over the network equal the local files', and
-the vision tower and vocabulary it writes are byte for byte those the local converters write. A 52 GiB stream took 36
+the vision tower matches the local converter. The native vocabulary matches
+the Python 3.9 converter's Unicode 13 tables, but not Python 3.12's Unicode 15
+tables. A 52 GiB stream took 36
 minutes at the 25 MB/s (decimal, as networks count) measured on this machine (parallel range requests did not help); the time is the connection's.
 
-**Progress and cancelling.** `aot_install.py --progress-json` prints one event per line (`plan`, `phase`, `progress`,
-`heartbeat`, `error`, `done`), which the dashboard draws as a bar over all the phases (weighted by how long each
-takes) and the phase's own progress, such as `tensor 288/707`. Q4_K_M reports only the seconds it has run. Cancelling
-(`k` in the terminal, Cancel in the window, Ctrl-C in `install`) sends the installer SIGTERM or SIGINT, which makes it
-remove the partly written files and exit; one that is killed outright leaves a hidden temporary file that the next
-install of the same model removes. Quitting the dashboard cancels a running install.
+**Progress and cancelling.** The native installer and `aot_install.py --progress-json` emit JSON events that the
+dashboard uses for phase and progress display. Qwen conversion reports tensor progress and quantization reports elapsed
+time. Native MiniLM conversion reports completed tensors and emits one completion event.
+Cancelling (`k` in the terminal, Cancel in the window, Ctrl-C in `install`) requests the installer to stop.
+An interrupted native MiniLM conversion removes its partial output. Quitting the dashboard cancels a running install.
 
 **Before it starts.** `preflight NAME MODEL` (and the install sheet of the window, and `i` in the terminal) checks
 the machine before anything is downloaded, and `install` runs the same check and stops on a problem:

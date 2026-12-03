@@ -6,6 +6,8 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <spawn.h>
+#include <sys/spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -28,6 +30,8 @@
 #endif
 
 #define ADMIN_MAX_PROMPT 65536
+
+extern char **environ;
 
 typedef struct {
     char *suite_home;
@@ -578,18 +582,25 @@ static char *admin_discover(const char *moirai, const char *moirae) {
     ssize_t length;
     int status;
     if (pipe(pipes) != 0) return NULL;
-    child = fork();
-    if (child < 0) {
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
+    char *const arguments[] = {(char *)moirai, "--discover", "--prefix", (char *)moirae, NULL};
+    if (posix_spawn_file_actions_init(&actions) ||
+        posix_spawnattr_init(&attributes)) {
         close(pipes[0]);
         close(pipes[1]);
         return NULL;
     }
-    if (child == 0) {
+    posix_spawn_file_actions_addclose(&actions, pipes[0]);
+    posix_spawn_file_actions_adddup2(&actions, pipes[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&actions, pipes[1]);
+    int spawn_error = posix_spawn(&child, moirai, &actions, &attributes, arguments, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    if (spawn_error) {
         close(pipes[0]);
-        dup2(pipes[1], STDOUT_FILENO);
         close(pipes[1]);
-        execl(moirai, moirai, "--discover", "--prefix", moirae, (char *)NULL);
-        _exit(127);
+        return NULL;
     }
     close(pipes[1]);
     while ((length = read(pipes[0], block, sizeof(block))) > 0)
@@ -791,19 +802,18 @@ malformed:
 }
 
 static bool admin_execute(const char *program, char *const arguments[]) {
-    pid_t child = fork();
+    pid_t child = 0;
     int status;
-    if (child < 0) return false;
-    if (child == 0) {
-        int null = open("/dev/null", O_WRONLY);
-        if (null >= 0) {
-            dup2(null, STDOUT_FILENO);
-            dup2(null, STDERR_FILENO);
-            close(null);
-        }
-        execv(program, arguments);
-        _exit(127);
-    }
+    posix_spawn_file_actions_t actions;
+    int spawn_error = posix_spawn_file_actions_init(&actions);
+    if (spawn_error) { errno = spawn_error; return false; }
+    spawn_error = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    if (!spawn_error)
+        spawn_error = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    if (!spawn_error)
+        spawn_error = posix_spawn(&child, program, &actions, NULL, arguments, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (spawn_error) { errno = spawn_error; return false; }
     if (waitpid(child, &status, 0) != child) return false;
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
@@ -1208,72 +1218,106 @@ static void admin_print_proxies(const AdminProcesses *processes) {
 
 static pid_t admin_spawn(const char *program, char *const arguments[], int log_descriptor,
                          const AdminPaths *paths, const AdminSettings *settings) {
-    pid_t child = fork();
-    if (child == 0) {
-        char idle[32], proxy[32];
-        char *mcp[128] = {0};
-        char *prompt_file, *templates;
-        size_t count = 0, index;
-        if (setsid() < 0) _exit(126);
-        if (log_descriptor >= 0) {
-            dup2(log_descriptor, STDOUT_FILENO);
-            dup2(log_descriptor, STDERR_FILENO);
-        } else {
-            int null = open("/dev/null", O_WRONLY);
-            if (null >= 0) {
-                dup2(null, STDOUT_FILENO);
-                dup2(null, STDERR_FILENO);
-                close(null);
-            }
-        }
-        {
-            int null = open("/dev/null", O_RDONLY);
-            if (null >= 0) {
-                dup2(null, STDIN_FILENO);
-                close(null);
-            }
-        }
-        setenv("MOIRAE_PATH", paths->moirae, 1);
-        setenv("MOIRAI_PATH", paths->moirai, 1);
-        setenv("MYTH_OF_ER_HOME", paths->suite_home, 1);
-        snprintf(idle, sizeof(idle), "%ld", settings->idle);
-        (void)idle;
-        snprintf(proxy, sizeof(proxy), "%ld", settings->proxy_port);
-        (void)proxy;
-        prompt_file = admin_format("%s/settings/%s.system.txt", paths->ananke, paths->name);
-        if (prompt_file) {
-            struct stat metadata;
-            if (stat(prompt_file, &metadata) == 0) setenv("MOIRAI_DEFAULT_SYSTEM_FILE", prompt_file, 1);
-            else unsetenv("MOIRAI_DEFAULT_SYSTEM_FILE");
-            free(prompt_file);
-        }
-        templates = admin_format("%s/share/chat_templates.json", paths->moirai);
-        if (templates) {
-            struct stat metadata;
-            if (getenv("ANANKE_CHAT_TEMPLATES") == NULL && stat(templates, &metadata) == 0)
-                setenv("ANANKE_CHAT_TEMPLATES", templates, 1);
-            free(templates);
-        }
-        if (settings->managed) {
-            const char *choices[3] = {"clock", "timers", "reflection"};
-            bool enabled[3] = {settings->clock_on, settings->timers_on, settings->reflection_on};
-            AdminBuffer value = {0};
-            for (index = 0; index < 3; ++index) {
-                if (!enabled[index]) continue;
-                if (count++) admin_buffer_string(&value, ",");
-                admin_buffer_string(&value, choices[index]);
-            }
-            if (value.text) setenv("MOIRAI_BUILTIN_MCP", value.text, 1);
-            else setenv("MOIRAI_BUILTIN_MCP", "", 1);
-            admin_buffer_free(&value);
-        } else {
-            unsetenv("MOIRAI_BUILTIN_MCP");
-        }
-        (void)mcp;
-        execv(program, arguments);
-        _exit(127);
+    pid_t child = 0;
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
+    char **env = NULL;
+    char **allocated_env = NULL;
+    size_t env_count = 0;
+    size_t allocated_count = 0;
+    char *entry;
+    int spawn_error = posix_spawn_file_actions_init(&actions);
+    if (spawn_error) { errno = spawn_error; return -1; }
+    spawn_error = posix_spawnattr_init(&attributes);
+    if (spawn_error) {
+        posix_spawn_file_actions_destroy(&actions);
+        errno = spawn_error;
+        return -1;
     }
+    if (log_descriptor >= 0) {
+        spawn_error = posix_spawn_file_actions_adddup2(&actions, log_descriptor, STDOUT_FILENO);
+        if (!spawn_error) spawn_error = posix_spawn_file_actions_adddup2(&actions, log_descriptor, STDERR_FILENO);
+    } else {
+        spawn_error = posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        if (!spawn_error) spawn_error = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    }
+    if (!spawn_error) spawn_error = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    if (spawn_error) { errno = spawn_error; goto fail; }
+    while (environ[env_count]) env_count++;
+    env = calloc(env_count + 16, sizeof *env);
+    allocated_env = calloc(env_count + 16, sizeof *allocated_env);
+    if (!env || !allocated_env) goto fail;
+    env_count = 0;
+    for (char **cursor = environ; *cursor; cursor++) {
+        if (!strncmp(*cursor, "MOIRAE_PATH=", 12) ||
+            !strncmp(*cursor, "MOIRAI_PATH=", 12) ||
+            !strncmp(*cursor, "MYTH_OF_ER_HOME=", 16) ||
+            !strncmp(*cursor, "MOIRAI_DEFAULT_SYSTEM_FILE=", 27) ||
+            !strncmp(*cursor, "MOIRAI_BUILTIN_MCP=", sizeof("MOIRAI_BUILTIN_MCP=") - 1))
+            continue;
+        env[env_count++] = *cursor;
+    }
+    entry = admin_format("MOIRAE_PATH=%s", paths->moirae);
+    if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+    entry = admin_format("MOIRAI_PATH=%s", paths->moirai);
+    if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+    entry = admin_format("MYTH_OF_ER_HOME=%s", paths->suite_home);
+    if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+    char *prompt_file = admin_format("%s/settings/%s.system.txt", paths->ananke, paths->name);
+    if (prompt_file) {
+        struct stat metadata;
+        if (stat(prompt_file, &metadata) == 0) {
+            entry = admin_format("MOIRAI_DEFAULT_SYSTEM_FILE=%s", prompt_file);
+            if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+        }
+        free(prompt_file);
+    }
+    char *templates = admin_format("%s/share/chat_templates.json", paths->moirai);
+    if (templates) {
+        struct stat metadata;
+        if (getenv("ANANKE_CHAT_TEMPLATES") == NULL && stat(templates, &metadata) == 0) {
+            entry = admin_format("ANANKE_CHAT_TEMPLATES=%s", templates);
+            if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+        }
+        free(templates);
+    }
+    if (settings->managed) {
+        const char *choices[3] = {"clock", "timers", "reflection"};
+        bool enabled[3] = {settings->clock_on, settings->timers_on, settings->reflection_on};
+        AdminBuffer value = {0};
+        size_t count = 0;
+        for (size_t index = 0; index < 3; ++index) {
+            if (!enabled[index]) continue;
+            if (count++) admin_buffer_string(&value, ",");
+            admin_buffer_string(&value, choices[index]);
+        }
+        if (value.text) {
+            entry = admin_format("MOIRAI_BUILTIN_MCP=%s", value.text);
+            if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+        } else {
+            entry = strdup("MOIRAI_BUILTIN_MCP=");
+            if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+        }
+        admin_buffer_free(&value);
+    }
+    env[env_count] = NULL;
+    spawn_error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    if (!spawn_error) spawn_error = posix_spawnattr_setpgroup(&attributes, 0);
+    if (!spawn_error) spawn_error = posix_spawn(&child, program, &actions, &attributes, arguments, env);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    for (size_t i = 0; i < allocated_count; i++) free(allocated_env[i]);
+    free(allocated_env);
+    free(env);
+    if (spawn_error) { errno = spawn_error; return -1; }
     return child;
+fail:
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    for (size_t i = 0; i < allocated_count; i++) free(allocated_env[i]);
+    free(allocated_env);
+    free(env);
+    return -1;
 }
 
 static bool admin_open_log(const char *path, int *descriptor) {

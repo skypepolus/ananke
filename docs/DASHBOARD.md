@@ -40,6 +40,10 @@ suspend, `b` disk quota, `v` approvals, `x` show the run command, and `q` quit.
 
 ## Commands
 
+The legacy CLI exposes every row below. `ananke-admin` exposes the native rows
+and the explicitly named native commands; the native TUI and installed Swift
+window use those forms for supported flows.
+
 | Command | Effect |
 | --- | --- |
 | `status [--json] [--no-processes] [--files]` | installations, their models, sessions and process memory |
@@ -121,9 +125,10 @@ Attach/detach/forget and settings mutations route to the native admin in the
 Swift window. Tool events, conversation listing and approval list/answer use
 the gateway's Unix socket.
 For Qwen3.8 and MiniLM, the native admin starts and observes
-`ananke-aot-install` when it is present and executable; the full Python
-dashboard and Swift window fall back to the Python installer when it is not.
-The experimental native TUI supports these native installs from its model
+`ananke-aot-install` when it is present and executable. The native TUI and
+installed Swift window use this path directly. The legacy Python dashboard
+falls back to Python for unsupported model families.
+The native TUI supports these native installs from its model
 prompt. Clone/export/import use the same native admin path. Other models and
 legacy archive/file-edit operations remain Python-backed.
 
@@ -135,7 +140,7 @@ is unavailable, the existing frontend socket implementation remains in use.
 An explicitly configured `ANANKE_ADMIN` must be executable. Rebuild and
 reinstall the admin when upgrading; older binaries do not support this command.
 The C API is declared in `include/ananke_dashboard.h` and built as
-`build/libananke-dashboard.a`. The experimental `ananke-tui` uses the native
+`build/libananke-dashboard.a`. `ananke-tui` uses the native
 admin and approval view without Python for status/inventory of the default
 installation and registered sandboxes, and for their gateway/proxy start/stop,
 quota collection, conversation listing, prompt editing and approvals. It finds these binaries beside
@@ -148,9 +153,8 @@ native preflight checks before an install. Its process count covers gateways
 and proxies, not engine processes. Starting runs the native
 quota collector first, removes eligible caches, creates verified session
 archives when needed, and passes the remaining cache allowance to the engines.
-The full terminal dashboard
-and other management operations remain Python-backed; `ananke-tui` is not
-yet a replacement. The conversation view uses `s`, lists editability from the
+The legacy terminal dashboard remains Python-backed for unsupported model
+families and reference tooling. The conversation view uses `s`, lists editability from the
 record and its lock, and edits a replayable idle session with `e`. Prompt
 editing uses `VISUAL`, then `EDITOR`, then `vi`;
 arguments are parsed without shell expansion. `a`, `d`, and `f` attach, detach,
@@ -160,8 +164,8 @@ available as a standalone view.
 The default installation's system prompt is also read and written by the
 shared C core; the window and existing TUI use native writes when the admin
 is available. Sandbox prompt edits and prompts containing NUL still use the
-Python backend in the full dashboard. Install job management and archive
-operations have not yet been migrated. The native registry reader
+Python backend only in the legacy dashboard. Native install jobs and archive
+operations are available through `ananke-admin`. The native registry reader
 scans registrations by declared name, including differently named TOML files,
 and is used by `ananke-admin status/processes` and `ananke-tui`.
 

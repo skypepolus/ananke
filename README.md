@@ -14,7 +14,7 @@ docs/      PROTOCOL.md      specification of the prompt/reply transport
            DASHBOARD.md     terminal and macOS dashboard for installations and sandboxes
 tools/     *_export/        AOT vocabulary and weight converters
            ananke_dash.py   dashboard command line and full Python terminal UI
-           dashboard/      native admin/core and experimental native terminal views
+           dashboard/      native admin/core and terminal views
            app/            SwiftUI window
 tests/                      converter tests (run with `make test`)
 ```
@@ -26,11 +26,11 @@ uses static working storage and is not reentrant; serialize concurrent calls.
 RWKV-7 instead uses the separately documented sparse trie in
 `docs/RWKV7_AOT.md`.
 `make install` puts `ananke-admin`, `ananke-aot-install`, `ananke-qwen35`,
-`ananke-approvals`, and the experimental `ananke-tui` under the suite's
+`ananke-approvals`, and `ananke-tui` under the suite's
 `.moirai/bin`. The Swift window uses `ananke-admin` for settings,
 sandbox lifecycle operations, and gateway/proxy start-stop/log discovery on
-default and named installations. Complete status and process listings still
-use the Python dashboard for some Swift flows. Model installation,
+default and named installations. Complete status and process listings are
+native. Model installation,
 conversations, clone/export/import, and archive management have native paths.
 The Python-free `ananke-tui` is
 currently a separate view that lists registered sandboxes and routes supported
@@ -40,12 +40,11 @@ Qwen3.8 and all-MiniLM-L6-v2 can be installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
 vocabulary AOT files, and invokes native `moirae_quantize`. For MiniLM it
 downloads the complete pinned checkpoint and converts it to `MINILM01` FP32
-in C. The Swift window and experimental native TUI use `ananke-admin` to list
+in C. The Swift window and native TUI use `ananke-admin` to list
 these supported models, run preflight checks, stream JSON progress, and cancel
 the install process group.
-They retain the Python job runner as a fallback for other models or when the
-native admin is unavailable. Other model installers and legacy file editing
-remain Python-backed.
+Other model families retain the Python catalog/installer fallback. The installed
+dashboard's supported flows do not start Python.
 The TinyRoBERTa SQuAD2 converter validates the pinned six-layer RoBERTa QA
 contract and emits the FP32 AOT weights consumed by Moirae's Metal process.
 

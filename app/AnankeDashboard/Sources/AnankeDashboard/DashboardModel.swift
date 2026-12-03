@@ -484,9 +484,15 @@ final class DashboardModel: ObservableObject {
 
     /// Answers a client's question: "approve", "deny" or "suspend" (approve, and stop the model while the command runs).
     func answerApproval(_ approval: Approval, _ decision: String) {
-        guard let name = selection else { return }
-        change(["approvals", name, "--" + decision, approval.id], done: "\(decision): \(approval.summary)") { [weak self] in
-            self?.approvals.removeAll { $0.id == approval.id }
+        guard let backend, let name = selection else { return }
+        Task {
+            do {
+                _ = try await backend.answerApproval(name, id: approval.id, decision: decision)
+                succeed("\(decision): \(approval.summary)")
+                approvals.removeAll { $0.id == approval.id }
+            } catch {
+                fail(error.localizedDescription)
+            }
         }
     }
 

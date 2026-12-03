@@ -87,6 +87,24 @@ enum NativeSocket {
         try writeAll(descriptor, frame)
     }
 
+    /// One request/one reply operation on the gateway's native protocol.
+    static func call(path: String, _ request: [String: Any]) throws -> Data {
+        let descriptor = try connect(path)
+        defer { close(descriptor) }
+        try send(descriptor, request)
+        guard let frame = try readFrame(descriptor) else {
+            throw Failure(message: "the gateway closed the connection")
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else {
+            throw Failure(message: "the gateway sent an invalid frame")
+        }
+        if object["ok"] as? Bool == false || object["event"] as? String == "error" {
+            let message = (object["error"] as? [String: Any])?["message"] as? String
+            throw Failure(message: message ?? "the gateway refused the request")
+        }
+        return frame
+    }
+
     private static func dict(_ base: [String: Any], merging more: [String: Any]) -> [String: Any] {
         base.merging(more) { _, new in new }
     }

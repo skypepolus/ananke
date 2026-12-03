@@ -1,9 +1,13 @@
 PYTHON ?= python3
 CC ?= cc
 CFLAGS ?= -O2 -std=c99 -Wall -Wextra -pedantic -Iinclude
+PREFIX ?= $(if $(MOIRAI_PATH),$(MOIRAI_PATH),$(if $(MYTH_OF_ER_HOME),$(MYTH_OF_ER_HOME)/.moirai,$(HOME)/.moirai))
+ADMIN = build/ananke-admin
 
-.PHONY: test tokenizer
-test: tokenizer
+.PHONY: all test test-admin tokenizer install uninstall
+all: $(ADMIN) tokenizer
+
+test: $(ADMIN) test-admin tokenizer
 	$(PYTHON) tests/test_convert_deepseek_safetensors_aot.py
 	$(PYTHON) tests/test_convert_deepseek_v2_safetensors_aot.py
 	$(PYTHON) tests/test_convert_kanana_safetensors_aot.py
@@ -20,8 +24,28 @@ test: tokenizer
 	$(PYTHON) tests/test_dashboard_gateway.py
 	$(PYTHON) tests/test_dashboard_install.py
 
-tokenizer:
+$(ADMIN): tools/dashboard/admin.c | build
+	$(CC) $(CFLAGS) $< -o $@
+
+build/test_admin: tests/test_admin.c tools/dashboard/admin.c | build
+	$(CC) $(CFLAGS) -Wno-unused-function -I. $< -o $@
+
+test-admin: build/test_admin
+	./build/test_admin
+
+build:
 	mkdir -p build
+
+install: $(ADMIN)
+	@case "$(PREFIX)" in /*) ;; *) echo "the install prefix $(PREFIX) is not an absolute path"; exit 1;; esac
+	@mkdir -p "$(PREFIX)/bin"
+	install -m 755 $(ADMIN) "$(PREFIX)/bin/ananke-admin"
+	@echo "installed $(PREFIX)/bin/ananke-admin"
+
+uninstall:
+	rm -f "$(PREFIX)/bin/ananke-admin"
+
+tokenizer: | build
 	$(CC) $(CFLAGS) -c src/ananke_bpe.c -o build/ananke_bpe.o
 	ar rcs build/libananke-tokenizer.a build/ananke_bpe.o
 

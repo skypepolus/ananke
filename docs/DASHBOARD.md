@@ -101,7 +101,10 @@ name, or the name is attached elsewhere.
 
 The window (Settings tab, **Gateway** box), the terminal (`u`, `h`) and the command line (`start`, `stop`, `log`) start
 and stop the gateway (`<moirai>/bin/moirai`, which serves a Unix socket and no HTTP) of an installation, and the OpenAI proxy beside it; the default installation or any
-attached sandbox can run one. Starting:
+attached sandbox can run one. The installed Swift window uses the native `ananke-admin` binary for serving-time status,
+settings, gateway/proxy start/stop, logs and process discovery; tool events, conversation listing and approval list/answer
+go directly through the gateway's Unix socket. Python remains in the window for model installation/conversion and legacy
+archive/file-edit operations. Starting:
 
 1. makes a configuration with `moirai --discover --prefix <moirae>` for the models the installation holds, with the
    chosen model as its default, in `<ANANKE_HOME>/gateway/NAME.json` (replaced at every start; `--config FILE` uses

@@ -1,0 +1,125 @@
+#define ANANKE_ADMIN_NO_MAIN
+#include "../tools/dashboard/admin.c"
+
+#include <assert.h>
+
+static void test_numbers_and_names(void) {
+    long number = 0;
+    assert(admin_parse_nonnegative("0", 65535, &number) && number == 0);
+    assert(admin_parse_nonnegative("8888", 65535, &number) && number == 8888);
+    assert(!admin_parse_nonnegative("-1", 65535, &number));
+    assert(!admin_parse_nonnegative("65536", 65535, &number));
+    assert(admin_valid_name("alpha-2"));
+    assert(!admin_valid_name("default"));
+    assert(!admin_valid_name("../escape"));
+}
+
+static void test_json_and_configuration(void) {
+    const char *source =
+        "{\"default_model\":\"alpha\",\"models\":{\"alpha\":{},"
+        "\"qwen3.8-27b-q4_k_m\":{\"chat_template\":\"qwen3.8-27b\"}}}";
+    char *changed;
+    char *value = admin_json_member("{\"socket\":\"/a b/moirai.sock\"}", "socket");
+    assert(value && strcmp(value, "/a b/moirai.sock") == 0);
+    free(value);
+    assert(admin_json_models_has(source, "alpha"));
+    assert(!admin_json_models_has(source, "missing"));
+    changed = admin_add_default_model((char *)source, "alpha");
+    assert(changed && strstr(changed, "\"default_model\":\"alpha\""));
+    free(changed);
+    changed = admin_apply_idle(source, 60);
+    assert(changed);
+    assert(strstr(changed,
+                 "\"qwen3.8-27b-q4_k_m\":{\"chat_template\":\"qwen3.8-27b\","
+                 "\"pressure_suspend\":{\"client_tool_idle_seconds\":60}}"));
+    assert(strstr(changed, "\"alpha\":{}"));
+    free(changed);
+}
+
+static void test_command_socket_parsing(void) {
+    const char *configured =
+        "/h/.moirai/bin/moirai --config /h/.ananke/gateway/default.json --socket /h/sock";
+    assert(strcmp(admin_option(configured, "--config"), "/h/.ananke/gateway/default.json") == 0);
+    assert(strcmp(admin_option(configured, "--socket"), "/h/sock") == 0);
+    assert(admin_program_is(configured, "moirai"));
+    assert(!admin_program_is(configured, "moirai-proxy"));
+    assert(admin_program_is("/h/.moirai/bin/moirai-proxy --port 9000", "moirai-proxy"));
+}
+
+static void test_settings_defaults_and_overrides(void) {
+    AdminPaths paths = {0};
+    AdminSettings settings;
+    char *path;
+    int descriptor;
+    const char text[] =
+        "[builtin_mcp]\nclock = true\nreflection = false\n"
+        "[display]\ntool_calls = true\n"
+        "[memory]\nidle_suspend_seconds = 90\n"
+        "[proxy]\nport = 0\n";
+    assert(!system("rm -rf build/test-admin-state && mkdir -p build/test-admin-state/settings"));
+    paths.suite_home = admin_strdup("/suite");
+    paths.moirae = admin_strdup("/suite/.moirae");
+    paths.moirai = admin_strdup("/suite/.moirai");
+    paths.ananke = admin_strdup("build/test-admin-state");
+    paths.name = admin_strdup("default");
+    assert(admin_settings_load(&paths, &settings));
+    assert(settings.idle == 60 && settings.proxy_port == 8888);
+    path = admin_format("%s/settings/default.toml", paths.ananke);
+    descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(descriptor >= 0);
+    assert(write(descriptor, text, strlen(text)) == (ssize_t)strlen(text));
+    close(descriptor);
+    assert(admin_settings_load(&paths, &settings));
+    assert(settings.managed && settings.clock_on && !settings.reflection_on);
+    assert(settings.tool_calls && settings.idle == 90 && settings.proxy_port == 0);
+    free(path);
+    admin_paths_free(&paths);
+    assert(!system("rm -rf build/test-admin-state"));
+}
+
+static void test_process_and_status_shapes(void) {
+    AdminProcess root = {0};
+    AdminProcesses processes = {0};
+    AdminBuffer output = {0};
+    AdminPaths paths = {0};
+    char *session;
+    root.pid = 42;
+    root.command = admin_strdup("/x/.moirai/bin/moirai --config /x/c.json");
+    root.socket = admin_strdup("/x/.moirai/run/moirai.sock");
+    root.elapsed = admin_strdup("01:02");
+    root.rss = 1234;
+    root.gateway = true;
+    assert(admin_process_push(&processes, &root));
+    admin_json_process_group(&output, &processes);
+    assert(strstr(output.text, "\"roots\":[{\"pid\":42"));
+    assert(strstr(output.text, "\"rss\":1263616"));
+    assert(strstr(output.text, "\"elapsed\":\"01:02\""));
+    admin_buffer_free(&output);
+    admin_processes_free(&processes);
+
+    assert(!system("rm -rf build/test-admin-status && mkdir -p "
+                   "build/test-admin-status/.moirae/session/0123456789ABCDEF "
+                   "build/test-admin-status/.moirai/session/ABCDEF0123456789"));
+    paths.suite_home = admin_strdup("build/test-admin-status");
+    paths.moirae = admin_strdup("build/test-admin-status/.moirae");
+    paths.moirai = admin_strdup("build/test-admin-status/.moirai");
+    paths.ananke = admin_strdup("build/test-admin-status/.ananke");
+    paths.name = admin_strdup("default");
+    assert(admin_count_sessions(paths.moirae) == 1);
+    assert(admin_count_sessions(paths.moirai) == 1);
+    assert(!admin_hex_session_name("short"));
+    assert(admin_status_json(&paths, false) == 0);
+    session = admin_format("%s/session/not-a-session", paths.moirae);
+    free(session);
+    admin_paths_free(&paths);
+    assert(!system("rm -rf build/test-admin-status"));
+}
+
+int main(void) {
+    test_numbers_and_names();
+    test_json_and_configuration();
+    test_command_socket_parsing();
+    test_settings_defaults_and_overrides();
+    test_process_and_status_shapes();
+    return 0;
+}

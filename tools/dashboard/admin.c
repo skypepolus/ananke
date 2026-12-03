@@ -1,0 +1,1933 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+#define ADMIN_MAX_PROMPT 65536
+
+typedef struct {
+    char *suite_home;
+    char *moirae;
+    char *moirai;
+    char *ananke;
+    char *name;
+} AdminPaths;
+
+typedef struct {
+    bool managed;
+    bool clock_on;
+    bool timers_on;
+    bool reflection_on;
+    bool tool_calls;
+    long idle;
+    double quota;
+    bool quota_seen;
+    long proxy_port;
+} AdminSettings;
+
+typedef struct {
+    pid_t pid;
+    char *command;
+    char *socket;
+    char *host;
+    int port;
+    long rss;
+    char *elapsed;
+    bool gateway;
+    bool proxy;
+} AdminProcess;
+
+typedef struct {
+    AdminProcess *items;
+    size_t count;
+} AdminProcesses;
+
+typedef struct {
+    char *text;
+    size_t length;
+    size_t capacity;
+} AdminBuffer;
+
+static char *admin_strdup(const char *text) {
+    char *copy;
+    size_t length = text ? strlen(text) : 0;
+    copy = malloc(length + 1);
+    if (!copy) return NULL;
+    if (text) memcpy(copy, text, length);
+    copy[length] = '\0';
+    return copy;
+}
+
+static char *admin_format(const char *format, ...) {
+    va_list arguments;
+    va_list copy;
+    int needed;
+    char *result;
+    va_start(arguments, format);
+    va_copy(copy, arguments);
+    needed = vsnprintf(NULL, 0, format, copy);
+    va_end(copy);
+    if (needed < 0) {
+        va_end(arguments);
+        return NULL;
+    }
+    result = malloc((size_t)needed + 1);
+    if (result) vsnprintf(result, (size_t)needed + 1, format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+static void admin_error(const char *format, ...) {
+    va_list arguments;
+    fprintf(stderr, "ananke-admin: ");
+    va_start(arguments, format);
+    vfprintf(stderr, format, arguments);
+    va_end(arguments);
+    fputc('\n', stderr);
+}
+
+static bool admin_buffer_add(AdminBuffer *buffer, const char *text, size_t length) {
+    char *next;
+    size_t needed;
+    if (length > SIZE_MAX - buffer->length - 1) return false;
+    needed = buffer->length + length + 1;
+    if (needed > buffer->capacity) {
+        size_t capacity = buffer->capacity ? buffer->capacity : 256;
+        while (capacity < needed) {
+            if (capacity > SIZE_MAX / 2) return false;
+            capacity *= 2;
+        }
+
+        next = realloc(buffer->text, capacity);
+        if (!next) return false;
+        buffer->text = next;
+        buffer->capacity = capacity;
+    }
+    if (length) memcpy(buffer->text + buffer->length, text, length);
+    buffer->length += length;
+    buffer->text[buffer->length] = '\0';
+    return true;
+}
+
+static bool admin_buffer_json_string(AdminBuffer *buffer, const char *text) {
+    if (!admin_buffer_add(buffer, "\"", 1)) return false;
+    for (const unsigned char *cursor = (const unsigned char *)(text ? text : ""); *cursor; ++cursor) {
+        char escape[7];
+        size_t n = 0;
+        if (*cursor == '"' || *cursor == '\\') {
+            escape[0] = '\\'; escape[1] = (char)*cursor; n = 2;
+        } else if (*cursor < 0x20) {
+            n = (size_t)snprintf(escape, sizeof escape, "\\u%04x", *cursor);
+        }
+        if (n ? !admin_buffer_add(buffer, escape, n) :
+            !admin_buffer_add(buffer, (const char *)cursor, 1)) return false;
+    }
+    return admin_buffer_add(buffer, "\"", 1);
+}
+
+static bool admin_buffer_string(AdminBuffer *buffer, const char *text) {
+    return admin_buffer_add(buffer, text, strlen(text));
+}
+
+static void admin_buffer_free(AdminBuffer *buffer) {
+    free(buffer->text);
+    buffer->text = NULL;
+    buffer->length = buffer->capacity = 0;
+}
+
+static char *admin_read_file(const char *path, size_t limit) {
+    FILE *file;
+    AdminBuffer buffer = {0};
+    char block[4096];
+    size_t length;
+    file = fopen(path, "rb");
+    if (!file) return NULL;
+    while ((length = fread(block, 1, sizeof(block), file)) != 0) {
+        if (limit && buffer.length + length > limit) {
+            fclose(file);
+            admin_buffer_free(&buffer);
+            errno = EFBIG;
+            return NULL;
+        }
+        if (!admin_buffer_add(&buffer, block, length)) {
+            fclose(file);
+            admin_buffer_free(&buffer);
+            return NULL;
+        }
+    }
+    if (ferror(file)) {
+        fclose(file);
+        admin_buffer_free(&buffer);
+        return NULL;
+    }
+    fclose(file);
+    if (!buffer.text && !admin_buffer_string(&buffer, "")) return NULL;
+    return buffer.text;
+}
+
+static bool admin_write_private(const char *path, const char *contents) {
+    char *temporary = admin_format("%s.tmp", path);
+    int descriptor;
+    size_t total = strlen(contents), done = 0;
+    if (!temporary) return false;
+    descriptor = open(temporary, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor < 0) {
+        free(temporary);
+        return false;
+    }
+    while (done < total) {
+        ssize_t written = write(descriptor, contents + done, total - done);
+        if (written <= 0) {
+            close(descriptor);
+            unlink(temporary);
+            free(temporary);
+            return false;
+        }
+        done += (size_t)written;
+    }
+    if (fsync(descriptor) != 0 || close(descriptor) != 0) {
+        unlink(temporary);
+        free(temporary);
+        return false;
+    }
+    if (rename(temporary, path) != 0) {
+        unlink(temporary);
+        free(temporary);
+        return false;
+    }
+    free(temporary);
+    return true;
+}
+
+static bool admin_mkdir_private(const char *path) {
+    if (mkdir(path, 0700) == 0 || errno == EEXIST) {
+        if (chmod(path, 0700) != 0) return false;
+        return true;
+    }
+    return false;
+}
+
+static char *admin_home_directory(void) {
+    const char *home = getenv("MYTH_OF_ER_HOME");
+    const char *login_home = getenv("HOME");
+    if (home && *home) return admin_strdup(home);
+    if (login_home && *login_home) return admin_strdup(login_home);
+    return NULL;
+}
+
+static bool admin_absolute(const char *path) {
+    return path && path[0] == '/';
+}
+
+static bool admin_valid_name(const char *name) {
+    size_t index, length;
+    if (!name) return false;
+    length = strlen(name);
+    if (!length || length > 64 || !isalnum((unsigned char)name[0])) return false;
+    for (index = 1; index < length; ++index) {
+        unsigned char character = (unsigned char)name[index];
+        if (!isalnum(character) && character != '.' && character != '_' && character != '-') return false;
+    }
+    return strcmp(name, "default") != 0;
+}
+
+static bool admin_paths_init(AdminPaths *paths, const char *home, const char *name) {
+    const char *override;
+    memset(paths, 0, sizeof(*paths));
+    if (!name || strcmp(name, "default") != 0) {
+        if (name && admin_valid_name(name))
+            admin_error("sandbox installations are outside this native command's scope; use NAME default");
+        else
+            admin_error("the installation name must be default");
+        return false;
+    }
+    paths->name = admin_strdup(name);
+    if (home) paths->suite_home = admin_strdup(home);
+    else paths->suite_home = admin_home_directory();
+    if (!paths->suite_home || !admin_absolute(paths->suite_home)) {
+        admin_error("home must be an absolute path");
+        return false;
+    }
+    override = home ? NULL : getenv("MOIRAE_PATH");
+    paths->moirae = admin_strdup(override && *override ? override : admin_format("%s/.moirae", paths->suite_home));
+    override = home ? NULL : getenv("MOIRAI_PATH");
+    paths->moirai = admin_strdup(override && *override ? override : admin_format("%s/.moirai", paths->suite_home));
+    override = home ? NULL : getenv("ANANKE_HOME");
+    paths->ananke = admin_strdup(override && *override ? override : admin_format("%s/.ananke", paths->suite_home));
+    return paths->name && paths->moirae && paths->moirai && paths->ananke;
+}
+
+static void admin_paths_free(AdminPaths *paths) {
+    free(paths->suite_home);
+    free(paths->moirae);
+    free(paths->moirai);
+    free(paths->ananke);
+    free(paths->name);
+    memset(paths, 0, sizeof(*paths));
+}
+
+static bool admin_parse_nonnegative(const char *text, long maximum, long *number) {
+    char *end;
+    long value;
+    errno = 0;
+    if (!text || !*text || (*text == '+' || *text == '-')) return false;
+    value = strtol(text, &end, 10);
+    if (errno || *end || value < 0 || value > maximum) return false;
+    *number = value;
+    return true;
+}
+
+static char *admin_trim(char *text) {
+    char *end;
+    while (isspace((unsigned char)*text)) ++text;
+    end = text + strlen(text);
+    while (end > text && isspace((unsigned char)end[-1])) *--end = '\0';
+    return text;
+}
+
+static void admin_settings_defaults(AdminSettings *settings) {
+    memset(settings, 0, sizeof(*settings));
+    settings->idle = 60;
+    settings->proxy_port = 8888;
+}
+
+static bool admin_settings_load(const AdminPaths *paths, AdminSettings *settings) {
+    char *path = admin_format("%s/settings/%s.toml", paths->ananke, paths->name);
+    char *contents, *line, *next;
+    char section[32] = "";
+    FILE *file;
+    if (!path) return false;
+    admin_settings_defaults(settings);
+    file = fopen(path, "r");
+    free(path);
+    if (!file) return errno == ENOENT;
+    contents = NULL;
+    {
+        AdminBuffer buffer = {0};
+        char block[1024];
+        size_t length;
+        while ((length = fread(block, 1, sizeof(block), file)) != 0)
+            if (!admin_buffer_add(&buffer, block, length)) {
+                fclose(file);
+                admin_buffer_free(&buffer);
+                return false;
+            }
+        fclose(file);
+        contents = buffer.text;
+    }
+    line = contents;
+    while (line && *line) {
+        char *equals, *key, *value, *comment;
+        next = strchr(line, '\n');
+        if (next) *next++ = '\0';
+        line = admin_trim(line);
+        comment = strchr(line, '#');
+        if (comment) *comment = '\0';
+        line = admin_trim(line);
+        if (!*line) {
+            line = next;
+            continue;
+        }
+        if (*line == '[') {
+            char *close = strchr(line, ']');
+            if (!close) {
+                line = next;
+                continue;
+            }
+            *close = '\0';
+            snprintf(section, sizeof(section), "%s", line + 1);
+            line = next;
+            continue;
+        }
+        equals = strchr(line, '=');
+        if (!equals) {
+            line = next;
+            continue;
+        }
+        *equals = '\0';
+        key = admin_trim(line);
+        value = admin_trim(equals + 1);
+        if (strcmp(section, "builtin_mcp") == 0) {
+            settings->managed = true;
+            if (strcmp(value, "true") == 0) {
+                if (strcmp(key, "clock") == 0) settings->clock_on = true;
+                else if (strcmp(key, "timers") == 0) settings->timers_on = true;
+                else if (strcmp(key, "reflection") == 0) settings->reflection_on = true;
+            }
+        } else if (strcmp(section, "display") == 0 && strcmp(key, "tool_calls") == 0) {
+            settings->tool_calls = strcmp(value, "true") == 0;
+        } else if (strcmp(section, "memory") == 0 && strcmp(key, "idle_suspend_seconds") == 0) {
+            long number;
+            if (admin_parse_nonnegative(value, 86400, &number)) settings->idle = number;
+        } else if (strcmp(section, "disk") == 0 && strcmp(key, "quota_gib") == 0) {
+            char *end;
+            double number = strtod(value, &end);
+            if (end != value && !*admin_trim(end) && number > 0 && number <= 1000000) {
+                settings->quota = number;
+                settings->quota_seen = true;
+            }
+        } else if (strcmp(section, "proxy") == 0 && strcmp(key, "port") == 0) {
+            long number;
+            if (admin_parse_nonnegative(value, 65535, &number)) settings->proxy_port = number;
+        }
+        line = next;
+    }
+    free(contents);
+    return true;
+}
+
+static void admin_json_string(AdminBuffer *output, const char *text) {
+    const unsigned char *cursor = (const unsigned char *)(text ? text : "");
+    admin_buffer_string(output, "\"");
+    while (*cursor) {
+        char encoded[7];
+        if (*cursor == '"' || *cursor == '\\') {
+            char pair[2] = {'\\', (char)*cursor};
+            admin_buffer_add(output, pair, 2);
+        } else if (*cursor == '\n') admin_buffer_string(output, "\\n");
+        else if (*cursor == '\r') admin_buffer_string(output, "\\r");
+        else if (*cursor == '\t') admin_buffer_string(output, "\\t");
+        else if (*cursor < 0x20) {
+            snprintf(encoded, sizeof(encoded), "\\u%04x", *cursor);
+            admin_buffer_string(output, encoded);
+        } else {
+            admin_buffer_add(output, (const char *)cursor, 1);
+        }
+        ++cursor;
+    }
+    admin_buffer_string(output, "\"");
+}
+
+static const char *admin_skip_space(const char *text) {
+    while (text && isspace((unsigned char)*text)) ++text;
+    return text;
+}
+
+static const char *admin_json_value_end(const char *text);
+
+static const char *admin_json_string_end(const char *text) {
+    if (!text || *text != '"') return text;
+    ++text;
+    while (*text) {
+        if (*text == '\\') {
+            ++text;
+            if (*text) ++text;
+        } else if (*text == '"') {
+            return text + 1;
+        } else {
+            ++text;
+        }
+    }
+    return text;
+}
+
+static const char *admin_json_object_end(const char *text) {
+    const char *end;
+    if (*text++ != '{') return text;
+    for (;;) {
+        text = admin_skip_space(text);
+        if (*text == '}') return text + 1;
+        end = admin_json_string_end(text);
+        if (end == text || *end == '\0') return end;
+        text = admin_skip_space(end);
+        if (*text != ':') return text;
+        end = admin_json_value_end(admin_skip_space(text + 1));
+        if (*end == '\0') return end;
+        text = admin_skip_space(end);
+        if (*text == '}') return text + 1;
+        if (*text++ != ',') return text;
+    }
+}
+
+static const char *admin_json_array_end(const char *text) {
+    const char *end;
+    if (*text++ != '[') return text;
+    for (;;) {
+        text = admin_skip_space(text);
+        if (*text == ']') return text + 1;
+        end = admin_json_value_end(text);
+        if (*end == '\0') return end;
+        text = admin_skip_space(end);
+        if (*text == ']') return text + 1;
+        if (*text++ != ',') return text;
+    }
+}
+
+static const char *admin_json_value_end(const char *text) {
+    const char *end;
+    text = admin_skip_space(text);
+    if (!text || !*text) return text;
+    if (*text == '"') return admin_json_string_end(text);
+    if (*text == '{') return admin_json_object_end(text);
+    if (*text == '[') return admin_json_array_end(text);
+    end = text;
+    while (*end && !isspace((unsigned char)*end) && !strchr(",}]", *end)) ++end;
+    return end;
+}
+
+static char *admin_json_decode_string(const char *start, const char *end) {
+    AdminBuffer buffer = {0};
+    const char *cursor;
+    if (end <= start + 1 || start[0] != '"' || end[-1] != '"') return NULL;
+    for (cursor = start + 1; cursor < end - 1; ++cursor) {
+        if (*cursor == '\\') {
+            char value = '\0';
+            ++cursor;
+            if (cursor >= end - 1) break;
+            if (*cursor == 'n') value = '\n';
+            else if (*cursor == 'r') value = '\r';
+            else if (*cursor == 't') value = '\t';
+            else value = *cursor;
+            if (!admin_buffer_add(&buffer, &value, 1)) {
+                admin_buffer_free(&buffer);
+                return NULL;
+            }
+        } else if (!admin_buffer_add(&buffer, cursor, 1)) {
+            admin_buffer_free(&buffer);
+            return NULL;
+        }
+    }
+    if (!buffer.text && !admin_buffer_string(&buffer, "")) return NULL;
+    return buffer.text;
+}
+
+static char *admin_json_member(const char *json, const char *key) {
+    const char *cursor = admin_skip_space(json);
+    size_t key_length = strlen(key);
+    if (!cursor || *cursor != '{') return NULL;
+    ++cursor;
+    for (;;) {
+        const char *end;
+        cursor = admin_skip_space(cursor);
+        if (*cursor == '}') return NULL;
+        end = admin_json_string_end(cursor);
+        if (end == cursor || ((size_t)(end - cursor - 2) == key_length &&
+            strncmp(cursor + 1, key, key_length) == 0)) {
+            cursor = admin_skip_space(end);
+            if (*cursor == ':') {
+                const char *value = admin_skip_space(cursor + 1);
+                const char *value_end = admin_json_value_end(value);
+                return admin_json_decode_string(value, value_end);
+            }
+        }
+        cursor = admin_skip_space(end);
+        if (*cursor != ':') return NULL;
+        cursor = admin_json_value_end(admin_skip_space(cursor + 1));
+        cursor = admin_skip_space(cursor);
+        if (*cursor == '}') return NULL;
+        if (*cursor++ != ',') return NULL;
+    }
+}
+
+static bool admin_json_models_has(const char *json, const char *model) {
+    const char *cursor = strstr(json, "\"models\"");
+    const char *start, *end;
+    size_t model_length = strlen(model);
+    if (!cursor) return false;
+    cursor = strchr(cursor, ':');
+    if (!cursor) return false;
+    start = admin_skip_space(cursor + 1);
+    if (*start != '{') return false;
+    end = admin_json_object_end(start);
+    cursor = start + 1;
+    while (cursor < end) {
+        cursor = admin_skip_space(cursor);
+        const char *key_end = admin_json_string_end(cursor);
+        if (key_end == cursor || key_end > end) return false;
+        if ((size_t)(key_end - cursor - 2) == model_length &&
+            strncmp(cursor + 1, model, model_length) == 0) return true;
+        cursor = admin_skip_space(key_end);
+        if (*cursor != ':') return false;
+        cursor = admin_json_value_end(admin_skip_space(cursor + 1));
+        cursor = admin_skip_space(cursor);
+        if (*cursor == '}') break;
+        if (*cursor++ != ',') return false;
+    }
+    return false;
+}
+
+static char *admin_discover(const char *moirai, const char *moirae) {
+    int pipes[2];
+    pid_t child;
+    AdminBuffer output = {0};
+    char block[4096];
+    ssize_t length;
+    int status;
+    if (pipe(pipes) != 0) return NULL;
+    child = fork();
+    if (child < 0) {
+        close(pipes[0]);
+        close(pipes[1]);
+        return NULL;
+    }
+    if (child == 0) {
+        close(pipes[0]);
+        dup2(pipes[1], STDOUT_FILENO);
+        close(pipes[1]);
+        execl(moirai, moirai, "--discover", "--prefix", moirae, (char *)NULL);
+        _exit(127);
+    }
+    close(pipes[1]);
+    while ((length = read(pipes[0], block, sizeof(block))) > 0)
+        if (!admin_buffer_add(&output, block, (size_t)length)) {
+            close(pipes[0]);
+            waitpid(child, NULL, 0);
+            admin_buffer_free(&output);
+            return NULL;
+        }
+    close(pipes[0]);
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        admin_buffer_free(&output);
+        return NULL;
+    }
+    if (!output.text && !admin_buffer_string(&output, "")) return NULL;
+    return output.text;
+}
+
+static char *admin_add_default_model(char *json, const char *model) {
+    const char *key = admin_skip_space(json);
+    char *found, *result = NULL;
+    const char *member = "\"default_model\"";
+    size_t before, after, needed;
+    if (*key != '{') return NULL;
+    found = strstr(json, member);
+    if (found) {
+        char *colon = strchr(found + strlen(member), ':');
+        const char *end;
+        if (!colon) return NULL;
+        end = admin_json_value_end(admin_skip_space(colon + 1));
+        before = (size_t)(colon + 1 - json);
+        after = (size_t)(end - json);
+        needed = strlen(json) + strlen(model) + 3 - (after - before);
+        result = malloc(needed + 1);
+        if (!result) return NULL;
+        snprintf(result, needed + 1, "%.*s\"%s\"%s", (int)before, json, model, json + after);
+        return result;
+    }
+
+    before = strlen(json);
+    if (before > 2 && json[before - 2] == '}') {
+        --before;
+        result = admin_format("%.*s,\"default_model\":\"%s\"%s", (int)before, json, model, json + before);
+    }
+    return result;
+}
+
+static int admin_gateway_models_json(const AdminPaths *paths) {
+    char *gateway = admin_format("%s/bin/moirai", paths->moirai);
+    char *discovery = gateway ? admin_discover(gateway, paths->moirae) : NULL;
+    char *default_model = admin_json_member(discovery, "default_model");
+    const char *cursor, *end;
+    AdminBuffer output = {0};
+    int result = 1;
+    free(gateway);
+    if (!discovery || !(cursor = strstr(discovery, "\"models\""))) {
+        admin_error("cannot discover installed models");
+        goto done;
+    }
+    cursor = strchr(cursor, ':');
+    cursor = cursor ? admin_skip_space(cursor + 1) : NULL;
+    if (!cursor || *cursor != '{') goto done;
+    end = admin_json_value_end(cursor);
+    admin_buffer_string(&output, "{\"default\":");
+    admin_buffer_json_string(&output, default_model ? default_model : "");
+    admin_buffer_string(&output, ",\"models\":[");
+    cursor = admin_skip_space(cursor + 1);
+    bool comma = false;
+    while (cursor < end && *cursor != '}') {
+        const char *key_end = admin_json_string_end(cursor);
+        if (key_end == cursor) goto done;
+        if (comma) admin_buffer_add(&output, ",", 1);
+        admin_buffer_add(&output, cursor, (size_t)(key_end - cursor));
+        comma = true;
+        cursor = admin_skip_space(key_end);
+        if (*cursor != ':') goto done;
+        cursor = admin_json_value_end(admin_skip_space(cursor + 1));
+        cursor = admin_skip_space(cursor);
+        if (*cursor == ',') ++cursor;
+    }
+    admin_buffer_string(&output, "]}\n");
+    fwrite(output.text, 1, output.length, stdout);
+    result = 0;
+done:
+    free(default_model);
+    free(discovery);
+    admin_buffer_free(&output);
+    return result;
+}
+
+static char *admin_add_idle_to_model(const char *model, size_t model_length, long seconds) {
+    const char *pressure, *object_end;
+    AdminBuffer output = {0};
+    char field[96];
+    snprintf(field, sizeof(field), "\"client_tool_idle_seconds\":%ld", seconds);
+    if (!model_length || model[model_length - 1] != '}') return NULL;
+    object_end = model + model_length - 1;
+    pressure = strstr(model, "\"pressure_suspend\"");
+    if (pressure && pressure < object_end) {
+        const char *colon = strchr(pressure, ':');
+        const char *value = colon ? admin_skip_space(colon + 1) : NULL;
+        if (value && value < object_end && *value == '{') {
+            const char *value_end = admin_json_object_end(value);
+            if (value_end > value && value_end <= object_end + 1 &&
+                !strstr(value, "\"client_tool_idle_seconds\"")) {
+                if (!admin_buffer_add(&output, model, (size_t)(value_end - 1 - model)) ||
+                    !admin_buffer_string(&output, value_end - 1 == value ? field : ",") ||
+                    !(value_end - 1 == value || admin_buffer_string(&output, field)) ||
+                    !admin_buffer_add(&output, value_end - 1, model_length -
+                                      (size_t)(value_end - 1 - model))) {
+                    admin_buffer_free(&output);
+                    return NULL;
+                }
+                return output.text;
+            }
+        }
+        return admin_strdup(model);
+    }
+    if (!admin_buffer_add(&output, model, model_length - 1) ||
+        !admin_buffer_string(&output, model_length > 2 ? ",\"pressure_suspend\":{" : "\"pressure_suspend\":{") ||
+        !admin_buffer_string(&output, field) || !admin_buffer_string(&output, "}}")) {
+        admin_buffer_free(&output);
+        return NULL;
+    }
+    return output.text;
+}
+
+static bool admin_model_uses_qwen_tools(const char *name, size_t name_length,
+                                        const char *model, size_t model_length) {
+    const char *template = NULL;
+    static const char *qwen[] = {"qwen3.5-27b", "qwen3.8-27b"};
+    size_t index;
+    for (index = 0; index < sizeof(qwen) / sizeof(qwen[0]); ++index)
+        if (name_length >= strlen(qwen[index]) &&
+            strncmp(name, qwen[index], strlen(qwen[index])) == 0) return true;
+    for (template = model; template < model + model_length; ++template) {
+        size_t remaining = (size_t)(model + model_length - template);
+        for (index = 0; index < sizeof(qwen) / sizeof(qwen[0]); ++index)
+            if (remaining >= strlen(qwen[index]) &&
+                strncmp(template, qwen[index], strlen(qwen[index])) == 0) return true;
+    }
+    return false;
+}
+
+static char *admin_apply_idle(const char *json, long seconds) {
+    const char *models_key = strstr(json, "\"models\"");
+    const char *object, *object_end, *cursor;
+    AdminBuffer output = {0};
+    if (!seconds || !models_key) return admin_strdup(json);
+    cursor = strchr(models_key + strlen("\"models\""), ':');
+    if (!cursor) return admin_strdup(json);
+    object = admin_skip_space(cursor + 1);
+    object_end = admin_json_object_end(object);
+    if (*object != '{' || *object_end == '\0') return admin_strdup(json);
+    if (!admin_buffer_add(&output, json, (size_t)(object + 1 - json))) return NULL;
+    cursor = object + 1;
+    for (;;) {
+        const char *name_start, *name_end, *value, *value_end;
+        char *name, *changed = NULL;
+        cursor = admin_skip_space(cursor);
+        if (*cursor == '}') break;
+        name_start = cursor;
+        name_end = admin_json_string_end(name_start);
+        if (name_end == name_start) goto malformed;
+        cursor = admin_skip_space(name_end);
+        if (*cursor++ != ':') goto malformed;
+        value = admin_skip_space(cursor);
+        value_end = admin_json_value_end(value);
+        name = admin_json_decode_string(name_start, name_end);
+        if (!name) goto malformed;
+        if (!admin_buffer_add(&output, name_start, (size_t)(value - name_start))) {
+            free(name);
+            goto malformed;
+        }
+        if (*value == '{' && admin_model_uses_qwen_tools(name, strlen(name), value,
+                                                        (size_t)(value_end - value)))
+            changed = admin_add_idle_to_model(value, (size_t)(value_end - value), seconds);
+        free(name);
+        if (changed) {
+            if (!admin_buffer_string(&output, changed)) {
+                free(changed);
+                goto malformed;
+            }
+            free(changed);
+        } else if (!admin_buffer_add(&output, value, (size_t)(value_end - value))) {
+            goto malformed;
+        }
+        cursor = admin_skip_space(value_end);
+        if (*cursor == '}') break;
+        if (*cursor++ != ',') goto malformed;
+        if (!admin_buffer_string(&output, ",")) goto malformed;
+    }
+    if (!admin_buffer_add(&output, cursor, (size_t)(strlen(cursor)))) return output.text;
+    return output.text;
+
+malformed:
+    admin_buffer_free(&output);
+    return admin_strdup(json);
+}
+
+static bool admin_execute(const char *program, char *const arguments[]) {
+    pid_t child = fork();
+    int status;
+    if (child < 0) return false;
+    if (child == 0) {
+        int null = open("/dev/null", O_WRONLY);
+        if (null >= 0) {
+            dup2(null, STDOUT_FILENO);
+            dup2(null, STDERR_FILENO);
+            close(null);
+        }
+        execv(program, arguments);
+        _exit(127);
+    }
+    if (waitpid(child, &status, 0) != child) return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static char *admin_pid_command(pid_t pid) {
+    char command[128];
+    char line[4096];
+    FILE* pipe;
+    char* result = NULL;
+    snprintf(command, sizeof command, "ps -p %ld -o command=", (long)pid);
+    pipe = popen(command, "r");
+    if (!pipe) return NULL;
+    if (fgets(line, sizeof line, pipe)) {
+        char* newline = strchr(line, '\n');
+        if (newline) *newline = 0;
+        while (*line == ' ' || *line == '\t') memmove(line, line + 1, strlen(line));
+        result = admin_strdup(line);
+    }
+    pclose(pipe);
+    return result;
+}
+
+static bool admin_socket_request(const char *path, const char *request) {
+    struct sockaddr_un address;
+    int descriptor;
+    uint32_t length = htonl((uint32_t)strlen(request));
+    char header[4], *body = NULL;
+    size_t got = 0;
+    uint32_t answer;
+    bool ok = false;
+    if (strlen(path) >= sizeof(address.sun_path)) return false;
+    descriptor = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (descriptor < 0) return false;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    strcpy(address.sun_path, path);
+    if (connect(descriptor, (struct sockaddr *)&address, sizeof(address)) == 0 &&
+        write(descriptor, &length, 4) == 4 &&
+        write(descriptor, request, strlen(request)) == (ssize_t)strlen(request) &&
+        read(descriptor, header, 4) == 4) {
+        memcpy(&answer, header, 4);
+        answer = ntohl(answer);
+        if (answer > 0 && answer <= 1024 * 1024) {
+            body = malloc((size_t)answer + 1);
+            if (body) {
+                while (got < answer) {
+                    ssize_t read_now = read(descriptor, body + got, answer - got);
+                    if (read_now <= 0) break;
+                    got += (size_t)read_now;
+                }
+                if (got == answer) {
+                    body[answer] = 0;
+                    ok = strstr(body, "\"ok\":true") != NULL;
+                }
+            }
+        }
+    }
+    free(body);
+    close(descriptor);
+    return ok;
+}
+
+static bool admin_port_health(int port) {
+    struct sockaddr_in address;
+    int descriptor;
+    bool connected;
+    memset(&address, 0, sizeof(address));
+    descriptor = socket(AF_INET, SOCK_STREAM, 0);
+    if (descriptor < 0) return false;
+    address.sin_family = AF_INET;
+    address.sin_port = htons((unsigned short)port);
+    address.sin_addr.s_addr = htonl(0x7f000001);
+    connected = connect(descriptor, (struct sockaddr *)&address, (socklen_t)sizeof(address)) == 0;
+    if (connected) {
+        static const char request[] = "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
+        char response[256];
+        ssize_t got = -1;
+        if (write(descriptor, request, sizeof(request) - 1) == (ssize_t)(sizeof(request) - 1))
+            got = read(descriptor, response, sizeof(response) - 1);
+        if (got >= 0) response[got] = 0;
+        connected = got > 0 && strstr(response, " 200 ") != NULL;
+    }
+    close(descriptor);
+    return connected;
+}
+
+static int admin_wait_ready(pid_t pid, const char *socket_path, int port, int seconds) {
+    int elapsed;
+    for (elapsed = 0; elapsed < seconds * 10; ++elapsed) {
+        int status;
+        pid_t ended = waitpid(pid, &status, WNOHANG);
+        if (ended == pid) return -1;
+        if (admin_socket_request(socket_path, "{\"v\":1,\"op\":\"hello\"}") &&
+            admin_socket_request(socket_path, "{\"v\":1,\"op\":\"ready\"}") &&
+            (!port || admin_port_health(port))) return 1;
+        usleep(100000);
+    }
+    return 0;
+}
+
+static const char *admin_option(const char *command, const char *option) {
+    static char value[PATH_MAX];
+    const char *cursor = command;
+    size_t option_length = strlen(option);
+    while ((cursor = strstr(cursor, option)) != NULL) {
+        const char *before = cursor == command ? cursor : cursor - 1;
+        const char *after = cursor + option_length;
+        if ((cursor == command || isspace((unsigned char)*before)) &&
+            (!*after || isspace((unsigned char)*after))) {
+            size_t length;
+            cursor = admin_skip_space(after);
+            if (*cursor == '\'' || *cursor == '"') {
+                char quote = *cursor++;
+                const char *end = strchr(cursor, quote);
+                length = end ? (size_t)(end - cursor) : 0;
+            } else {
+                const char *end = cursor;
+                while (*end && !isspace((unsigned char)*end)) ++end;
+                length = (size_t)(end - cursor);
+            }
+            if (length >= sizeof(value)) return NULL;
+            memcpy(value, cursor, length);
+            value[length] = '\0';
+            return value;
+        }
+        cursor += option_length;
+    }
+    return NULL;
+}
+
+static bool admin_program_is(const char *command, const char *name) {
+    size_t length = strcspn(command, " \t\r\n");
+    const char *base = command;
+    const char *cursor;
+    for (cursor = command; cursor < command + length; ++cursor)
+        if (*cursor == '/') base = cursor + 1;
+    return (size_t)(command + length - base) == strlen(name) &&
+           strncmp(base, name, strlen(name)) == 0;
+}
+
+static void admin_processes_free(AdminProcesses *processes) {
+    size_t index;
+    for (index = 0; index < processes->count; ++index) {
+        free(processes->items[index].command);
+        free(processes->items[index].socket);
+        free(processes->items[index].host);
+        free(processes->items[index].elapsed);
+    }
+    free(processes->items);
+    memset(processes, 0, sizeof(*processes));
+}
+
+static bool admin_process_push(AdminProcesses *processes, const AdminProcess *process) {
+    AdminProcess *next = realloc(processes->items, (processes->count + 1) * sizeof(*next));
+    if (!next) return false;
+    processes->items = next;
+    next[processes->count++] = *process;
+    return true;
+}
+
+static char *admin_process_environment(pid_t pid) {
+    char number[32];
+    char line[4096];
+    FILE *file;
+    char command[128];
+    snprintf(number, sizeof(number), "%ld", (long)pid);
+    snprintf(command, sizeof(command), "ps eww -p %s -o command=", number);
+    file = popen(command, "r");
+    if (!file) return NULL;
+    if (!fgets(line, sizeof(line), file)) line[0] = '\0';
+    pclose(file);
+    return admin_strdup(line);
+}
+
+static bool admin_environment_owns(const char *environment, const AdminPaths *paths) {
+    char prefix[PATH_MAX + 16];
+    const char *found;
+    size_t length;
+    snprintf(prefix, sizeof(prefix), "MOIRAE_PATH=%s", paths->moirae);
+    found = strstr(environment, prefix);
+    if (found) {
+        char after = found[strlen(prefix)];
+        return after == '\0' || after == '\n' || isspace((unsigned char)after);
+    }
+    found = strstr(environment, "MOIRAI_PATH=");
+    if (found) {
+        found += strlen("MOIRAI_PATH=");
+        length = strcspn(found, " \t\r\n");
+        if (length == strlen(paths->moirai) && strncmp(found, paths->moirai, length) == 0) return true;
+    }
+    found = strstr(environment, "MYTH_OF_ER_HOME=");
+    if (found) {
+        found += strlen("MYTH_OF_ER_HOME=");
+        length = strcspn(found, " \t\r\n");
+        return length == strlen(paths->suite_home) && strncmp(found, paths->suite_home, length) == 0;
+    }
+    return !strstr(environment, "MOIRAE_PATH=") && !strstr(environment, "MYTH_OF_ER_HOME=");
+}
+
+static bool admin_socket_from_config(const char *path, char **socket_path) {
+    char *contents = admin_read_file(path, 1024 * 1024);
+    if (!contents) return false;
+    *socket_path = admin_json_member(contents, "socket");
+    free(contents);
+    return *socket_path != NULL;
+}
+
+static int admin_process_compare(const void *left, const void *right) {
+    const AdminProcess *a = left, *b = right;
+    return (a->pid > b->pid) - (a->pid < b->pid);
+}
+
+static bool admin_processes_scan(const AdminPaths *paths, AdminProcesses *processes) {
+    char command[256];
+    char line[8192];
+    FILE *file;
+    snprintf(command, sizeof(command), "ps -U %ld -o pid=,rss=,etime=,command=", (long)getuid());
+    file = popen(command, "r");
+    if (!file) return false;
+    while (fgets(line, sizeof(line), file)) {
+        char *start = admin_trim(line), *end;
+        long pid;
+        AdminProcess process = {0};
+        char *environment;
+        const char *option;
+        errno = 0;
+        pid = strtol(start, &end, 10);
+        if (errno || end == start || pid <= 0 || pid > INT_MAX) continue;
+        start = end;
+        errno = 0;
+        process.rss = strtol(start, &end, 10);
+        if (errno || end == start) continue;
+        start = end;
+        while (isspace((unsigned char)*start)) ++start;
+        end = start;
+        while (*end && !isspace((unsigned char)*end)) ++end;
+        process.elapsed = strndup(start, (size_t)(end - start));
+        start = admin_trim(end);
+        process.gateway = admin_program_is(start, "moirai");
+        process.proxy = admin_program_is(start, "moirai-proxy");
+        if (!process.gateway && !process.proxy) {
+            free(process.elapsed);
+            continue;
+        }
+        environment = admin_process_environment((pid_t)pid);
+        if (!environment || !admin_environment_owns(environment, paths)) {
+            free(environment);
+            free(process.elapsed);
+            continue;
+        }
+        free(environment);
+        process.pid = (pid_t)pid;
+        process.command = admin_strdup(start);
+        if (process.gateway) {
+            option = admin_option(start, "--socket");
+            if (option && strcmp(option, "--config") != 0)
+                process.socket = admin_strdup(strcmp(option, "default") == 0 ? "" : option);
+            if ((!process.socket || !*process.socket) && (option = admin_option(start, "--config")) != NULL)
+                admin_socket_from_config(option, &process.socket);
+            if (!process.socket || !*process.socket) {
+                free(process.socket);
+                process.socket = admin_format("%s/run/moirai.sock", paths->moirai);
+            }
+        } else {
+            option = admin_option(start, "--host");
+            process.host = admin_strdup(option ? option : "127.0.0.1");
+            option = admin_option(start, "--port");
+            if (!option || !admin_parse_nonnegative(option, 65535, &(long){0}))
+                process.port = 8888;
+            else
+                process.port = (int)strtol(option, NULL, 10);
+            if (process.host && (strcmp(process.host, "0.0.0.0") == 0 || strcmp(process.host, "::") == 0)) {
+                free(process.host);
+                process.host = admin_strdup("127.0.0.1");
+            }
+        }
+        if (!admin_process_push(processes, &process)) {
+            free(process.command);
+            free(process.socket);
+            free(process.host);
+            free(process.elapsed);
+            pclose(file);
+            return false;
+        }
+
+    }
+    pclose(file);
+    qsort(processes->items, processes->count, sizeof(processes->items[0]), admin_process_compare);
+    return true;
+}
+
+static void admin_json_process_node(AdminBuffer *output, const AdminProcess *process) {
+    char number[64];
+    const char *name = process->gateway ? "moirai" : "moirai-proxy";
+    admin_buffer_string(output, "{\"pid\":");
+    snprintf(number, sizeof(number), "%ld", (long)process->pid);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"name\":");
+    admin_json_string(output, name);
+    admin_buffer_string(output, ",\"kind\":");
+    admin_json_string(output, process->gateway ? "gateway" : "proxy");
+    admin_buffer_string(output, ",\"rss\":");
+    snprintf(number, sizeof(number), "%ld", process->rss * 1024);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"footprint\":");
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"graphics\":0,\"elapsed\":");
+    admin_json_string(output, process->elapsed);
+    admin_buffer_string(output, ",\"command\":");
+    admin_json_string(output, process->command);
+    admin_buffer_string(output, ",\"children\":[]}");
+}
+
+static void admin_json_process_group(AdminBuffer *output, const AdminProcesses *processes) {
+    size_t index, count = 0;
+    long rss = 0;
+    char number[64];
+    admin_buffer_string(output, "{\"roots\":[");
+    for (index = 0; index < processes->count; ++index) {
+        if (!processes->items[index].gateway && !processes->items[index].proxy) continue;
+        if (count++) admin_buffer_string(output, ",");
+        admin_json_process_node(output, &processes->items[index]);
+        rss += processes->items[index].rss * 1024;
+    }
+    admin_buffer_string(output, "],\"footprint\":");
+    snprintf(number, sizeof(number), "%ld", rss);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"rss\":");
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"count\":");
+    snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, "}");
+}
+
+static void admin_print_processes(const AdminProcesses *processes) {
+    AdminBuffer output = {0};
+    admin_buffer_string(&output, "{\"default\":");
+    admin_json_process_group(&output, processes);
+    admin_buffer_string(&output, "}\n");
+    fputs(output.text, stdout);
+    admin_buffer_free(&output);
+}
+
+static void admin_print_gateways(const AdminProcesses *processes) {
+    size_t index;
+    bool first = true;
+    putchar('[');
+    for (index = 0; index < processes->count; ++index) {
+        AdminBuffer output = {0};
+        if (!processes->items[index].gateway) continue;
+        if (!first) putchar(',');
+        first = false;
+        admin_buffer_string(&output, "{\"pid\":");
+        {
+            char number[32];
+            snprintf(number, sizeof(number), "%ld", (long)processes->items[index].pid);
+            admin_buffer_string(&output, number);
+        }
+        admin_buffer_string(&output, ",\"socket\":");
+        admin_json_string(&output, processes->items[index].socket);
+        admin_buffer_string(&output, ",\"target\":");
+        {
+            char *target = admin_format("unix:%s", processes->items[index].socket);
+            admin_json_string(&output, target);
+            free(target);
+        }
+        admin_buffer_string(&output, "}");
+        fputs(output.text, stdout);
+        admin_buffer_free(&output);
+    }
+    puts("]");
+}
+
+static void admin_print_proxies(const AdminProcesses *processes) {
+    size_t index;
+    bool first = true;
+    putchar('[');
+    for (index = 0; index < processes->count; ++index) {
+        AdminBuffer output = {0};
+        char url[PATH_MAX + 32], number[32];
+        if (!processes->items[index].proxy) continue;
+        if (!first) putchar(',');
+        first = false;
+        snprintf(url, sizeof(url), "http://%s:%d", processes->items[index].host, processes->items[index].port);
+        admin_buffer_string(&output, "{\"pid\":");
+        snprintf(number, sizeof(number), "%ld", (long)processes->items[index].pid);
+        admin_buffer_string(&output, number);
+        admin_buffer_string(&output, ",\"host\":");
+        admin_json_string(&output, processes->items[index].host);
+        admin_buffer_string(&output, ",\"port\":");
+        snprintf(number, sizeof(number), "%d", processes->items[index].port);
+        admin_buffer_string(&output, number);
+        admin_buffer_string(&output, ",\"url\":");
+        admin_json_string(&output, url);
+        admin_buffer_string(&output, "}");
+        fputs(output.text, stdout);
+        admin_buffer_free(&output);
+    }
+    puts("]");
+}
+
+static pid_t admin_spawn(const char *program, char *const arguments[], int log_descriptor,
+                         const AdminPaths *paths, const AdminSettings *settings) {
+    pid_t child = fork();
+    if (child == 0) {
+        char idle[32], proxy[32];
+        char *mcp[128] = {0};
+        char *prompt_file, *templates;
+        size_t count = 0, index;
+        if (setsid() < 0) _exit(126);
+        if (log_descriptor >= 0) {
+            dup2(log_descriptor, STDOUT_FILENO);
+            dup2(log_descriptor, STDERR_FILENO);
+        } else {
+            int null = open("/dev/null", O_WRONLY);
+            if (null >= 0) {
+                dup2(null, STDOUT_FILENO);
+                dup2(null, STDERR_FILENO);
+                close(null);
+            }
+        }
+        {
+            int null = open("/dev/null", O_RDONLY);
+            if (null >= 0) {
+                dup2(null, STDIN_FILENO);
+                close(null);
+            }
+        }
+        setenv("MOIRAE_PATH", paths->moirae, 1);
+        setenv("MOIRAI_PATH", paths->moirai, 1);
+        setenv("MYTH_OF_ER_HOME", paths->suite_home, 1);
+        snprintf(idle, sizeof(idle), "%ld", settings->idle);
+        (void)idle;
+        snprintf(proxy, sizeof(proxy), "%ld", settings->proxy_port);
+        (void)proxy;
+        prompt_file = admin_format("%s/settings/%s.system.txt", paths->ananke, paths->name);
+        if (prompt_file) {
+            struct stat metadata;
+            if (stat(prompt_file, &metadata) == 0) setenv("MOIRAI_DEFAULT_SYSTEM_FILE", prompt_file, 1);
+            else unsetenv("MOIRAI_DEFAULT_SYSTEM_FILE");
+            free(prompt_file);
+        }
+        templates = admin_format("%s/share/chat_templates.json", paths->moirai);
+        if (templates) {
+            struct stat metadata;
+            if (getenv("ANANKE_CHAT_TEMPLATES") == NULL && stat(templates, &metadata) == 0)
+                setenv("ANANKE_CHAT_TEMPLATES", templates, 1);
+            free(templates);
+        }
+        if (settings->managed) {
+            const char *choices[3] = {"clock", "timers", "reflection"};
+            bool enabled[3] = {settings->clock_on, settings->timers_on, settings->reflection_on};
+            AdminBuffer value = {0};
+            for (index = 0; index < 3; ++index) {
+                if (!enabled[index]) continue;
+                if (count++) admin_buffer_string(&value, ",");
+                admin_buffer_string(&value, choices[index]);
+            }
+            if (value.text) setenv("MOIRAI_BUILTIN_MCP", value.text, 1);
+            else setenv("MOIRAI_BUILTIN_MCP", "", 1);
+            admin_buffer_free(&value);
+        } else {
+            unsetenv("MOIRAI_BUILTIN_MCP");
+        }
+        (void)mcp;
+        execv(program, arguments);
+        _exit(127);
+    }
+    return child;
+}
+
+static bool admin_open_log(const char *path, int *descriptor) {
+    char *directory = admin_format("%s", path);
+    char *slash;
+    if (!directory) return false;
+    slash = strrchr(directory, '/');
+    if (slash) {
+        *slash = '\0';
+        if (!admin_mkdir_private(directory)) {
+            free(directory);
+            return false;
+        }
+
+    }
+    free(directory);
+    *descriptor = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    return *descriptor >= 0;
+}
+
+static int admin_start_lock(const AdminPaths *paths) {
+    char *directory = admin_format("%s/gateway", paths->ananke);
+    char *path = admin_format("%s/gateway/%s.start.lock", paths->ananke, paths->name);
+    int fd;
+    if (!directory || !path || !admin_mkdir_private(paths->ananke) ||
+        !admin_mkdir_private(directory)) {
+        free(directory);
+        free(path);
+        return -1;
+    }
+    fd = open(path, O_RDWR | O_CREAT, 0600);
+    if (fd >= 0) {
+        struct flock lock = {0};
+        lock.l_type = F_WRLCK;
+        lock.l_whence = SEEK_SET;
+        if (fcntl(fd, F_SETLK, &lock)) {
+            close(fd);
+            fd = -1;
+            errno = EWOULDBLOCK;
+        }
+    }
+    free(directory);
+    free(path);
+    return fd;
+}
+
+static bool admin_check_binary(const char *path, const char *message) {
+    struct stat metadata;
+    if (stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode) && access(path, X_OK) == 0) return true;
+    admin_error("%s (%s)", message, path);
+    return false;
+}
+
+static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_explicit,
+                       const char *model, bool json) {
+    AdminProcesses processes = {0};
+    AdminSettings settings;
+    char *gateway_binary = NULL, *proxy_binary = NULL, *discovery = NULL, *config = NULL;
+    char *config_path = NULL, *gateway_log = NULL, *proxy_log = NULL, *socket_path = NULL;
+    char *check_args[5], *gateway_args[6], *proxy_args[9];
+    int gateway_log_fd = -1, proxy_log_fd = -1, start_lock = -1;
+    pid_t gateway_pid, proxy_pid = 0;
+    int gateway_ready = 0, proxy_ready = 0;
+    char number[16];
+    size_t index;
+    start_lock = admin_start_lock(paths);
+    if (start_lock < 0) {
+        admin_error(errno == EWOULDBLOCK ? "another start is already in progress for %s" :
+                    "cannot lock gateway start for %s", paths->name);
+        return 1;
+    }
+    if (!admin_settings_load(paths, &settings)) {
+        admin_error("cannot read settings");
+        close(start_lock);
+        return 1;
+    }
+    if (!admin_processes_scan(paths, &processes)) {
+        admin_error("cannot inspect running processes");
+        close(start_lock);
+        return 1;
+    }
+    for (index = 0; index < processes.count; ++index) {
+        if (processes.items[index].gateway) {
+            admin_error("a gateway already runs against %s (pid %ld, socket %s); stop it first",
+                        paths->name, (long)processes.items[index].pid, processes.items[index].socket);
+            admin_processes_free(&processes);
+            close(start_lock);
+            return 1;
+        }
+    }
+    gateway_binary = admin_format("%s/bin/moirai", paths->moirai);
+    if (!gateway_binary || !admin_check_binary(gateway_binary, "the gateway is not installed; build and install it first"))
+        goto failure;
+    discovery = admin_discover(gateway_binary, paths->moirae);
+    if (!discovery || strstr(discovery, "\"models\"") == NULL) {
+        admin_error("no model is installed under %s (install one first)", paths->moirae);
+        goto failure;
+    }
+    if (model && !admin_json_models_has(discovery, model)) {
+        admin_error("%s is not installed here", model);
+        goto failure;
+    }
+    config = model ? admin_add_default_model(discovery, model) : admin_strdup(discovery);
+    if (!config) goto failure;
+    {
+        char *with_idle = admin_apply_idle(config, settings.idle);
+        if (with_idle) {
+            free(config);
+            config = with_idle;
+        }
+    }
+    config_path = admin_format("%s/gateway/%s.json", paths->ananke, paths->name);
+    {
+        char *gateway_dir = admin_format("%s/gateway", paths->ananke);
+        if (!gateway_dir || !admin_mkdir_private(paths->ananke) || !admin_mkdir_private(gateway_dir) ||
+            !admin_write_private(config_path, config)) {
+            free(gateway_dir);
+            admin_error("cannot write gateway configuration %s", config_path);
+            goto failure;
+        }
+        free(gateway_dir);
+    }
+    socket_path = admin_format("%s/run/moirai.sock", paths->moirai);
+    check_args[0] = gateway_binary;
+    check_args[1] = "--config";
+    check_args[2] = config_path;
+    check_args[3] = "--check-config";
+    check_args[4] = NULL;
+    if (!admin_execute(gateway_binary, check_args)) {
+        admin_error("the gateway rejected the generated configuration");
+        goto failure;
+    }
+    gateway_log = admin_format("%s/logs/%s.gateway.log", paths->ananke, paths->name);
+    if (!gateway_log || !admin_open_log(gateway_log, &gateway_log_fd)) {
+        admin_error("cannot open gateway log");
+        goto failure;
+    }
+    {
+        time_t now = time(NULL);
+        char stamp[128];
+        struct tm local;
+        localtime_r(&now, &local);
+        strftime(stamp, sizeof(stamp), "\n--- %Y-%m-%d %H:%M:%S: ", &local);
+        dprintf(gateway_log_fd, "%s%s --config %s --socket %s\n", stamp, gateway_binary, config_path, socket_path);
+    }
+    gateway_args[0] = gateway_binary;
+    gateway_args[1] = "--config";
+    gateway_args[2] = config_path;
+    gateway_args[3] = "--socket";
+    gateway_args[4] = socket_path;
+    gateway_args[5] = NULL;
+    gateway_pid = admin_spawn(gateway_binary, gateway_args, gateway_log_fd, paths, &settings);
+    close(gateway_log_fd);
+    gateway_log_fd = -1;
+    if (gateway_pid < 0) goto failure;
+    gateway_ready = admin_wait_ready(gateway_pid, socket_path, 0, 20);
+    if (gateway_ready < 0) {
+        admin_error("the gateway stopped at once; see %s", gateway_log);
+        goto failure_after_start;
+    }
+    if (proxy_port < 0) proxy_port = (int)settings.proxy_port;
+    if (proxy_port > 0) {
+        proxy_binary = admin_format("%s/bin/moirai-proxy", paths->moirai);
+        if (!proxy_binary || !admin_check_binary(proxy_binary, "the proxy is not installed")) {
+            if (proxy_explicit) goto failure_after_start;
+            proxy_port = 0;
+        } else {
+            proxy_log = admin_format("%s/logs/%s.proxy.log", paths->ananke, paths->name);
+            if (!proxy_log || !admin_open_log(proxy_log, &proxy_log_fd)) {
+                if (proxy_explicit) {
+                    admin_error("cannot open proxy log");
+                    goto failure_after_start;
+                }
+                proxy_port = 0;
+            } else {
+                dprintf(proxy_log_fd, "\n--- proxy: %s --socket %s --host 127.0.0.1 --port %d\n",
+                        proxy_binary, socket_path, proxy_port);
+                snprintf(number, sizeof(number), "%d", proxy_port);
+                proxy_args[0] = proxy_binary;
+                proxy_args[1] = "--socket";
+                proxy_args[2] = socket_path;
+                proxy_args[3] = "--host";
+                proxy_args[4] = "127.0.0.1";
+                proxy_args[5] = "--port";
+                proxy_args[6] = number;
+                proxy_args[7] = NULL;
+                proxy_pid = admin_spawn(proxy_binary, proxy_args, proxy_log_fd, paths, &settings);
+                close(proxy_log_fd);
+                proxy_log_fd = -1;
+                if (proxy_pid < 0) goto failure_after_start;
+                proxy_ready = admin_wait_ready(proxy_pid, socket_path, proxy_port, 10);
+            }
+        }
+    }
+    if (json) {
+        AdminBuffer output = {0};
+        char pid_text[32];
+        admin_buffer_string(&output, "{\"pid\":");
+        snprintf(pid_text, sizeof(pid_text), "%ld", (long)gateway_pid);
+        admin_buffer_string(&output, pid_text);
+        admin_buffer_string(&output, ",\"socket\":");
+        admin_json_string(&output, socket_path);
+        admin_buffer_string(&output, ",\"config\":");
+        admin_json_string(&output, config_path);
+        admin_buffer_string(&output, ",\"log\":");
+        admin_json_string(&output, gateway_log);
+        admin_buffer_string(&output, ",\"ready\":");
+        admin_buffer_string(&output, gateway_ready ? "true" : "false");
+        admin_buffer_string(&output, ",\"proxy\":");
+        if (proxy_pid > 0 && proxy_ready >= 0) {
+            admin_buffer_string(&output, "{\"pid\":");
+            snprintf(pid_text, sizeof(pid_text), "%ld", (long)proxy_pid);
+            admin_buffer_string(&output, pid_text);
+            admin_buffer_string(&output, ",\"host\":\"127.0.0.1\",\"port\":");
+            snprintf(pid_text, sizeof(pid_text), "%d", proxy_port);
+            admin_buffer_string(&output, pid_text);
+            admin_buffer_string(&output, ",\"url\":\"http://127.0.0.1:");
+            admin_buffer_string(&output, pid_text);
+            admin_buffer_string(&output, "\",\"log\":");
+            admin_json_string(&output, proxy_log);
+            admin_buffer_string(&output, ",\"ready\":");
+            admin_buffer_string(&output, proxy_ready ? "true" : "false");
+            admin_buffer_string(&output, "}");
+        } else {
+            admin_buffer_string(&output, "null");
+        }
+        admin_buffer_string(&output, ",\"proxy_error\":");
+        if (proxy_port > 0 && (proxy_pid <= 0 || proxy_ready < 0))
+            admin_json_string(&output, proxy_ready < 0 ? "the proxy stopped at once" : "the proxy could not be started");
+        else
+            admin_buffer_string(&output, "null");
+        admin_buffer_string(&output, "}\n");
+        fputs(output.text, stdout);
+        admin_buffer_free(&output);
+    } else {
+        printf("gateway %s on socket %s (pid %ld, log %s)\n",
+               gateway_ready ? "ready" : "starting", socket_path, (long)gateway_pid, gateway_log);
+        if (proxy_pid > 0)
+            printf("proxy %s at http://127.0.0.1:%d/v1 (pid %ld, log %s)\n",
+                   proxy_ready ? "ready" : "starting", proxy_port, (long)proxy_pid, proxy_log);
+    }
+    admin_processes_free(&processes);
+    if (start_lock >= 0) close(start_lock);
+    free(gateway_binary);
+    free(proxy_binary);
+    free(discovery);
+    free(config);
+    free(config_path);
+    free(gateway_log);
+    free(proxy_log);
+    free(socket_path);
+    return proxy_explicit && proxy_port > 0 && proxy_ready <= 0 ? 1 : 0;
+
+failure_after_start:
+    if (gateway_pid > 0) {
+        kill(gateway_pid, SIGTERM);
+        usleep(200000);
+        kill(gateway_pid, SIGKILL);
+    }
+    if (proxy_pid > 0) {
+        kill(proxy_pid, SIGTERM);
+    }
+failure:
+    if (gateway_log_fd >= 0) close(gateway_log_fd);
+    if (proxy_log_fd >= 0) close(proxy_log_fd);
+    admin_processes_free(&processes);
+    free(gateway_binary);
+    free(proxy_binary);
+    free(discovery);
+    free(config);
+    free(config_path);
+    free(gateway_log);
+    free(proxy_log);
+    free(socket_path);
+    return 1;
+}
+
+static bool admin_alive_same(pid_t pid, const char *command) {
+    char* current = admin_pid_command(pid);
+    bool same = current && command && !strcmp(current, command);
+    free(current);
+    return same;
+}
+
+static int admin_stop(const AdminPaths *paths, bool force) {
+    AdminProcesses processes = {0};
+    pid_t pids[256];
+    char* commands[256] = {0};
+    size_t count = 0, index;
+    int deadline = force ? 300 : 300;
+    if (!admin_processes_scan(paths, &processes)) {
+        admin_error("cannot inspect running processes");
+        return 1;
+    }
+    for (index = 0; index < processes.count; ++index)
+        if (processes.items[index].proxy && count < 256) {
+            pids[count] = processes.items[index].pid;
+            commands[count++] = admin_strdup(processes.items[index].command);
+        }
+    for (index = 0; index < processes.count; ++index)
+        if (processes.items[index].gateway && count < 256) {
+            pids[count] = processes.items[index].pid;
+            commands[count++] = admin_strdup(processes.items[index].command);
+        }
+    if (!count) {
+        admin_error("no gateway is running against %s", paths->name);
+        admin_processes_free(&processes);
+        return 1;
+    }
+    for (index = 0; index < count; ++index)
+        if (admin_alive_same(pids[index], commands[index])) kill(pids[index], SIGTERM);
+    for (index = 0; index < (size_t)deadline; ++index) {
+        size_t running = 0, item;
+        for (item = 0; item < count; ++item)
+            if (admin_alive_same(pids[item], commands[item])) ++running;
+        if (!running) break;
+        usleep(100000);
+    }
+    if (force) {
+        for (index = 0; index < count; ++index)
+            if (admin_alive_same(pids[index], commands[index])) kill(pids[index], SIGKILL);
+        usleep(500000);
+    }
+    {
+        bool still_running = false;
+        printf("stopped pid");
+        for (index = 0; index < count; ++index) {
+            if (admin_alive_same(pids[index], commands[index])) still_running = true;
+            else printf(" %ld", (long)pids[index]);
+        }
+        putchar('\n');
+        for (index = 0; index < count; ++index) free(commands[index]);
+        admin_processes_free(&processes);
+        if (still_running) {
+            admin_error("still running after 30 seconds (use --force to kill)");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int admin_log(const AdminPaths *paths, int lines) {
+    char *path = admin_format("%s/logs/%s.gateway.log", paths->ananke, paths->name);
+    FILE *file;
+    long start = 0, end, position;
+    int remaining = lines;
+    if (!path) return 1;
+    file = fopen(path, "rb");
+    free(path);
+    if (!file) return errno == ENOENT ? 0 : 1;
+    fseek(file, 0, SEEK_END);
+    end = ftell(file);
+    position = end - 1;
+    if (position >= 0) {
+        start = end > 262144 ? end - 262144 : 0;
+        while (position >= start) {
+            fseek(file, position, SEEK_SET);
+            if (fgetc(file) == '\n' && --remaining < 0) {
+                start = position + 1;
+                break;
+            }
+            --position;
+        }
+    }
+    fseek(file, start, SEEK_SET);
+    {
+        char block[4096];
+        size_t length;
+        while ((length = fread(block, 1, sizeof(block), file)) != 0) fwrite(block, 1, length, stdout);
+    }
+    fclose(file);
+    return 0;
+}
+
+static bool admin_executable(const char *path) {
+    struct stat metadata;
+    return stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode) && access(path, X_OK) == 0;
+}
+
+static int admin_settings_json(const AdminPaths *paths) {
+    AdminSettings settings;
+    char *prompt_path, *prompt = NULL, *templates, *builtins, *program;
+    bool clocks[3], installed[3];
+    const char *names[3] = {"clock", "timers", "reflection"};
+    AdminBuffer output = {0};
+    size_t index;
+    if (!admin_settings_load(paths, &settings)) {
+        admin_error("cannot read settings");
+        return 1;
+    }
+    prompt_path = admin_format("%s/settings/%s.system.txt", paths->ananke, paths->name);
+    if (prompt_path) prompt = admin_read_file(prompt_path, ADMIN_MAX_PROMPT);
+    if (!prompt) prompt = admin_strdup("");
+    templates = admin_format("%s/share/chat_templates.json", paths->moirai);
+    clocks[0] = settings.clock_on;
+    clocks[1] = settings.timers_on;
+    clocks[2] = settings.reflection_on;
+    for (index = 0; index < 3; ++index) {
+        program = admin_format("%s/bin/moirai-%s", paths->moirai, names[index]);
+        installed[index] = program && admin_executable(program);
+        free(program);
+    }
+    admin_buffer_string(&output, "{\"name\":");
+    admin_json_string(&output, paths->name);
+    admin_buffer_string(&output, ",\"prompt\":");
+    admin_json_string(&output, prompt);
+    admin_buffer_string(&output, ",\"prompt_file\":");
+    admin_json_string(&output, prompt_path);
+    admin_buffer_string(&output, ",\"max_prompt_bytes\":65536,\"managed\":");
+    admin_buffer_string(&output, settings.managed ? "true" : "false");
+    admin_buffer_string(&output, ",\"builtin_mcp\":{");
+    for (index = 0; index < 3; ++index) {
+        if (index) admin_buffer_string(&output, ",");
+        admin_json_string(&output, names[index]);
+        admin_buffer_string(&output, ":{\"on\":");
+        admin_buffer_string(&output, clocks[index] ? "true" : "false");
+        admin_buffer_string(&output, ",\"installed\":");
+        admin_buffer_string(&output, installed[index] ? "true" : "false");
+        admin_buffer_string(&output, "}");
+    }
+    admin_buffer_string(&output, "},\"tool_calls\":");
+    admin_buffer_string(&output, settings.tool_calls ? "true" : "false");
+    admin_buffer_string(&output, ",\"idle_suspend_seconds\":");
+    {
+        char number[64];
+        snprintf(number, sizeof(number), "%ld", settings.idle);
+        admin_buffer_string(&output, number);
+        admin_buffer_string(&output, ",\"disk_quota_gib\":");
+        snprintf(number, sizeof(number), "%.17g", settings.quota);
+        admin_buffer_string(&output, number);
+        admin_buffer_string(&output, ",\"proxy_port\":");
+        snprintf(number, sizeof(number), "%ld", settings.proxy_port);
+        admin_buffer_string(&output, number);
+    }
+    admin_buffer_string(&output, ",\"environment\":{\"MOIRAE_PATH\":");
+    admin_json_string(&output, paths->moirae);
+    admin_buffer_string(&output, ",\"MOIRAI_PATH\":");
+    admin_json_string(&output, paths->moirai);
+    if (templates && access(templates, R_OK) == 0) {
+        admin_buffer_string(&output, ",\"ANANKE_CHAT_TEMPLATES\":");
+        admin_json_string(&output, templates);
+    }
+    if (prompt && admin_trim(prompt)[0]) {
+        admin_buffer_string(&output, ",\"MOIRAI_DEFAULT_SYSTEM_FILE\":");
+        admin_json_string(&output, prompt_path);
+    }
+    if (settings.managed) {
+        admin_buffer_string(&output, ",\"MOIRAI_BUILTIN_MCP\":");
+        builtins = admin_strdup("");
+        for (index = 0; index < 3; ++index) {
+            if (!clocks[index]) continue;
+            char *joined = *builtins ? admin_format("%s,%s", builtins, names[index]) :
+                                      admin_strdup(names[index]);
+            free(builtins);
+            builtins = joined;
+        }
+        admin_json_string(&output, builtins);
+        free(builtins);
+    }
+    admin_buffer_string(&output, "}}\n");
+    fputs(output.text, stdout);
+    admin_buffer_free(&output);
+    free(prompt_path);
+    free(prompt);
+    free(templates);
+    return 0;
+}
+
+static bool admin_hex_session_name(const char *name) {
+    size_t index;
+    if (strlen(name) != 16) return false;
+    for (index = 0; index < 16; ++index)
+        if (!isxdigit((unsigned char)name[index])) return false;
+    return true;
+}
+
+static size_t admin_count_sessions(const char *root) {
+    char *path = admin_format("%s/session", root);
+    DIR *directory;
+    struct dirent *entry;
+    size_t count = 0;
+    if (!path) return 0;
+    directory = opendir(path);
+    if (!directory) {
+        free(path);
+        return 0;
+    }
+    while ((entry = readdir(directory)) != NULL) {
+        struct stat metadata;
+        char *candidate;
+        if (!admin_hex_session_name(entry->d_name)) continue;
+        candidate = admin_format("%s/%s", path, entry->d_name);
+        if (candidate && stat(candidate, &metadata) == 0 && S_ISDIR(metadata.st_mode)) ++count;
+        free(candidate);
+    }
+    closedir(directory);
+    free(path);
+    return count;
+}
+
+static bool admin_directory_exists(const char *path) {
+    struct stat metadata;
+    return stat(path, &metadata) == 0 && S_ISDIR(metadata.st_mode);
+}
+
+static int admin_status_json(const AdminPaths *paths, bool with_processes) {
+    AdminBuffer output = {0};
+    AdminProcesses processes = {0};
+    char number[64];
+    if (with_processes && !admin_processes_scan(paths, &processes)) {
+        admin_error("cannot inspect running processes");
+        return 1;
+    }
+    admin_buffer_string(&output, "{\"time\":");
+    snprintf(number, sizeof(number), "%.0f", (double)time(NULL));
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"installations\":[{\"name\":\"default\",\"state\":\"default\",\"path\":");
+    admin_json_string(&output, paths->moirae);
+    admin_buffer_string(&output, ",\"cloned_from\":\"\",\"moirae\":{\"path\":");
+    admin_json_string(&output, paths->moirae);
+    admin_buffer_string(&output, ",\"exists\":");
+    admin_buffer_string(&output, admin_directory_exists(paths->moirae) ? "true" : "false");
+    admin_buffer_string(&output, ",\"models\":[],\"sessions\":");
+    snprintf(number, sizeof(number), "%lu", (unsigned long)admin_count_sessions(paths->moirae));
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"broken\":0},\"moirai\":{\"path\":");
+    admin_json_string(&output, paths->moirai);
+    admin_buffer_string(&output, ",\"exists\":");
+    admin_buffer_string(&output, admin_directory_exists(paths->moirai) ? "true" : "false");
+    admin_buffer_string(&output, ",\"conversations\":");
+    snprintf(number, sizeof(number), "%lu", (unsigned long)admin_count_sessions(paths->moirai));
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, "}}]");
+    if (with_processes) {
+        admin_buffer_string(&output, ",\"processes\":{\"default\":");
+        admin_json_process_group(&output, &processes);
+        admin_buffer_string(&output, "}");
+    }
+    admin_buffer_string(&output, "}\n");
+    fputs(output.text, stdout);
+    admin_buffer_free(&output);
+    admin_processes_free(&processes);
+    return 0;
+}
+
+static void admin_usage(void) {
+    fputs("usage: ananke-admin [--home PATH] COMMAND NAME [OPTIONS]\n"
+          "commands:\n"
+          "  processes --json\n"
+          "  status --json [--no-processes]\n"
+          "  gateways NAME --json\n"
+          "  proxies NAME --json\n"
+          "  start NAME [--proxy-port N|0] [--model ID] [--json]\n"
+          "  stop NAME [--force]\n"
+          "  log NAME [--lines N]\n"
+          "  settings NAME --json\n"
+          "  gateway-models NAME --json\n", stderr);
+}
+
+#ifndef ANANKE_ADMIN_NO_MAIN
+int main(int argc, char **argv) {
+    const char *home = NULL, *command, *name = NULL, *model = NULL;
+    AdminPaths paths;
+    int proxy_port = -1, lines = 40, index = 1, result = 1;
+    bool force = false, json = false, no_processes = false;
+    if (index < argc && strcmp(argv[index], "--home") == 0 && index + 1 < argc) {
+        home = argv[index + 1];
+        index += 2;
+    }
+    if (argc - index < 1) {
+        admin_usage();
+        return 2;
+    }
+    command = argv[index++];
+    if (strcmp(command, "processes") != 0 && strcmp(command, "status") != 0) {
+        if (argc - index < 1) {
+            admin_usage();
+            return 2;
+        }
+        name = argv[index++];
+    }
+    while (index < argc) {
+        if (strcmp(argv[index], "--json") == 0) json = true;
+        else if (strcmp(argv[index], "--force") == 0 && strcmp(command, "stop") == 0) force = true;
+        else if (strcmp(argv[index], "--no-processes") == 0 && strcmp(command, "status") == 0)
+            no_processes = true;
+        else if (strcmp(argv[index], "--model") == 0 && index + 1 < argc && strcmp(command, "start") == 0)
+            model = argv[++index];
+        else if (strcmp(argv[index], "--proxy-port") == 0 && index + 1 < argc && strcmp(command, "start") == 0) {
+            long parsed;
+            if (!admin_parse_nonnegative(argv[++index], 65535, &parsed)) {
+                admin_error("--proxy-port must be a whole number from 0 to 65535");
+                return 2;
+            }
+            proxy_port = (int)parsed;
+        } else if (strcmp(argv[index], "--lines") == 0 && index + 1 < argc && strcmp(command, "log") == 0) {
+            long parsed;
+            if (!admin_parse_nonnegative(argv[++index], INT_MAX, &parsed)) {
+                admin_error("--lines must be a non-negative whole number");
+                return 2;
+            }
+            lines = (int)(parsed ? parsed : 1);
+        } else {
+            admin_error("unknown option %s", argv[index]);
+            admin_usage();
+            return 2;
+        }
+        ++index;
+    }
+    if ((strcmp(command, "gateways") == 0 || strcmp(command, "proxies") == 0 ||
+         strcmp(command, "settings") == 0 || strcmp(command, "processes") == 0 ||
+         strcmp(command, "status") == 0 || strcmp(command, "gateway-models") == 0) && !json) {
+        admin_error("%s requires --json in the native command", command);
+        return 2;
+    }
+    if (!admin_paths_init(&paths, home, name ? name : "default")) {
+        admin_paths_free(&paths);
+        return 2;
+    }
+    if (strcmp(command, "processes") == 0) {
+        AdminProcesses processes = {0};
+        if (!admin_processes_scan(&paths, &processes)) admin_error("cannot inspect running processes");
+        else {
+            admin_print_processes(&processes);
+            result = 0;
+        }
+        admin_processes_free(&processes);
+    } else if (strcmp(command, "status") == 0) {
+        result = admin_status_json(&paths, !no_processes);
+    } else if (strcmp(command, "gateways") == 0 || strcmp(command, "proxies") == 0) {
+        AdminProcesses processes = {0};
+        if (!admin_processes_scan(&paths, &processes)) admin_error("cannot inspect running processes");
+        else {
+            if (strcmp(command, "gateways") == 0) admin_print_gateways(&processes);
+            else admin_print_proxies(&processes);
+            result = 0;
+        }
+        admin_processes_free(&processes);
+    } else if (strcmp(command, "start") == 0) {
+        result = admin_start(&paths, proxy_port, proxy_port >= 0, model, json);
+    } else if (strcmp(command, "stop") == 0) {
+        result = admin_stop(&paths, force);
+    } else if (strcmp(command, "log") == 0) {
+        result = admin_log(&paths, lines);
+    } else if (strcmp(command, "settings") == 0) {
+        result = admin_settings_json(&paths);
+    } else if (strcmp(command, "gateway-models") == 0) {
+        result = admin_gateway_models_json(&paths);
+    } else {
+        admin_error("unknown command %s", command);
+        admin_usage();
+        result = 2;
+    }
+    admin_paths_free(&paths);
+    return result;
+}
+#endif

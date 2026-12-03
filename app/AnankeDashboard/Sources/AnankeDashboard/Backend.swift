@@ -1,6 +1,7 @@
 import Foundation
 
-// Everything the dashboard does goes through the Python command line, so the terminal and this window agree.
+// Serving-time management goes through the native `ananke-admin` binary. Python remains for installer, converter,
+// archive and legacy edit flows.
 
 struct CommandError: LocalizedError {
     var message: String
@@ -16,14 +17,23 @@ private final class Collected: @unchecked Sendable {
 struct Backend {
     var python: String
     var script: String
+    var admin: String?
 
-    /// The script is found beside the sources (ananke/tools/ananke_dash.py) by walking up from the executable, or
-    /// named by ANANKE_DASH_SCRIPT; the interpreter is ANANKE_PYTHON or the system's (the tool needs only its library).
+    /// The Python script is found beside the sources for installer/legacy operations. ANANKE_ADMIN, MOIRAI_PATH or
+    /// MYTH_OF_ER_HOME selects the native serving backend; the interpreter is ANANKE_PYTHON or the system's.
     static func locate() -> Backend? {
         let environment = ProcessInfo.processInfo.environment
         let python = environment["ANANKE_PYTHON"] ?? "/usr/bin/python3"
+        var explicitAdmin = environment["ANANKE_ADMIN"]
+        if explicitAdmin == nil {
+            let base = environment["MOIRAI_PATH"] ??
+                environment["MYTH_OF_ER_HOME"].map { $0 + "/.moirai" }
+            if let base, FileManager.default.isExecutableFile(atPath: base + "/bin/ananke-admin") {
+                explicitAdmin = base + "/bin/ananke-admin"
+            }
+        }
         if let script = environment["ANANKE_DASH_SCRIPT"] {
-            return Backend(python: python, script: script)
+            return Backend(python: python, script: script, admin: explicitAdmin)
         }
         var starts = [URL(fileURLWithPath: FileManager.default.currentDirectoryPath)]
         if let executable = Bundle.main.executableURL { starts.append(executable.resolvingSymlinksInPath()) }
@@ -33,7 +43,14 @@ struct Backend {
                 for relative in ["tools/ananke_dash.py", "ananke/tools/ananke_dash.py"] {
                     let candidate = directory.appendingPathComponent(relative)
                     if FileManager.default.fileExists(atPath: candidate.path) {
-                        return Backend(python: python, script: candidate.path)
+                        var admin = explicitAdmin
+                        if admin == nil {
+                            let installed = directory.appendingPathComponent("bin/ananke-admin")
+                            let checkout = directory.appendingPathComponent("build/ananke-admin")
+                            if FileManager.default.isExecutableFile(atPath: installed.path) { admin = installed.path }
+                            else if FileManager.default.isExecutableFile(atPath: checkout.path) { admin = checkout.path }
+                        }
+                        return Backend(python: python, script: candidate.path, admin: admin)
                     }
                 }
                 directory = directory.deletingLastPathComponent()
@@ -48,9 +65,22 @@ struct Backend {
     /// when several children end together (this window starts one every refresh) and then waits for ever, which froze
     /// the window's refreshing.
     func run(_ arguments: [String]) async throws -> Data {
+        if usesAdmin(arguments), let admin {
+            return try await runProcess(executable: admin, arguments: arguments)
+        }
+        return try await runProcess(executable: python, arguments: [script] + arguments)
+    }
+
+    private func usesAdmin(_ arguments: [String]) -> Bool {
+        guard let command = arguments.first else { return false }
+        return ["status", "processes", "gateways", "proxies", "gateway-models",
+                "start", "stop", "log", "settings"].contains(command)
+    }
+
+    private func runProcess(executable: String, arguments: [String]) async throws -> Data {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: python)
-        process.arguments = [script] + arguments
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
         let out = Pipe(), err = Pipe()
         process.standardOutput = out
         process.standardError = err
@@ -110,7 +140,19 @@ struct Backend {
     }
 
     func conversations(_ name: String) async throws -> [Conversation] {
-        try JSONDecoder().decode([Conversation].self, from: try await run(["sessions", name, "--json", "--limit", "200"]))
+        let running = try await gateways(name)
+        guard let socket = running.first?.socket else {
+            return try JSONDecoder().decode([Conversation].self,
+                                            from: try await run(["sessions", name, "--json", "--limit", "200"]))
+        }
+        let data = try NativeSocket.call(path: socket, ["op": "conversation.list", "limit": 200])
+        struct NativeConversation: Codable { var id: String; var title: String; var modified: Double; var model: String;
+            var messages: Int; var active: Bool }
+        struct Reply: Codable { var conversations: [NativeConversation] }
+        return try JSONDecoder().decode(Reply.self, from: data).conversations.map {
+            Conversation(id: $0.id, title: $0.title, modified: $0.modified, model: $0.model,
+                         messages: $0.messages, active: $0.active, system: "", editable: false, reason: "")
+        }
     }
 
     func conversationPrompt(_ name: String, id: String) async throws -> String {
@@ -122,7 +164,20 @@ struct Backend {
     }
 
     func approvals(_ name: String) async throws -> [Approval] {
-        try JSONDecoder().decode([Approval].self, from: try await run(["approvals", name, "--json"]))
+        let running = try await gateways(name)
+        guard let socket = running.first?.socket else { return [] }
+        struct Reply: Codable { var approvals: [Approval] }
+        return try JSONDecoder().decode(Reply.self,
+            from: try NativeSocket.call(path: socket, ["op": "approval.list"])).approvals
+    }
+
+    func answerApproval(_ name: String, id: String, decision: String) async throws -> Approval {
+        let running = try await gateways(name)
+        guard let socket = running.first?.socket else { throw CommandError(message: "no gateway is running") }
+        struct Reply: Codable { var approval: Approval }
+        return try JSONDecoder().decode(Reply.self, from: try NativeSocket.call(
+            path: socket, ["op": "approval.decide", "id": id, "decision": decision, "by": "dashboard"]
+        )).approval
     }
 
     func models(_ name: String) async throws -> [ModelEntry] {

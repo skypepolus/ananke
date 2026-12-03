@@ -14,6 +14,7 @@ docs/      PROTOCOL.md      specification of the prompt/reply transport
            DASHBOARD.md     terminal and macOS dashboard for installations and sandboxes
 tools/     *_export/        AOT vocabulary and weight converters
            ananke_dash.py   dashboard command line and terminal UI (app/ holds the SwiftUI window)
+           dashboard/admin.c native serving-time helper used by the SwiftUI window
 tests/                      converter tests (run with `make test`)
 ```
 
@@ -23,6 +24,10 @@ Consumers add `-I<ananke>/include`; moirae defaults to `ANANKE ?= ../ananke`.
 uses static working storage and is not reentrant; serialize concurrent calls.
 RWKV-7 instead uses the separately documented sparse trie in
 `docs/RWKV7_AOT.md`.
+`make install` puts `ananke-admin` under the suite's `.moirai/bin`. The Swift
+window uses it for serving-time status, settings, process discovery and
+gateway/proxy start-stop/log operations; model installation and legacy file
+editing remain Python-backed.
 The TinyRoBERTa SQuAD2 converter validates the pinned six-layer RoBERTa QA
 contract and emits the FP32 AOT weights consumed by Moirae's Metal process.
 

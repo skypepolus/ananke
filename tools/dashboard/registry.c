@@ -261,7 +261,9 @@ static int parse_registration(const char *path, const char *stem, AnankeDashboar
     sandbox->path = strdup("");
     sandbox->created = strdup("");
     sandbox->cloned_from = strdup("");
-    if (!sandbox->name || !sandbox->path || !sandbox->created || !sandbox->cloned_from) goto failed;
+    sandbox->file = strdup(path);
+    if (!sandbox->name || !sandbox->path || !sandbox->created || !sandbox->cloned_from ||
+        !sandbox->file) goto failed;
     for (cursor = contents; cursor && *cursor; cursor = next) {
         next = strchr(cursor, '\n');
         if (next) *next++ = '\0';
@@ -320,6 +322,7 @@ failed:
     free(sandbox->path);
     free(sandbox->created);
     free(sandbox->cloned_from);
+    free(sandbox->file);
     memset(sandbox, 0, sizeof *sandbox);
     return -1;
 }
@@ -331,6 +334,7 @@ void ananke_dashboard_sandboxes_free(AnankeDashboardSandbox *sandboxes, size_t c
         free(sandboxes[i].path);
         free(sandboxes[i].created);
         free(sandboxes[i].cloned_from);
+        free(sandboxes[i].file);
     }
     free(sandboxes);
 }
@@ -365,16 +369,6 @@ int ananke_dashboard_sandboxes(const char *home, AnankeDashboardSandbox **sandbo
         stem[stem_length] = '\0';
         AnankeDashboardSandbox item;
         if (parse_registration(path, stem, &item)) goto next;
-        int duplicate = 0;
-        for (size_t j = 0; j < *count; ++j)
-            if (!strcmp((*sandboxes)[j].name, item.name)) duplicate = 1;
-        if (duplicate) {
-            free(item.name);
-            free(item.path);
-            free(item.created);
-            free(item.cloned_from);
-            goto next;
-        }
         if ((size_t)capacity == *count) {
             size_t next_capacity = capacity ? (size_t)capacity * 2 : 8;
             AnankeDashboardSandbox *grown = realloc(*sandboxes, next_capacity * sizeof **sandboxes);
@@ -383,6 +377,7 @@ int ananke_dashboard_sandboxes(const char *home, AnankeDashboardSandbox **sandbo
                 free(item.path);
                 free(item.created);
                 free(item.cloned_from);
+                free(item.file);
                 goto failed;
             }
             *sandboxes = grown;
@@ -416,10 +411,6 @@ char *ananke_dashboard_sandbox_root(const char *home, const char *name, int *att
     if (ananke_dashboard_sandboxes(home, &sandboxes, &count, error, error_size)) return NULL;
     for (size_t i = 0; i < count; ++i) {
         if (strcmp(sandboxes[i].name, name)) continue;
-        if (sandboxes[i].path[0] != '/') {
-            if (error && error_size) snprintf(error, error_size, "sandbox %s has a non-absolute path", name);
-            break;
-        }
         root = strdup(sandboxes[i].path);
         *attached = sandboxes[i].attached;
         break;

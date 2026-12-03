@@ -89,6 +89,29 @@ class RegistryTest(HomeCase):
         self.assertEqual(registry.sandboxes(), [])
         self.assertTrue(path.is_dir())
 
+    def test_native_attach_detach_forget_matches_python(self):
+        path = self.sandbox_dir()
+        registry.write_marker(path, "box", "default")
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, ANANKE_HOME=str(self.root / "home"),
+                           MYTH_OF_ER_HOME=str(self.root))
+        completed = subprocess.run([admin, "attach", str(path)], env=environment,
+                                   capture_output=True, text=True, check=True)
+        native = json.loads(completed.stdout)
+        python = registry.get("box")
+        self.assertEqual((native["name"], native["path"], native["attached"]),
+                         ("box", str(python.path), python.attached))
+        self.assertEqual(python.cloned_from, "default")
+        subprocess.run([admin, "detach", "box"], env=environment,
+                       capture_output=True, text=True, check=True)
+        self.assertFalse(registry.get("box").attached)
+        subprocess.run([admin, "attach", str(path)], env=environment,
+                       capture_output=True, text=True, check=True)
+        subprocess.run([admin, "forget", "box"], env=environment,
+                       capture_output=True, text=True, check=True)
+        self.assertEqual(registry.sandboxes(), [])
+        self.assertTrue(path.is_dir())
+
     def test_refusals(self):
         path = self.sandbox_dir()
         with self.assertRaisesRegex(registry.RegistryError, "absolute"):

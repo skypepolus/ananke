@@ -107,9 +107,11 @@ The window (Settings tab, **Gateway** box), the terminal (`u`, `h`) and the comm
 and stop the gateway (`<moirai>/bin/moirai`, which serves a Unix socket and no HTTP) of an installation, and the OpenAI proxy beside it; the default installation or any
 attached sandbox can run one. The installed Swift window uses the native `ananke-admin` binary for the default
 installation's settings, gateway/proxy start/stop, logs and gateway discovery. Status, process listing and sandbox
-operations still use Python in the Swift frontend; the native admin and TUI now have registry/inventory parity for them.
-Sandbox attach/detach/forget still use the Python dashboard. Tool events,
-conversation listing and approval list/answer use the gateway's Unix socket.
+operations use native code when the installed admin is available; complete
+status/inventory refreshes still come from Python in the Swift app.
+Attach/detach/forget and settings mutations route to the native admin in the
+Swift window. Tool events, conversation listing and approval list/answer use
+the gateway's Unix socket.
 For Qwen3.8 and MiniLM, the
 Python dashboard starts and observes `ananke-aot-install` when it is present
 and executable; otherwise it uses the Python installer. Other models and
@@ -138,12 +140,14 @@ archives when needed, and passes the remaining cache allowance to the engines.
 The full terminal dashboard
 and other management operations remain Python-backed; `ananke-tui` is not
 yet a replacement. Prompt editing uses `VISUAL`, then `EDITOR`, then `vi`;
-arguments are parsed without shell expansion. `ananke-approvals` is also
+arguments are parsed without shell expansion. `a`, `d`, and `f` attach, detach,
+and forget sandboxes; `m`, `t`, `z`, `b`, and `w` edit MCP, tool display, idle
+suspend, quota, and proxy settings. `ananke-approvals` is also
 available as a standalone view.
 The default installation's system prompt is also read and written by the
 shared C core; the window and existing TUI use native writes when the admin
 is available. Sandbox prompt edits and prompts containing NUL still use the
-Python backend. Other settings, sandbox operations, install job management,
+Python backend in the full dashboard. Install job management, conversations,
 and archive operations have not yet been migrated. The native registry reader
 scans registrations by declared name, including differently named TOML files,
 and is used by `ananke-admin status/processes` and `ananke-tui`.

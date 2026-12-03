@@ -73,9 +73,16 @@ struct Backend {
 
     func usesAdmin(_ arguments: [String]) -> Bool {
         guard let command = arguments.first else { return false }
-        return arguments.count > 1 && arguments[1] == "default" &&
-            ["prompt", "gateways", "proxies", "gateway-models",
-             "start", "stop", "log", "settings"].contains(command)
+        if command == "attach" {
+            return true
+        }
+        if command == "disk" {
+            return arguments.contains("--quota") || arguments.contains("--collect")
+        }
+        return arguments.count > 1 &&
+            ["prompt", "gateways", "proxies", "gateway-models", "start", "stop",
+             "log", "settings", "detach", "forget", "mcp", "display",
+             "idle-suspend", "proxy"].contains(command)
     }
 
     private func runProcess(executable: String, arguments: [String]) async throws -> Data {

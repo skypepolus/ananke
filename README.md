@@ -27,10 +27,11 @@ RWKV-7 instead uses the separately documented sparse trie in
 `docs/RWKV7_AOT.md`.
 `make install` puts `ananke-admin`, `ananke-aot-install`, `ananke-qwen35`,
 `ananke-approvals`, and the experimental `ananke-tui` under the suite's
-`.moirai/bin`. The Swift window uses `ananke-admin` for the default
-installation's settings and gateway/proxy start-stop/log discovery. Complete
-status, process listings, sandbox operations, model installation, and archival
-operations still use the Python dashboard. The Python-free `ananke-tui` is
+`.moirai/bin`. The Swift window uses `ananke-admin` for settings,
+sandbox lifecycle operations, and gateway/proxy start-stop/log discovery on
+default and named installations. Complete status, process listings, model
+installation, conversations, and archival operations still use the Python
+dashboard. The Python-free `ananke-tui` is
 currently a separate view that lists registered sandboxes and routes supported
 operations by name; see
 [`docs/DASHBOARD.md`](docs/DASHBOARD.md) for its exact limits.

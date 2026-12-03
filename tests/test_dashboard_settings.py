@@ -38,6 +38,42 @@ def conversation(moirai_root, session_id=ID, messages=None, **fields):
 
 
 class SettingsTest(HomeCase):
+    def test_native_admin_mutates_the_same_settings(self):
+        home = self.root
+        moirai = home / ".moirai"
+        (moirai / "bin").mkdir(parents=True)
+        for server in ("clock", "timers", "reflection"):
+            program = moirai / "bin" / ("moirai-" + server)
+            program.write_text("#!/bin/sh\n")
+            program.chmod(0o755)
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        settings.toml_path("default").parent.mkdir(parents=True, exist_ok=True)
+        settings.toml_path("default").write_text("[custom]\nvalue = 7\n")
+        environment = dict(os.environ, ANANKE_HOME=str(home / "home"),
+                           MOIRAE_PATH=str(home / ".moirae"), MOIRAI_PATH=str(moirai),
+                           MYTH_OF_ER_HOME=str(home))
+
+        def run(*arguments):
+            subprocess.run([str(admin), *arguments], env=environment, capture_output=True,
+                           text=True, check=True)
+
+        run("proxy", "default", "9001")
+        run("idle-suspend", "default", "300")
+        run("display", "default", "on")
+        run("disk", "default", "--quota", "2.5")
+        run("mcp", "default", "on", "clock", "timers")
+        run("mcp", "default", "off", "timers")
+        state = settings.load("default")
+        self.assertEqual(state["proxy"]["port"], 9001)
+        self.assertEqual(state["memory"]["idle_suspend_seconds"], 300)
+        self.assertTrue(state["display"]["tool_calls"])
+        self.assertEqual(state["disk"]["quota_gib"], 2.5)
+        self.assertTrue(state["managed"])
+        self.assertTrue(state["builtin_mcp"]["clock"])
+        self.assertFalse(state["builtin_mcp"]["timers"])
+        self.assertIn("[custom]\nvalue = 7", settings.toml_path("default").read_text())
+        self.assertEqual(oct(settings.toml_path("default").stat().st_mode & 0o777), "0o600")
+
     def test_native_prompt_backend_is_shared_and_preserves_fallback(self):
         admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
         with mock.patch.object(api.tools, "native_admin", return_value=str(admin)):

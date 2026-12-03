@@ -113,7 +113,6 @@ static void test_native_sandbox_registration(void) {
     assert(rename(renamed, file) == 0);
     const char *invalid[] = {
         "name = \"other\"\npath = \"/tmp/box\"\n",
-        "path = \"relative\"\n",
         "path = \"/tmp/box\"\nunknown = nope\n",
         "path = \"/tmp/\\u0000bad\"\n",
         "path = \"/tmp/\xff\"\n",

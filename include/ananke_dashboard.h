@@ -8,6 +8,7 @@ typedef struct {
     char *path;
     char *created;
     char *cloned_from;
+    char *file;
     int attached;
 } AnankeDashboardSandbox;
 
@@ -40,7 +41,8 @@ int ananke_dashboard_disk_collect_json(const char *home, const char *name,
 
 /* Resolve a sandbox by its declared registry name. Unreadable or malformed
  * registration files are skipped as in the Python dashboard. Returns a
- * malloc-owned absolute root and writes its attached flag.
+ * malloc-owned registered root (native operations reject relative paths when
+ * execution is unsafe) and writes its attached flag.
  */
 char *ananke_dashboard_sandbox_root(const char *home, const char *name, int *attached,
                                     char *error, size_t error_size);

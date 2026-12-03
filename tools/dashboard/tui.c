@@ -273,7 +273,8 @@ static void draw(const Dashboard *state) {
         " Models, installs, other settings, conversations and archives are not yet available.");
     snprintf(text, sizeof text, " %s", state->message);
     line(rows - 3, columns - 1, text);
-    line(rows - 2, columns - 1, " u start  h stop  p prompt  v approvals  g refresh  r auto  i interval  q quit");
+    line(rows - 2, columns - 1,
+         " a attach d detach f forget u start h stop p prompt m mcp t display z idle b quota w proxy v approvals q quit");
     snprintf(text, sizeof text, " auto-refresh %s, interval %d s", state->auto_refresh ? "on" : "off", state->interval);
     line(rows - 1, columns - 1, text);
     refresh();
@@ -293,6 +294,25 @@ static int confirm(const char *question) {
     timeout(-1);
     int key = getch();
     return key == 'y' || key == 'Y';
+}
+
+static int prompt_line(const char *question, char *answer, size_t size) {
+    int rows, columns, cancelled = 0;
+    getmaxyx(stdscr, rows, columns);
+    echo();
+    curs_set(1);
+    move(rows - 3, 0);
+    clrtoeol();
+    line(rows - 3, columns - 1, question);
+    refresh();
+    timeout(-1);
+    if (getnstr(answer, (int)(size - 1)) == ERR) {
+        answer[0] = '\0';
+        cancelled = 1;
+    }
+    noecho();
+    curs_set(0);
+    return !cancelled;
 }
 
 static void command_action(Dashboard *state, const char *const *command, const char *pending, int start) {
@@ -563,6 +583,65 @@ static int dashboard_main(Dashboard *state) {
             approvals(state);
         } else if (key == 'p') {
             edit_prompt(state);
+        } else if (key == 'd' || key == 'f') {
+            char name[65] = "", question[256];
+            if (dashboard_name(state, name)) {
+                snprintf(question, sizeof question, key == 'd' ?
+                         " Detach %s? Its files stay. [y/N]" :
+                         " Forget %s? Its files stay. [y/N]", name);
+                if (!strcmp(name, "default") || !confirm(question)) continue;
+                const char *const args[] = {key == 'd' ? "detach" : "forget", name, NULL};
+                command_action(state, args, key == 'd' ? "detaching..." : "forgetting...", 0);
+            }
+        } else if (key == 'w') {
+            char name[65] = "", value[32];
+            if (dashboard_name(state, name) && prompt_line(" Proxy port (off for none): ", value, sizeof value)) {
+                const char *const args[] = {"proxy", name, value, NULL};
+                command_action(state, args, "saving proxy port...", 0);
+            }
+        } else if (key == 'z') {
+            char name[65] = "", value[32];
+            if (dashboard_name(state, name) &&
+                prompt_line(" Idle suspend seconds (off for none): ", value, sizeof value)) {
+                const char *const args[] = {"idle-suspend", name, value, NULL};
+                command_action(state, args, "saving idle suspend...", 0);
+            }
+        } else if (key == 'b') {
+            char name[65] = "", value[32];
+            if (dashboard_name(state, name) &&
+                prompt_line(" Disk quota in GiB (off for none): ", value, sizeof value)) {
+                const char *const args[] = {"disk", name, "--quota", value, NULL};
+                command_action(state, args, "saving disk quota...", 0);
+            }
+        } else if (key == 't') {
+            char name[65] = "", value[8];
+            if (dashboard_name(state, name) &&
+                prompt_line(" Tool-call display (on/off): ", value, sizeof value)) {
+                const char *const args[] = {"display", name, value, NULL};
+                command_action(state, args, "saving display setting...", 0);
+            }
+        } else if (key == 'm') {
+            char name[65] = "", action[8], server[32];
+            if (dashboard_name(state, name) &&
+                prompt_line(" Built-in MCP action (on/off): ", action, sizeof action) &&
+                prompt_line(" Server (clock/timers/reflection): ", server, sizeof server)) {
+                const char *const args[] = {"mcp", name, action, server, NULL};
+                command_action(state, args, "saving MCP setting...", 0);
+            }
+        } else if (key == 'a') {
+            char path[PATH_MAX], name[65], message[PATH_MAX + 128];
+            if (prompt_line(" Sandbox absolute path: ", path, sizeof path) &&
+                prompt_line(" Name (empty uses marker/path): ", name, sizeof name)) {
+                if (*name) {
+                    const char *const args[] = {"attach", path, "--name", name, NULL};
+                    snprintf(message, sizeof message, "attaching %s...", path);
+                    command_action(state, args, message, 0);
+                } else {
+                    const char *const args[] = {"attach", path, NULL};
+                    snprintf(message, sizeof message, "attaching %s...", path);
+                    command_action(state, args, message, 0);
+                }
+            }
         } else if (key != KEY_RESIZE) {
             snprintf(state->message, sizeof state->message, "This operation is not yet available in the native dashboard");
         }

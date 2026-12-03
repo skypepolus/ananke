@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/spawn.h>
@@ -34,6 +35,7 @@
 #endif
 
 #define ADMIN_MAX_PROMPT 65536
+#define REGISTRY_LIMIT 65536
 
 extern char **environ;
 
@@ -83,6 +85,17 @@ typedef struct {
     size_t capacity;
 } AdminBuffer;
 
+static bool admin_settings_load(const AdminPaths *paths, AdminSettings *settings);
+static bool admin_parse_nonnegative(const char *text, long maximum, long *number);
+static char *admin_trim(char *text);
+static bool admin_executable(const char *path);
+static bool admin_processes_scan(const AdminPaths *paths, AdminProcesses *processes);
+static void admin_processes_free(AdminProcesses *processes);
+static bool admin_ends_with(const char *text, const char *suffix);
+static bool admin_program_is(const char *command, const char *name);
+static char *admin_process_environment(pid_t pid);
+static bool admin_environment_owns(const char *environment, const AdminPaths *paths);
+
 static char *admin_strdup(const char *text) {
     char *copy;
     size_t length = text ? strlen(text) : 0;
@@ -91,6 +104,44 @@ static char *admin_strdup(const char *text) {
     if (text) memcpy(copy, text, length);
     copy[length] = '\0';
     return copy;
+}
+
+static bool admin_managed_program(const char *command) {
+    const char *space = command;
+    while (*space && !isspace((unsigned char)*space)) ++space;
+    size_t length = (size_t)(space - command);
+    char program[PATH_MAX];
+    if (!length || length >= sizeof program) return false;
+    memcpy(program, command, length);
+    program[length] = '\0';
+    const char *base = strrchr(program, '/');
+    base = base ? base + 1 : program;
+    const char *suffixes[] = {"_backend", "_input_frontend", "_output_frontend",
+                              "_session_create", "_shutdown"};
+    for (size_t i = 0; i < sizeof suffixes / sizeof suffixes[0]; ++i)
+        if (admin_ends_with(base, suffixes[i])) return true;
+    return !strncmp(base, "moirai-", 7);
+}
+
+static size_t admin_busy_processes(const AdminPaths *paths) {
+    char command[256], line[8192];
+    size_t count = 0;
+    snprintf(command, sizeof command, "ps -U %ld -o pid=,command=", (long)getuid());
+    FILE *file = popen(command, "r");
+    if (!file) return SIZE_MAX;
+    while (fgets(line, sizeof line, file)) {
+        char *start = admin_trim(line), *end;
+        long pid = strtol(start, &end, 10);
+        if (pid <= 0 || end == start) continue;
+        start = admin_trim(end);
+        if (!admin_program_is(start, "moirai") && !admin_program_is(start, "moirai-proxy") &&
+            !admin_managed_program(start)) continue;
+        char *environment = admin_process_environment((pid_t)pid);
+        if (environment && admin_environment_owns(environment, paths)) ++count;
+        free(environment);
+    }
+    pclose(file);
+    return count;
 }
 
 static char *admin_format(const char *format, ...) {
@@ -240,6 +291,157 @@ static bool admin_mkdir_private(const char *path) {
         return true;
     }
     return false;
+}
+
+static char *admin_replace_toml_section(const char *contents, const char *section,
+                                        const char *body) {
+    AdminBuffer output = {0};
+    const char *cursor = contents, *line;
+    char heading[128];
+    size_t heading_length = (size_t)snprintf(heading, sizeof heading, "[%s]", section);
+    while (*cursor) {
+        line = cursor;
+        const char *next = strchr(cursor, '\n');
+        size_t length = next ? (size_t)(next - cursor) : strlen(cursor);
+        if (length == heading_length && !memcmp(cursor, heading, length)) {
+            cursor = next ? next + 1 : cursor + length;
+            while (*cursor) {
+                const char *following = strchr(cursor, '\n');
+                size_t size = following ? (size_t)(following - cursor) : strlen(cursor);
+                if (size && cursor[0] == '[') break;
+                cursor = following ? following + 1 : cursor + size;
+            }
+            continue;
+        }
+        if (!admin_buffer_add(&output, line, length) ||
+            !admin_buffer_string(&output, "\n")) {
+            admin_buffer_free(&output);
+            return NULL;
+        }
+        cursor = next ? next + 1 : cursor + length;
+    }
+    if (output.length && output.text[output.length - 1] != '\n' &&
+        !admin_buffer_string(&output, "\n")) {
+        admin_buffer_free(&output);
+        return NULL;
+    }
+    if (!admin_buffer_string(&output, heading) ||
+        !admin_buffer_string(&output, "\n") ||
+        !admin_buffer_string(&output, body) ||
+        !admin_buffer_string(&output, "\n")) {
+        admin_buffer_free(&output);
+        return NULL;
+    }
+    return output.text;
+}
+
+static bool admin_settings_write_section(const AdminPaths *paths, const char *section,
+                                         const char *body) {
+    char *directory = admin_format("%s/settings", paths->ananke);
+    char *path = admin_format("%s/settings/%s.toml", paths->ananke, paths->name);
+    char *contents = path ? admin_read_file(path, 8 * 1024 * 1024) : NULL;
+    char *empty = NULL, *updated = NULL;
+    bool result = false;
+    if (!directory || !path || !admin_mkdir_private(paths->ananke) ||
+        !admin_mkdir_private(directory)) goto done;
+    if (!contents) {
+        if (errno != ENOENT) goto done;
+        empty = admin_strdup("");
+        contents = empty;
+    }
+    updated = admin_replace_toml_section(contents, section, body);
+    if (!updated) goto done;
+    result = admin_write_private(path, updated);
+done:
+    free(updated);
+    free(contents);
+    free(directory);
+    free(path);
+    return result;
+}
+
+static int admin_settings_mutation(const AdminPaths *paths, const char *operation,
+                                   const char *value, const char *server, bool force) {
+    AdminSettings settings;
+    AdminBuffer body = {0};
+    char number[64];
+    const char *section = NULL;
+    if (!admin_settings_load(paths, &settings)) {
+        admin_error("cannot read settings");
+        return 1;
+    }
+    if (!strcmp(operation, "proxy")) {
+        long port;
+        if (!admin_parse_nonnegative(value, 65535, &port)) {
+            admin_error("the proxy port is from 0 to 65535");
+            return 2;
+        }
+        section = "proxy";
+        snprintf(number, sizeof number, "port = %ld", port);
+    } else if (!strcmp(operation, "idle-suspend")) {
+        long seconds;
+        if (!admin_parse_nonnegative(value, 86400, &seconds)) {
+            admin_error("idle suspend is 0 to 86400 whole seconds");
+            return 2;
+        }
+        section = "memory";
+        snprintf(number, sizeof number, "idle_suspend_seconds = %ld", seconds);
+    } else if (!strcmp(operation, "disk")) {
+        char *end;
+        double quota = strtod(value, &end);
+        if (!*value || errno == ERANGE || end == value || *admin_trim(end) || !isfinite(quota) ||
+            quota < 0 || quota > 1000000) {
+            admin_error("the quota is a number of GiB from 0 to 1000000");
+            return 2;
+        }
+        section = "disk";
+        snprintf(number, sizeof number, "quota_gib = %.17g", quota);
+    } else if (!strcmp(operation, "display")) {
+        if (strcmp(value, "on") && strcmp(value, "off")) {
+            admin_error("display is on or off");
+            return 2;
+        }
+        section = "display";
+        snprintf(number, sizeof number, "tool_calls = %s",
+                 !strcmp(value, "on") ? "true" : "false");
+    } else if (!strcmp(operation, "mcp")) {
+        const char *names[] = {"clock", "timers", "reflection"};
+        bool enabled[3] = {settings.clock_on, settings.timers_on, settings.reflection_on};
+        int found = -1;
+        section = "builtin_mcp";
+        for (size_t i = 0; i < 3; ++i) if (!strcmp(server, names[i])) found = (int)i;
+        if (found < 0 || (strcmp(value, "on") && strcmp(value, "off"))) {
+            admin_error("built-in MCP action is on/off and server is clock, timers, or reflection");
+            return 2;
+        }
+        if (!strcmp(value, "on") && !force) {
+            char *program = admin_format("%s/bin/moirai-%s", paths->moirai, server);
+            bool installed = program && admin_executable(program);
+            free(program);
+            if (!installed) {
+                admin_error("moirai-%s is not installed under %s/bin", server, paths->moirai);
+                return 1;
+            }
+        }
+        enabled[found] = !strcmp(value, "on");
+        for (size_t i = 0; i < 3; ++i) {
+            if (i) admin_buffer_string(&body, "\n");
+            admin_buffer_string(&body, names[i]);
+            admin_buffer_string(&body, enabled[i] ? " = true" : " = false");
+        }
+    } else {
+        admin_error("unknown settings operation");
+        return 2;
+    }
+    if (strcmp(operation, "mcp") != 0) admin_buffer_string(&body, number);
+    if (!body.text || !admin_settings_write_section(paths, section, body.text)) {
+        admin_buffer_free(&body);
+        admin_error("cannot write settings for %s", paths->name);
+        return 1;
+    }
+    admin_buffer_free(&body);
+    puts("settings updated");
+    return 0;
 }
 
 static char *admin_home_directory(void) {
@@ -765,6 +967,276 @@ static int admin_disk_collect(const AdminPaths *paths) {
     return 0;
 }
 
+static void admin_now(char text[32]) {
+    time_t now = time(NULL);
+    struct tm utc;
+    gmtime_r(&now, &utc);
+    strftime(text, 32, "%Y-%m-%dT%H:%M:%SZ", &utc);
+}
+
+static char *admin_normalize_sandbox_path(const char *input) {
+    char expanded[PATH_MAX], output[PATH_MAX], *parts[512];
+    if (!strncmp(input, "~/", 2)) {
+        const char *home = getenv("HOME");
+        if (!home || snprintf(expanded, sizeof expanded, "%s/%s", home, input + 2) >= (int)sizeof expanded)
+            return NULL;
+        input = expanded;
+    } else if (strlen(input) < sizeof expanded) {
+        memcpy(expanded, input, strlen(input) + 1);
+        input = expanded;
+    } else return NULL;
+    if (input[0] != '/') return NULL;
+    size_t count = 0;
+    char *copy = strdup(input), *save = NULL;
+    if (!copy) return NULL;
+    for (char *part = strtok_r(copy + 1, "/", &save); part; part = strtok_r(NULL, "/", &save)) {
+        if (!*part || !strcmp(part, ".")) continue;
+        if (!strcmp(part, "..")) {
+            if (count) --count;
+            continue;
+        }
+        parts[count++] = part;
+    }
+    output[0] = '/';
+    output[1] = '\0';
+    size_t used = 1;
+    for (size_t i = 0; i < count; ++i) {
+        size_t length = strlen(parts[i]);
+        if (i && used < sizeof output) output[used++] = '/';
+        if (used + length >= sizeof output) { free(copy); return NULL; }
+        memcpy(output + used, parts[i], length);
+        used += length;
+        output[used] = '\0';
+    }
+    free(copy);
+    return strdup(output);
+}
+
+static void admin_toml_string(AdminBuffer *output, const char *text) {
+        admin_buffer_string(output, "\"");
+        for (const unsigned char *cursor = (const unsigned char *)text; *cursor; ++cursor) {
+            if (*cursor == '\\' || *cursor == '"') {
+                char pair[] = {'\\', (char)*cursor};
+                admin_buffer_add(output, pair, 2);
+            } else if (*cursor == '\n') admin_buffer_string(output, "\\n");
+            else if (*cursor == '\r') admin_buffer_string(output, "\\r");
+            else if (*cursor == '\t') admin_buffer_string(output, "\\t");
+            else if (*cursor < 0x20 || *cursor == 0x7f) {
+                char escaped[8];
+                snprintf(escaped, sizeof escaped, "\\u%04x", *cursor);
+                admin_buffer_string(output, escaped);
+            } else admin_buffer_add(output, (const char *)cursor, 1);
+        }
+        admin_buffer_string(output, "\"");
+}
+
+static char *admin_registry_toml(const char *name, const char *path, bool attached,
+                                 const char *created, const char *cloned_from) {
+    AdminBuffer output = {0};
+    admin_buffer_string(&output, "name = ");
+    admin_toml_string(&output, name);
+    admin_buffer_string(&output, "\npath = ");
+    admin_toml_string(&output, path);
+    admin_buffer_string(&output, "\nattached = ");
+    admin_buffer_string(&output, attached ? "true" : "false");
+    admin_buffer_string(&output, "\ncreated = ");
+    admin_toml_string(&output, created);
+    admin_buffer_string(&output, "\ncloned_from = ");
+    admin_toml_string(&output, cloned_from);
+    admin_buffer_string(&output, "\n");
+    return output.text;
+}
+
+static void admin_print_sandbox(const char *name, const char *path, bool attached) {
+    AdminBuffer output = {0};
+    admin_buffer_string(&output, "{\"name\":");
+    admin_json_string(&output, name);
+    admin_buffer_string(&output, ",\"path\":");
+    admin_json_string(&output, path);
+    admin_buffer_string(&output, ",\"attached\":");
+    admin_buffer_string(&output, attached ? "true" : "false");
+    admin_buffer_string(&output, "}\n");
+    fputs(output.text, stdout);
+    admin_buffer_free(&output);
+}
+
+static char *admin_marker_value(const char *contents, const char *key) {
+    char heading[80], *cursor = (char *)contents;
+    snprintf(heading, sizeof heading, "%s =", key);
+    while (*cursor) {
+        char *next = strchr(cursor, '\n');
+        char *end = next ? next : cursor + strlen(cursor);
+        while (cursor < end && isspace((unsigned char)*cursor)) ++cursor;
+        if ((size_t)(end - cursor) > strlen(heading) &&
+            !memcmp(cursor, heading, strlen(heading))) {
+            cursor += strlen(heading);
+            while (cursor < end && isspace((unsigned char)*cursor)) ++cursor;
+            if (cursor < end && *cursor == '"') {
+                ++cursor;
+                char *close = memchr(cursor, '"', (size_t)(end - cursor));
+                if (!close) return NULL;
+                return strndup(cursor, (size_t)(close - cursor));
+            }
+            if (cursor < end && *cursor == '\'') {
+                ++cursor;
+                char *close = memchr(cursor, '\'', (size_t)(end - cursor));
+                if (!close) return NULL;
+                return strndup(cursor, (size_t)(close - cursor));
+            }
+        }
+        if (!next) break;
+        cursor = next + 1;
+    }
+    return NULL;
+}
+
+static int admin_attach(const char *home, const char *path, const char *requested_name,
+                        bool force) {
+    AdminPaths paths = {0};
+    AnankeDashboardSandbox *sandboxes = NULL, chosen = {0};
+    size_t count = 0;
+    char created[32], error[512];
+    char *resolved = NULL;
+    char *marker_path = NULL, *marker = NULL, *marker_name = NULL;
+    char *moirae = NULL, *moirai = NULL;
+    char *marker_created = NULL, *marker_cloned = NULL, *registration = NULL;
+    const char *name;
+    int result = 1;
+    resolved = admin_normalize_sandbox_path(path);
+    if (!resolved) {
+        admin_error("the sandbox path must be absolute");
+        return 2;
+    }
+    struct stat root_metadata;
+    if (stat(resolved, &root_metadata) || !S_ISDIR(root_metadata.st_mode)) {
+        admin_error("%s is not a directory (is its volume mounted?)", path);
+        goto done;
+    }
+    struct stat metadata;
+    moirae = admin_format("%s/moirae", resolved);
+    moirai = admin_format("%s/moirai", resolved);
+    if (((!moirae || stat(moirae, &metadata) || !S_ISDIR(metadata.st_mode)) &&
+         (!moirai || stat(moirai, &metadata) || !S_ISDIR(metadata.st_mode)))) {
+        admin_error("%s holds neither a moirae/ nor a moirai/ tree", resolved);
+        goto done;
+    }
+    if (!force && strlen(moirae) + strlen("/session/0123456789ABCDEF/backend.sock") > 103) {
+        admin_error("the path is too long for the engines' sockets; use a shorter one");
+        goto done;
+    }
+    marker_path = admin_format("%s/ananke-sandbox.toml", resolved);
+    marker = marker_path ? admin_read_file(marker_path, REGISTRY_LIMIT) : NULL;
+    if (marker) {
+        marker_name = admin_marker_value(marker, "name");
+        marker_created = admin_marker_value(marker, "created");
+        marker_cloned = admin_marker_value(marker, "cloned_from");
+    }
+    name = requested_name ? requested_name : marker_name ? marker_name : strrchr(resolved, '/') + 1;
+    if (!admin_valid_name(name)) {
+        admin_error("a sandbox name is 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit, and is not 'default'");
+        goto done;
+    }
+    if (!admin_paths_init(&paths, home, "default") ||
+        ananke_dashboard_sandboxes(paths.ananke, &sandboxes, &count, error, sizeof error)) {
+        admin_error("%s", *error ? error : "cannot read sandbox registry");
+        goto done;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(sandboxes[i].path, resolved) == 0 && strcmp(sandboxes[i].name, name)) {
+            admin_error("%s is already registered as %s", resolved, sandboxes[i].name);
+            goto done;
+        }
+        if (!strcmp(sandboxes[i].name, name)) chosen = sandboxes[i];
+    }
+    if (chosen.name && strcmp(chosen.path, resolved) && chosen.attached &&
+        stat(chosen.path, &metadata) == 0 && S_ISDIR(metadata.st_mode)) {
+        admin_error("a sandbox named %s is attached at %s", name, chosen.path);
+        goto done;
+    }
+    if (!chosen.name && !marker_created) admin_now(created);
+    const char *created_value = chosen.name ? chosen.created :
+                                marker_created ? marker_created : created;
+    const char *cloned_value = chosen.name ? chosen.cloned_from :
+                               marker_cloned ? marker_cloned : "";
+    registration = admin_registry_toml(name, resolved, true, created_value, cloned_value);
+    char *target = admin_format("%s/%s.toml", paths.ananke, name);
+    if (!registration || !target || !admin_mkdir_private(paths.ananke) ||
+        !admin_write_private(target, registration)) {
+        admin_error("cannot register sandbox %s", name);
+        free(target);
+        goto done;
+    }
+    admin_print_sandbox(name, resolved, true);
+    free(target);
+    result = 0;
+done:
+    free(moirae);
+    free(moirai);
+    free(marker_path);
+    free(marker);
+    free(marker_name);
+    free(marker_created);
+    free(marker_cloned);
+    free(registration);
+    free(resolved);
+    ananke_dashboard_sandboxes_free(sandboxes, count);
+    admin_paths_free(&paths);
+    return result;
+}
+
+static int admin_detach_or_forget(const AdminPaths *paths, bool forget, bool force) {
+    AnankeDashboardSandbox *sandboxes = NULL;
+    size_t count = 0;
+    char error[512];
+    int result = 1;
+    if (ananke_dashboard_sandboxes(paths->ananke, &sandboxes, &count, error, sizeof error)) {
+        admin_error("%s", error);
+        return 1;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(sandboxes[i].name, paths->name)) continue;
+        if (forget) {
+            if (unlink(sandboxes[i].file)) {
+                admin_error("cannot forget %s: %s", paths->name, strerror(errno));
+                goto done;
+            }
+            admin_print_sandbox(sandboxes[i].name, sandboxes[i].path, sandboxes[i].attached);
+            result = 0;
+            goto done;
+        }
+        if (!force) {
+            size_t busy = admin_busy_processes(paths);
+            if (busy == SIZE_MAX) {
+                admin_error("cannot inspect running processes");
+                goto done;
+            }
+            if (busy) {
+                admin_error("%lu process(es) of %s are running; stop them first",
+                            (unsigned long)busy, paths->name);
+                goto done;
+            }
+        }
+        char *registration = admin_registry_toml(sandboxes[i].name, sandboxes[i].path, false,
+                                                 sandboxes[i].created, sandboxes[i].cloned_from);
+        char *target = admin_format("%s/%s.toml", paths->ananke, sandboxes[i].name);
+        if (!registration || !target || !admin_write_private(target, registration)) {
+            free(registration);
+            free(target);
+            admin_error("cannot detach %s", paths->name);
+            goto done;
+        }
+        free(registration);
+        free(target);
+        admin_print_sandbox(sandboxes[i].name, sandboxes[i].path, false);
+        result = 0;
+        goto done;
+    }
+    admin_error("no sandbox named %s is registered", paths->name);
+done:
+    ananke_dashboard_sandboxes_free(sandboxes, count);
+    return result;
+}
+
 static char *admin_add_idle_to_model(const char *model, size_t model_length, long seconds) {
     const char *pressure, *object_end;
     AdminBuffer output = {0};
@@ -1242,6 +1714,10 @@ static int admin_print_all_processes(const AdminPaths *paths) {
     admin_processes_free(&processes);
     for (size_t i = 0; i < count; ++i) {
         struct stat metadata;
+        int shadowed = 0;
+        for (size_t j = i + 1; j < count; ++j)
+            if (!strcmp(sandboxes[i].name, sandboxes[j].name)) shadowed = 1;
+        if (shadowed) continue;
         if (!sandboxes[i].attached || stat(sandboxes[i].path, &metadata) ||
             !S_ISDIR(metadata.st_mode)) continue;
         admin_paths_free(&item);
@@ -1508,7 +1984,8 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
             admin_error("%s is detached; attach it first", paths->name);
             return 1;
         }
-        if (stat(paths->sandbox_root, &sandbox_stat) || !S_ISDIR(sandbox_stat.st_mode)) {
+        if (!admin_absolute(paths->sandbox_root) || stat(paths->sandbox_root, &sandbox_stat) ||
+            !S_ISDIR(sandbox_stat.st_mode)) {
             admin_error("%s is missing; attach its volume first", paths->name);
             return 1;
         }
@@ -2269,6 +2746,10 @@ static int admin_status_json(const AdminPaths *paths, bool with_processes) {
     admin_buffer_string(&output, ",\"installations\":[");
     admin_installation_json(&output, paths, "default", paths->moirae, "", "");
     for (size_t i = 0; i < sandbox_count; ++i) {
+        int shadowed = 0;
+        for (size_t j = i + 1; j < sandbox_count; ++j)
+            if (!strcmp(sandboxes[i].name, sandboxes[j].name)) shadowed = 1;
+        if (shadowed) continue;
         struct stat metadata;
         const char *state = sandboxes[i].attached ?
             (stat(sandboxes[i].path, &metadata) == 0 && S_ISDIR(metadata.st_mode) ? "attached" : "missing") :
@@ -2293,6 +2774,10 @@ static int admin_status_json(const AdminPaths *paths, bool with_processes) {
         admin_processes_free(&processes);
         for (size_t i = 0; i < sandbox_count; ++i) {
             struct stat metadata;
+            int shadowed = 0;
+            for (size_t j = i + 1; j < sandbox_count; ++j)
+                if (!strcmp(sandboxes[i].name, sandboxes[j].name)) shadowed = 1;
+            if (shadowed) continue;
             if (!sandboxes[i].attached || stat(sandboxes[i].path, &metadata) ||
                 !S_ISDIR(metadata.st_mode)) continue;
             admin_paths_free(&item_paths);
@@ -2340,6 +2825,14 @@ static void admin_usage(void) {
           "  prompt NAME get|set|clear [--text TEXT|--file PATH]\n"
           "  approvals --socket PATH [--approve ID|--deny ID|--suspend ID] --json\n"
           "  gateway-models NAME --json\n", stderr);
+    fputs("  attach PATH [--name NAME] [--force]\n"
+          "  detach NAME [--force]\n"
+          "  forget NAME\n"
+          "  proxy NAME PORT|off\n"
+          "  idle-suspend NAME SECONDS|off\n"
+          "  display NAME on|off\n"
+          "  mcp NAME on|off SERVER [--force]\n"
+          "  disk NAME --quota GIB|off\n", stderr);
 }
 
 #ifndef ANANKE_ADMIN_NO_MAIN
@@ -2445,6 +2938,8 @@ static int admin_approvals_command(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     const char *home = NULL, *command, *name = NULL, *model = NULL;
+    const char *setting_value = NULL, *servers[16] = {0};
+    size_t server_count = 0;
     AdminPaths paths;
     int proxy_port = -1, lines = 40, index = 1, result = 1;
     bool force = false, json = false, no_processes = false, collect = false;
@@ -2461,6 +2956,24 @@ int main(int argc, char **argv) {
         return admin_approvals_command(argc - index, argv + index);
     if (strcmp(command, "prompt") == 0)
         return admin_prompt_command(home, argc - index, argv + index);
+    if (strcmp(command, "attach") == 0) {
+        const char *attach_path = index < argc ? argv[index++] : NULL;
+        const char *attach_name = NULL;
+        bool attach_force = false;
+        for (; index < argc; ++index) {
+            if (!strcmp(argv[index], "--name") && index + 1 < argc) attach_name = argv[++index];
+            else if (!strcmp(argv[index], "--force")) attach_force = true;
+            else {
+                admin_error("invalid attach option %s", argv[index]);
+                return 2;
+            }
+        }
+        if (!attach_path) {
+            admin_error("attach requires PATH");
+            return 2;
+        }
+        return admin_attach(home, attach_path, attach_name, attach_force);
+    }
     if (strcmp(command, "processes") != 0 && strcmp(command, "status") != 0) {
         if (argc - index < 1) {
             admin_usage();
@@ -2470,11 +2983,16 @@ int main(int argc, char **argv) {
     }
     while (index < argc) {
         if (strcmp(argv[index], "--json") == 0) json = true;
-        else if (strcmp(argv[index], "--force") == 0 && strcmp(command, "stop") == 0) force = true;
+        else if (strcmp(argv[index], "--force") == 0 &&
+                 (!strcmp(command, "stop") || !strcmp(command, "detach") ||
+                  !strcmp(command, "mcp"))) force = true;
         else if (strcmp(argv[index], "--no-processes") == 0 && strcmp(command, "status") == 0)
             no_processes = true;
         else if (strcmp(argv[index], "--collect") == 0 && strcmp(command, "disk") == 0)
             collect = true;
+        else if (strcmp(argv[index], "--quota") == 0 && index + 1 < argc &&
+                 strcmp(command, "disk") == 0)
+            setting_value = argv[++index];
         else if (strcmp(argv[index], "--model") == 0 && index + 1 < argc && strcmp(command, "start") == 0)
             model = argv[++index];
         else if (strcmp(argv[index], "--proxy-port") == 0 && index + 1 < argc && strcmp(command, "start") == 0) {
@@ -2491,6 +3009,15 @@ int main(int argc, char **argv) {
                 return 2;
             }
             lines = (int)(parsed ? parsed : 1);
+        } else if (strcmp(command, "proxy") == 0 || strcmp(command, "idle-suspend") == 0 ||
+                   strcmp(command, "display") == 0 || strcmp(command, "mcp") == 0) {
+            if (!setting_value) setting_value = argv[index];
+            else if (strcmp(command, "mcp") == 0 && server_count < 16)
+                servers[server_count++] = argv[index];
+            else {
+                admin_error("unknown option %s", argv[index]);
+                return 2;
+            }
         } else {
             admin_error("unknown option %s", argv[index]);
             admin_usage();
@@ -2500,8 +3027,7 @@ int main(int argc, char **argv) {
     }
     if ((strcmp(command, "gateways") == 0 || strcmp(command, "proxies") == 0 ||
          strcmp(command, "settings") == 0 || strcmp(command, "processes") == 0 ||
-         strcmp(command, "status") == 0 || strcmp(command, "gateway-models") == 0 ||
-         strcmp(command, "disk") == 0) && !json) {
+         strcmp(command, "status") == 0 || strcmp(command, "gateway-models") == 0) && !json) {
         admin_error("%s requires --json in the native command", command);
         return 2;
     }
@@ -2531,10 +3057,30 @@ int main(int argc, char **argv) {
     } else if (strcmp(command, "settings") == 0) {
         result = admin_settings_json(&paths);
     } else if (strcmp(command, "disk") == 0) {
-        if (!collect) {
-            admin_error("disk currently requires --collect");
+        if (setting_value) {
+            if (!strcmp(setting_value, "off")) setting_value = "0";
+            result = admin_settings_mutation(&paths, "disk", setting_value, NULL, false);
+        } else if (!collect) {
+            admin_error("disk requires --collect or --quota");
             result = 2;
         } else result = admin_disk_collect(&paths);
+    } else if (strcmp(command, "detach") == 0 || strcmp(command, "forget") == 0) {
+        result = admin_detach_or_forget(&paths, strcmp(command, "forget") == 0, force);
+    } else if (strcmp(command, "proxy") == 0 || strcmp(command, "idle-suspend") == 0 ||
+               strcmp(command, "display") == 0 || strcmp(command, "mcp") == 0) {
+        if (!setting_value || (strcmp(command, "mcp") == 0 && !server_count)) {
+            admin_error("%s is missing an action value", command);
+            result = 2;
+        } else {
+            if (!strcmp(setting_value, "off") &&
+                (!strcmp(command, "proxy") || !strcmp(command, "idle-suspend")))
+                setting_value = "0";
+            if (strcmp(command, "mcp") == 0) {
+                result = 0;
+                for (size_t i = 0; i < server_count && !result; ++i)
+                    result = admin_settings_mutation(&paths, command, setting_value, servers[i], force);
+            } else result = admin_settings_mutation(&paths, command, setting_value, NULL, force);
+        }
     } else if (strcmp(command, "gateway-models") == 0) {
         result = admin_gateway_models_json(&paths);
     } else {

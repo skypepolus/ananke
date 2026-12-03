@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE
 
 #include <ctype.h>
 #include <dirent.h>
@@ -964,6 +965,103 @@ static int admin_disk_collect(const AdminPaths *paths) {
     fputs(output.text, stdout);
     admin_buffer_free(&output);
     ananke_dashboard_disk_free(&result);
+    return 0;
+}
+
+static int admin_sessions_json(const AdminPaths *paths, size_t limit) {
+    if (strcmp(paths->name, "default") && !paths->attached) {
+        admin_error("%s is not attached", paths->name);
+        return 1;
+    }
+    char error[512];
+    char *reply = ananke_dashboard_conversations(paths->moirai, limit, error, sizeof error);
+    if (!reply) {
+        admin_error("%s", error);
+        return 1;
+    }
+    puts(reply);
+    free(reply);
+    return 0;
+}
+
+static int admin_session_prompt_command(const AdminPaths *paths, int action_count,
+                                        char **actions) {
+    char error[512];
+    if (action_count < 2 || (strcmp(actions[1], "get") &&
+                            strcmp(actions[1], "set") &&
+                            strcmp(actions[1], "clear"))) {
+        admin_error("session-prompt requires ID and get, set, or clear");
+        return 2;
+    }
+    const char *id = actions[0], *action = actions[1];
+    if (!strcmp(action, "get")) {
+        char *text = ananke_dashboard_session_prompt(paths->moirai, id, error, sizeof error);
+        if (!text) { admin_error("%s", error); return 1; }
+        fputs(text, stdout);
+        free(text);
+        return 0;
+    }
+    const char *text = "";
+    char *owned = NULL;
+    if (!strcmp(action, "set")) {
+        if (action_count == 4 && !strcmp(actions[2], "--text")) text = actions[3];
+        else if (action_count == 4 && !strcmp(actions[2], "--file")) {
+            int descriptor = open(actions[3], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+            struct stat metadata;
+            owned = malloc(ADMIN_MAX_PROMPT + 2);
+            if (!owned || descriptor < 0 || fstat(descriptor, &metadata) ||
+                !S_ISREG(metadata.st_mode) || metadata.st_size < 0 ||
+                metadata.st_size > ADMIN_MAX_PROMPT) {
+                if (descriptor >= 0) close(descriptor);
+                free(owned);
+                admin_error("cannot read %s as a system prompt", actions[3]);
+                return 1;
+            }
+            size_t used = 0, total = (size_t)metadata.st_size;
+            while (used < total) {
+                ssize_t count = read(descriptor, owned + used, total - used);
+                if (count < 0 && errno == EINTR) continue;
+                if (count <= 0) {
+                    close(descriptor);
+                    free(owned);
+                    admin_error("cannot read %s", actions[3]);
+                    return 1;
+                }
+                used += (size_t)count;
+            }
+            close(descriptor);
+            owned[total] = '\0';
+            if (memchr(owned, '\0', total)) {
+                free(owned);
+                admin_error("system prompt contains NUL");
+                return 1;
+            }
+            text = owned;
+        } else if (action_count == 2) {
+            owned = malloc(ADMIN_MAX_PROMPT + 2);
+            if (!owned) { admin_error("cannot allocate system prompt"); return 1; }
+            size_t length = fread(owned, 1, ADMIN_MAX_PROMPT + 1, stdin);
+            if (ferror(stdin)) { free(owned); admin_error("cannot read system prompt"); return 1; }
+            owned[length] = '\0';
+            if (length > ADMIN_MAX_PROMPT || memchr(owned, '\0', length)) {
+                free(owned);
+                admin_error("system prompt must be valid UTF-8 and at most 65536 bytes");
+                return 1;
+            }
+            text = owned;
+        } else {
+            admin_error("invalid session prompt arguments");
+            return 2;
+        }
+    } else if (action_count != 2) {
+        admin_error("clear takes no text source");
+        return 2;
+    }
+    int changed = ananke_dashboard_session_prompt_set(paths->moirai, id, text, error, sizeof error);
+    free(owned);
+    if (changed < 0) { admin_error("%s", error); return 1; }
+    if (changed) puts("system prompt changed");
+    else puts("system prompt unchanged");
     return 0;
 }
 
@@ -2833,6 +2931,8 @@ static void admin_usage(void) {
           "  display NAME on|off\n"
           "  mcp NAME on|off SERVER [--force]\n"
           "  disk NAME --quota GIB|off\n", stderr);
+    fputs("  sessions NAME --json [--limit N]\n"
+          "  session-prompt NAME ID get|set|clear [--text TEXT|--file PATH]\n", stderr);
 }
 
 #ifndef ANANKE_ADMIN_NO_MAIN
@@ -2956,6 +3056,35 @@ int main(int argc, char **argv) {
         return admin_approvals_command(argc - index, argv + index);
     if (strcmp(command, "prompt") == 0)
         return admin_prompt_command(home, argc - index, argv + index);
+    if (strcmp(command, "sessions") == 0) {
+        if (argc - index < 1) { admin_error("sessions requires NAME"); return 2; }
+        name = argv[index++];
+        size_t limit = 100;
+        bool valid = true;
+        while (index < argc) {
+            if (!strcmp(argv[index], "--json")) json = true;
+            else if (!strcmp(argv[index], "--limit") && index + 1 < argc) {
+                long number;
+                valid = admin_parse_nonnegative(argv[++index], LONG_MAX, &number);
+                limit = valid ? (size_t)number : 0;
+            } else valid = false;
+            if (!valid) { admin_error("invalid sessions option"); return 2; }
+            ++index;
+        }
+        if (!json) { admin_error("sessions requires --json"); return 2; }
+        if (!admin_paths_init(&paths, home, name)) { admin_paths_free(&paths); return 2; }
+        result = admin_sessions_json(&paths, limit);
+        admin_paths_free(&paths);
+        return result;
+    }
+    if (strcmp(command, "session-prompt") == 0) {
+        if (argc - index < 1) { admin_error("session-prompt requires NAME"); return 2; }
+        name = argv[index++];
+        if (!admin_paths_init(&paths, home, name)) { admin_paths_free(&paths); return 2; }
+        result = admin_session_prompt_command(&paths, argc - index, argv + index);
+        admin_paths_free(&paths);
+        return result;
+    }
     if (strcmp(command, "attach") == 0) {
         const char *attach_path = index < argc ? argv[index++] : NULL;
         const char *attach_name = NULL;

@@ -189,8 +189,60 @@ class SettingsTest(HomeCase):
 
 
 class SessionsTest(HomeCase):
+    def test_native_conversation_parity_and_prompt_edit(self):
+        picture = "\ue002" + "a" + "a" * 31 + "\ue003"
+        path = conversation(self.moirai, messages=[
+            {"role": "system", "content": "한글 " * 50},
+            {"role": "user", "content": "hello " + picture + " world"},
+            {"role": "assistant", "content": "answer"}])
+        second = conversation(self.moirai, "00000000000000AC", status="open")
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(self.root),
+                           ANANKE_HOME=str(self.root / "home"),
+                           MOIRAE_PATH=str(self.moirae), MOIRAI_PATH=str(self.moirai))
+        listed = subprocess.run([admin, "sessions", "default", "--json", "--limit", "10"],
+                                env=environment, capture_output=True, text=True, check=True)
+        native = {item["id"]: item for item in json.loads(listed.stdout)}
+        python = {item["id"]: item for item in sessions.conversations(self.moirai, 10)}
+        self.assertEqual(native, python)
+        read = subprocess.run([admin, "session-prompt", "default", ID, "get"],
+                              env=environment, capture_output=True, text=True, check=True)
+        self.assertEqual(read.stdout, "한글 " * 50)
+        changed = subprocess.run([admin, "session-prompt", "default", ID, "set", "--text", "New \"prompt\""],
+                                 env=environment, capture_output=True, text=True, check=True)
+        self.assertIn("changed", changed.stdout)
+        data = json.loads(path.read_text())
+        self.assertEqual(data["messages"][0], {"role": "system", "content": 'New "prompt"'})
+        self.assertTrue(all(link["revision"] is None and link["digest"] is None
+                            for link in data["links"]))
+        cleared = subprocess.run([admin, "session-prompt", "default", ID, "clear"],
+                                  env=environment, capture_output=True, text=True, check=True)
+        self.assertIn("changed", cleared.stdout)
+        self.assertNotEqual(json.loads(path.read_text())["messages"][0].get("role"), "system")
+        refused = subprocess.run([admin, "session-prompt", "default", "00000000000000AC",
+                                  "set", "--text", "No"], env=environment,
+                                 capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(json.loads(second.read_text())["messages"][0]["content"], "Old prompt.")
+
+        lock = os.open(path.parent / "conversation.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        busy = subprocess.run([admin, "session-prompt", "default", ID, "set", "--text", "Blocked"],
+                              env=environment, capture_output=True, text=True)
+        self.assertNotEqual(busy.returncode, 0)
+        self.assertIn("open", busy.stderr)
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        nul = self.root / "prompt-nul"
+        nul.write_bytes(b"before\0after")
+        invalid = subprocess.run([admin, "session-prompt", "default", ID, "set", "--file", nul],
+                                 env=environment, capture_output=True, text=True)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("NUL", invalid.stderr)
+
     def setUp(self):
         super().setUp()
+        self.moirae = self.root / "moirae"
         self.moirai = self.root / "moirai"
 
     def test_listing_says_what_can_be_edited(self):

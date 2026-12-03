@@ -128,7 +128,7 @@ The C API is declared in `include/ananke_dashboard.h` and built as
 `build/libananke-dashboard.a`. The experimental `ananke-tui` uses the native
 admin and approval view without Python for status/inventory of the default
 installation and registered sandboxes, and for their gateway/proxy start/stop,
-quota collection, prompt editing and approvals. It finds these binaries beside
+quota collection, conversation listing, prompt editing and approvals. It finds these binaries beside
 itself when invoked by path, or on `PATH` when invoked by name. `ANANKE_ADMIN`
 overrides the admin and selects the approval view beside that binary (or on
 `PATH` for a bare name). Its `--home` selects an absolute suite home (not the registry
@@ -139,7 +139,9 @@ quota collector first, removes eligible caches, creates verified session
 archives when needed, and passes the remaining cache allowance to the engines.
 The full terminal dashboard
 and other management operations remain Python-backed; `ananke-tui` is not
-yet a replacement. Prompt editing uses `VISUAL`, then `EDITOR`, then `vi`;
+yet a replacement. The conversation view uses `s`, lists editability from the
+record and its lock, and edits a replayable idle session with `e`. Prompt
+editing uses `VISUAL`, then `EDITOR`, then `vi`;
 arguments are parsed without shell expansion. `a`, `d`, and `f` attach, detach,
 and forget sandboxes; `m`, `t`, `z`, `b`, and `w` edit MCP, tool display, idle
 suspend, quota, and proxy settings. `ananke-approvals` is also
@@ -147,8 +149,8 @@ available as a standalone view.
 The default installation's system prompt is also read and written by the
 shared C core; the window and existing TUI use native writes when the admin
 is available. Sandbox prompt edits and prompts containing NUL still use the
-Python backend in the full dashboard. Install job management, conversations,
-and archive operations have not yet been migrated. The native registry reader
+Python backend in the full dashboard. Install job management and archive
+operations have not yet been migrated. The native registry reader
 scans registrations by declared name, including differently named TOML files,
 and is used by `ananke-admin status/processes` and `ananke-tui`.
 
@@ -432,7 +434,10 @@ prompt, accept an edited conversation or an imported one and replay it, and publ
 The native pseudo-terminal coverage in `tests/test_dashboard_tui.c` checks
 startup, refresh, unsupported-operation messages, prompt edits, and editor
 failure through `ananke-tui`; `tests/test_admin.c` covers the shared native
-operations. The Ananke `make test` target runs `test-admin` and `test-tui`, all eight
+operations. `tests/test_dashboard_settings.py` compares native conversation
+listing and prompt edits with the Python oracle, including locks, replay
+blockers, Unicode, image markers, and NUL refusal. The Ananke `make test`
+target runs `test-admin` and `test-tui`, all eight
 dashboard modules above, and `tests/test_aot_install_qwen35.py`. The quota
 suite also invokes `ananke-admin disk default --collect --json` and restores the
 native archive with the Python oracle.

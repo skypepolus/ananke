@@ -81,7 +81,7 @@ struct Backend {
         }
         return arguments.count > 1 &&
             ["prompt", "gateways", "proxies", "gateway-models", "start", "stop",
-             "log", "settings", "detach", "forget", "mcp", "display",
+             "log", "settings", "sessions", "session-prompt", "detach", "forget", "mcp", "display",
              "idle-suspend", "proxy"].contains(command)
     }
 
@@ -148,19 +148,8 @@ struct Backend {
     }
 
     func conversations(_ name: String) async throws -> [Conversation] {
-        let running = try await gateways(name)
-        guard let socket = running.first?.socket else {
-            return try JSONDecoder().decode([Conversation].self,
-                                            from: try await run(["sessions", name, "--json", "--limit", "200"]))
-        }
-        let data = try NativeSocket.call(path: socket, ["op": "conversation.list", "limit": 200])
-        struct NativeConversation: Codable { var id: String; var title: String; var modified: Double; var model: String;
-            var messages: Int; var active: Bool }
-        struct Reply: Codable { var conversations: [NativeConversation] }
-        return try JSONDecoder().decode(Reply.self, from: data).conversations.map {
-            Conversation(id: $0.id, title: $0.title, modified: $0.modified, model: $0.model,
-                         messages: $0.messages, active: $0.active, system: "", editable: false, reason: "")
-        }
+        try JSONDecoder().decode([Conversation].self,
+                                 from: try await run(["sessions", name, "--json", "--limit", "200"]))
     }
 
     func conversationPrompt(_ name: String, id: String) async throws -> String {

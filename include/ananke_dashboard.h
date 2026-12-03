@@ -39,6 +39,16 @@ int ananke_dashboard_disk_collect_json(const char *home, const char *name,
                                        double quota_gib, char **reply,
                                        char *error, size_t error_size);
 
+/* Lists saved conversations as JSON. Prompt operations require an idle,
+ * replayable record and atomically invalidate its engine links. */
+char *ananke_dashboard_conversations(const char *moirai, size_t limit,
+                                    char *error, size_t error_size);
+char *ananke_dashboard_session_prompt(const char *moirai, const char *id,
+                                     char *error, size_t error_size);
+int ananke_dashboard_session_prompt_set(const char *moirai, const char *id,
+                                        const char *text, char *error,
+                                        size_t error_size);
+
 /* Resolve a sandbox by its declared registry name. Unreadable or malformed
  * registration files are skipped as in the Python dashboard. Returns a
  * malloc-owned registered root (native operations reject relative paths when

@@ -35,6 +35,9 @@ typedef struct {
     int auto_refresh;
     int interval;
     size_t selected;
+    int conversations_view;
+    size_t conversation;
+    char *conversations;
 } Dashboard;
 
 static const char *member_string(const JVal *value, const char *name);
@@ -197,6 +200,26 @@ static int dashboard_name(const Dashboard *state, char name[65]) {
     return valid;
 }
 
+static int refresh_conversations(Dashboard *state) {
+    char name[65];
+    if (!dashboard_name(state, name)) return 0;
+    const char *const args[] = {"sessions", name, "--json", "--limit", "200", NULL};
+    char *reply = run_admin(state, args, state->message, sizeof state->message);
+    if (!reply) return 0;
+    JVal *value = json_parse(reply, strlen(reply));
+    if (!value || value->type != J_ARR) {
+        json_free(value);
+        free(reply);
+        snprintf(state->message, sizeof state->message, "invalid conversation list");
+        return 0;
+    }
+    json_free(value);
+    free(state->conversations);
+    state->conversations = reply;
+    state->conversation = 0;
+    return 1;
+}
+
 static void line(int row, int width, const char *text) {
     mbstate_t state = {0};
     int column = 0;
@@ -234,6 +257,38 @@ static void draw(const Dashboard *state) {
     getmaxyx(stdscr, rows, columns);
     erase();
     if (rows < 6 || columns < 2) { refresh(); goto done; }
+    if (state->conversations_view && state->conversations) {
+        JVal *list = json_parse(state->conversations, strlen(state->conversations));
+        attron(A_REVERSE);
+        line(0, columns - 1, " Native conversations ");
+        attroff(A_REVERSE);
+        const JVal *items = list;
+        int row = 2;
+        for (size_t i = 0; items && items->type == J_ARR && i < items->count &&
+             row < rows - 5; ++i, ++row) {
+            const JVal *item = items->items[i];
+            if (i == state->conversation) attron(A_REVERSE);
+            snprintf(text, sizeof text, " %s %.16s  %4s  %-20s %s",
+                     i == state->conversation ? ">" : " ",
+                     member_string(item, "id"),
+                     json_get(item, "messages") && json_get(item, "messages")->type == J_NUM ?
+                     "msgs" : "",
+                     member_string(item, "model"), member_string(item, "title"));
+            line(row, columns - 1, text);
+            if (i == state->conversation) attroff(A_REVERSE);
+        }
+        if (items && items->type == J_ARR && state->conversation < items->count) {
+            const JVal *item = items->items[state->conversation];
+            snprintf(text, sizeof text, " system: %s", member_string(item, "system"));
+            line(rows - 5, columns - 1, text);
+            line(rows - 4, columns - 1, member_string(item, "reason"));
+        }
+        line(rows - 3, columns - 1, state->message);
+        line(rows - 2, columns - 1, " up/down select  e edit prompt  g refresh  q back");
+        refresh();
+        json_free(list);
+        goto done;
+    }
     attron(A_REVERSE);
     line(0, columns - 1, " Ananke native dashboard (experimental) ");
     attroff(A_REVERSE);
@@ -533,6 +588,42 @@ done:
     free(old);
 }
 
+static void edit_conversation_prompt(Dashboard *state) {
+    JVal *list = state->conversations ? json_parse(state->conversations,
+                                                  strlen(state->conversations)) : NULL;
+    const JVal *item = list && list->type == J_ARR && state->conversation < list->count ?
+                       list->items[state->conversation] : NULL;
+    const JVal *editable = json_get(item, "editable");
+    const char *id = member_string(item, "id");
+    char name[65], old[65537], changed[65537];
+    if (!editable || editable->type != J_BOOL || !editable->boolean) {
+        snprintf(state->message, sizeof state->message, "cannot edit: %s", member_string(item, "reason"));
+        json_free(list);
+        return;
+    }
+    if (!dashboard_name(state, name)) { json_free(list); return; }
+    const char *const get[] = {"session-prompt", name, id, "get", NULL};
+    char *prompt = run_admin(state, get, state->message, sizeof state->message);
+    if (!prompt) { json_free(list); return; }
+    snprintf(old, sizeof old, "%s", prompt);
+    free(prompt);
+    if (!prompt_line(" New system prompt: ", changed, sizeof changed)) { json_free(list); return; }
+    if (!strcmp(old, changed)) {
+        snprintf(state->message, sizeof state->message, "system prompt unchanged");
+        json_free(list);
+        return;
+    }
+    if (*changed) {
+        const char *const set[] = {"session-prompt", name, id, "set", "--text", changed, NULL};
+        command_action(state, set, "saving conversation prompt...", 0);
+    } else {
+        const char *const clear[] = {"session-prompt", name, id, "clear", NULL};
+        command_action(state, clear, "clearing conversation prompt...", 0);
+    }
+    refresh_conversations(state);
+    json_free(list);
+}
+
 static int dashboard_main(Dashboard *state) {
     if (!refresh_dashboard(state)) {
         fprintf(stderr, "ananke-tui: %s\n", state->message);
@@ -550,6 +641,20 @@ static int dashboard_main(Dashboard *state) {
         draw(state);
         timeout(state->auto_refresh ? state->interval * 1000 : -1);
         int key = getch();
+        if (state->conversations_view) {
+            if (key == 'q' || key == 27) state->conversations_view = 0;
+            else if (key == KEY_UP || key == 'k') {
+                if (state->conversation) --state->conversation;
+            } else if (key == KEY_DOWN || key == 'j') {
+                ++state->conversation;
+                JVal *list = json_parse(state->conversations, strlen(state->conversations));
+                if (list && list->type == J_ARR && state->conversation >= list->count)
+                    state->conversation = list->count ? list->count - 1 : 0;
+                json_free(list);
+            } else if (key == 'e') edit_conversation_prompt(state);
+            else if (key == 'g') refresh_conversations(state);
+            continue;
+        }
         if (key == 'q' || key == 27) break;
         if (key == ERR || key == 'g') {
             if (refresh_dashboard(state)) snprintf(state->message, sizeof state->message, "refreshed");
@@ -583,6 +688,8 @@ static int dashboard_main(Dashboard *state) {
             approvals(state);
         } else if (key == 'p') {
             edit_prompt(state);
+        } else if (key == 's') {
+            if (refresh_conversations(state)) state->conversations_view = 1;
         } else if (key == 'd' || key == 'f') {
             char name[65] = "", question[256];
             if (dashboard_name(state, name)) {
@@ -647,6 +754,7 @@ static int dashboard_main(Dashboard *state) {
         }
     }
     endwin();
+    free(state->conversations);
     return 0;
 }
 

@@ -8,7 +8,7 @@ AOT_INSTALL = build/ananke-aot-install
 APPROVALS_TUI = build/ananke-approvals
 NATIVE_TUI = build/ananke-tui
 DASHBOARD_CORE = build/libananke-dashboard.a
-DASHBOARD_OBJECTS = build/dashboard-core.o build/dashboard-prompt.o build/dashboard-registry.o build/dashboard-disk.o build/dashboard-json.o build/dashboard-buf.o
+DASHBOARD_OBJECTS = build/dashboard-core.o build/dashboard-prompt.o build/dashboard-registry.o build/dashboard-disk.o build/dashboard-conversations.o build/dashboard-json.o build/dashboard-buf.o
 
 .PHONY: all test test-admin test-tui tokenizer qwen35 aot-install install uninstall
 all: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) tokenizer
@@ -47,6 +47,9 @@ build/dashboard-registry.o: tools/dashboard/registry.c tools/dashboard/utf8.h in
 	$(CC) $(CFLAGS) -I../moirai/src -c $< -o $@
 
 build/dashboard-disk.o: tools/dashboard/disk.c tools/dashboard/disk.h tools/dashboard/utf8.h include/ananke_dashboard.h ../moirai/src/json.h | build
+	$(CC) $(CFLAGS) -I../moirai/src -c $< -o $@
+
+build/dashboard-conversations.o: tools/dashboard/conversations.c tools/dashboard/conversations.h tools/dashboard/utf8.h include/ananke_dashboard.h ../moirai/src/json.h ../moirai/src/buf.h | build
 	$(CC) $(CFLAGS) -I../moirai/src -c $< -o $@
 
 build/dashboard-json.o: ../moirai/src/json.c ../moirai/src/json.h ../moirai/src/buf.h | build

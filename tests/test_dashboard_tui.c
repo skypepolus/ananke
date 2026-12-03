@@ -1,0 +1,126 @@
+#define ANANKE_TUI_NO_MAIN
+#include "../tools/dashboard/tui.c"
+
+#include <assert.h>
+#include <poll.h>
+#include <signal.h>
+#include <util.h>
+
+static void test_admin_commands(void) {
+    char home[] = "/tmp/ananke-tui-XXXXXX";
+    char error[512] = "";
+    char admin[PATH_MAX];
+    assert(mkdtemp(home));
+    assert(realpath("build/ananke-admin", admin));
+    Dashboard state = {.admin = admin, .home = home};
+    assert(refresh_dashboard(&state));
+    assert(strstr(state.status, "\"name\":\"default\""));
+    assert(strstr(state.settings, "\"proxy_port\""));
+    state.admin = "/bin/echo";
+    assert(!refresh_dashboard(&state));
+    assert(strstr(state.message, "invalid status JSON"));
+    assert(strstr(state.status, "\"name\":\"default\""));
+    free(state.status);
+    free(state.settings);
+
+    state.admin = "/not/a/native-admin";
+    const char *const command[] = {"status", "--json", NULL};
+    assert(!run_admin(&state, command, error, sizeof error));
+    assert(strstr(error, "cannot start native admin"));
+    assert(rmdir(home) == 0);
+}
+
+static void test_editor_arguments(void) {
+    char command[] = "editor --wait 'two words' \"three words\" back\\ slash";
+    char *args[10];
+    assert(editor_arguments(command, args, 10));
+    assert(!strcmp(args[0], "editor") && !strcmp(args[1], "--wait"));
+    assert(!strcmp(args[2], "two words") && !strcmp(args[3], "three words"));
+    assert(!strcmp(args[4], "back slash") && !args[5]);
+    char bad[] = "editor 'unterminated";
+    assert(!editor_arguments(bad, args, 10));
+}
+
+static void test_terminal(int editor_fails) {
+    char home[] = "/tmp/ananke-tui-pty-XXXXXX";
+    char output[65536] = "";
+    char editor[PATH_MAX], prompt[PATH_MAX], settings[PATH_MAX], registry[PATH_MAX];
+    int master, slave, status = 0, exited = 0, sent = 0;
+    size_t used = 0;
+    pid_t child;
+    posix_spawn_file_actions_t actions;
+    assert(mkdtemp(home));
+    assert(snprintf(editor, sizeof editor, "%s/editor", home) < (int)sizeof editor);
+    int fd = open(editor, O_WRONLY | O_CREAT | O_EXCL, 0700);
+    assert(fd >= 0);
+    const char *script = editor_fails ? "#!/bin/sh\nprintf 'discard me\\n' > \"$1\"\nexit 1\n" :
+                                        "#!/bin/sh\nprintf 'native prompt\\n' > \"$1\"\n";
+    assert(write(fd, script, strlen(script)) == (ssize_t)strlen(script));
+    assert(close(fd) == 0);
+    assert(openpty(&master, &slave, NULL, NULL, NULL) == 0);
+    assert(posix_spawn_file_actions_init(&actions) == 0);
+    assert(posix_spawn_file_actions_adddup2(&actions, slave, STDIN_FILENO) == 0);
+    assert(posix_spawn_file_actions_adddup2(&actions, slave, STDOUT_FILENO) == 0);
+    assert(posix_spawn_file_actions_adddup2(&actions, slave, STDERR_FILENO) == 0);
+    assert(posix_spawn_file_actions_addclose(&actions, master) == 0);
+    assert(posix_spawn_file_actions_addclose(&actions, slave) == 0);
+    assert(setenv("TERM", "xterm", 1) == 0);
+    assert(unsetenv("ANANKE_ADMIN") == 0);
+    assert(unsetenv("VISUAL") == 0);
+    assert(setenv("EDITOR", editor, 1) == 0);
+    char *args[] = {"build/ananke-tui", "--home", home, NULL};
+    assert(posix_spawn(&child, args[0], &actions, NULL, args, environ) == 0);
+    posix_spawn_file_actions_destroy(&actions);
+    close(slave);
+    for (int i = 0; i < 100; ++i) {
+        struct pollfd descriptor = {master, POLLIN, 0};
+        int ready = poll(&descriptor, 1, 100);
+        assert(ready >= 0 || errno == EINTR);
+        if (ready > 0 && (descriptor.revents & POLLIN) && used < sizeof output - 1) {
+            ssize_t n = read(master, output + used, sizeof output - 1 - used);
+            if (n > 0) { used += (size_t)n; output[used] = '\0'; }
+        }
+        if (!sent && strstr(output, "Ananke native dashboard")) {
+            assert(write(master, "uncpq", 5) == 5);
+            sent = 1;
+        }
+        pid_t result = waitpid(child, &status, WNOHANG);
+        if (result == child) { exited = 1; break; }
+        assert(result == 0 || (result < 0 && errno == EINTR));
+    }
+    if (!exited) {
+        kill(child, SIGKILL);
+        wait_child(child, &status);
+    }
+    close(master);
+    assert(sent && exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    assert(strstr(output, "Start the default gateway"));
+    assert(strstr(output, "not yet available"));
+    assert(snprintf(registry, sizeof registry, "%s/.ananke", home) < (int)sizeof registry);
+    assert(snprintf(settings, sizeof settings, "%s/settings", registry) < (int)sizeof settings);
+    assert(snprintf(prompt, sizeof prompt, "%s/default.system.txt", settings) < (int)sizeof prompt);
+    if (editor_fails) {
+        assert(strstr(output, "editor failed"));
+        assert(access(prompt, F_OK) == -1 && errno == ENOENT);
+    } else {
+        fd = open(prompt, O_RDONLY);
+        assert(fd >= 0);
+        char content[64] = {0};
+        assert(read(fd, content, sizeof content) == 14);
+        assert(!strcmp(content, "native prompt\n"));
+        close(fd);
+        assert(unlink(prompt) == 0);
+        assert(rmdir(settings) == 0);
+        assert(rmdir(registry) == 0);
+    }
+    assert(unlink(editor) == 0);
+    assert(rmdir(home) == 0);
+}
+
+int main(void) {
+    test_admin_commands();
+    test_editor_arguments();
+    test_terminal(0);
+    test_terminal(1);
+    return 0;
+}

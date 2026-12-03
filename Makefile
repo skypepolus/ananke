@@ -6,13 +6,14 @@ ADMIN = build/ananke-admin
 QWEN35 = build/ananke-qwen35
 AOT_INSTALL = build/ananke-aot-install
 APPROVALS_TUI = build/ananke-approvals
+NATIVE_TUI = build/ananke-tui
 DASHBOARD_CORE = build/libananke-dashboard.a
-DASHBOARD_OBJECTS = build/dashboard-core.o build/dashboard-prompt.o build/dashboard-registry.o build/dashboard-json.o build/dashboard-buf.o
+DASHBOARD_OBJECTS = build/dashboard-core.o build/dashboard-prompt.o build/dashboard-registry.o build/dashboard-disk.o build/dashboard-json.o build/dashboard-buf.o
 
-.PHONY: all test test-admin tokenizer qwen35 aot-install install uninstall
-all: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) tokenizer
+.PHONY: all test test-admin test-tui tokenizer qwen35 aot-install install uninstall
+all: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) tokenizer
 
-test: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) build/minilm-native-test test-admin tokenizer
+test: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) build/minilm-native-test test-admin test-tui tokenizer
 	$(PYTHON) tests/test_convert_deepseek_safetensors_aot.py
 	$(PYTHON) tests/test_convert_deepseek_v2_safetensors_aot.py
 	$(PYTHON) tests/test_convert_kanana_safetensors_aot.py
@@ -30,9 +31,11 @@ test: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) build/minilm-native-tes
 	$(PYTHON) tests/test_dashboard_transfer.py
 	$(PYTHON) tests/test_dashboard_gateway.py
 	$(PYTHON) tests/test_dashboard_install.py
+	$(PYTHON) tests/test_dashboard_disk.py
+	$(PYTHON) tests/test_dashboard_suite.py
 
-$(ADMIN): tools/dashboard/admin.c include/ananke_dashboard.h $(DASHBOARD_CORE) | build
-	$(CC) $(CFLAGS) $< $(DASHBOARD_CORE) -o $@
+$(ADMIN): tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h $(DASHBOARD_CORE) | build
+	$(CC) $(CFLAGS) $< $(DASHBOARD_CORE) -lz -o $@
 
 build/dashboard-core.o: tools/dashboard/core.c include/ananke_dashboard.h ../moirai/src/json.h ../moirai/src/buf.h | build
 	$(CC) $(CFLAGS) -I../moirai/src -c $< -o $@
@@ -41,6 +44,9 @@ build/dashboard-prompt.o: tools/dashboard/prompt.c tools/dashboard/utf8.h includ
 	$(CC) $(CFLAGS) -c $< -o $@
 
 build/dashboard-registry.o: tools/dashboard/registry.c tools/dashboard/utf8.h include/ananke_dashboard.h ../moirai/src/json.h ../moirai/src/buf.h | build
+	$(CC) $(CFLAGS) -I../moirai/src -c $< -o $@
+
+build/dashboard-disk.o: tools/dashboard/disk.c tools/dashboard/disk.h tools/dashboard/utf8.h include/ananke_dashboard.h ../moirai/src/json.h | build
 	$(CC) $(CFLAGS) -I../moirai/src -c $< -o $@
 
 build/dashboard-json.o: ../moirai/src/json.c ../moirai/src/json.h ../moirai/src/buf.h | build
@@ -54,6 +60,15 @@ $(DASHBOARD_CORE): $(DASHBOARD_OBJECTS)
 
 $(APPROVALS_TUI): tools/dashboard/approvals_tui.c include/ananke_dashboard.h $(DASHBOARD_CORE) | build
 	$(CC) $(CFLAGS) -I../moirai/src $< $(DASHBOARD_CORE) -lncurses -o $@
+
+$(NATIVE_TUI): tools/dashboard/tui.c include/ananke_dashboard.h $(DASHBOARD_CORE) $(ADMIN) $(APPROVALS_TUI) | build
+	$(CC) $(CFLAGS) -I../moirai/src $< $(DASHBOARD_CORE) -lncurses -o $@
+
+build/test_dashboard_tui: tests/test_dashboard_tui.c tools/dashboard/tui.c $(DASHBOARD_CORE) $(ADMIN) $(NATIVE_TUI) | build
+	$(CC) $(CFLAGS) -I../moirai/src -Wno-unused-function $< $(DASHBOARD_CORE) -lncurses -o $@
+
+test-tui: build/test_dashboard_tui
+	./build/test_dashboard_tui
 
 $(QWEN35): tools/qwen35_cli.c tools/qwen35_install.c tools/qwen35_vocab.c \
 		../moirai/src/json.c ../moirai/src/buf.c | build
@@ -76,8 +91,8 @@ build/minilm-native-test: tests/minilm_native_driver.c tools/minilm_install.c in
 	$(CC) $(CFLAGS) -I../moirai/src tests/minilm_native_driver.c tools/minilm_install.c \
 		../moirai/src/json.c ../moirai/src/buf.c -o $@
 
-build/test_admin: tests/test_admin.c tools/dashboard/admin.c include/ananke_dashboard.h $(DASHBOARD_CORE) | build
-	$(CC) $(CFLAGS) -Wno-unused-function -I. $< $(DASHBOARD_CORE) -o $@
+build/test_admin: tests/test_admin.c tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h $(DASHBOARD_CORE) | build
+	$(CC) $(CFLAGS) -Wno-unused-function -I. $< $(DASHBOARD_CORE) -lz -o $@
 
 test-admin: build/test_admin
 	./build/test_admin
@@ -85,13 +100,14 @@ test-admin: build/test_admin
 build:
 	mkdir -p build
 
-install: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI)
+install: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI)
 	@case "$(PREFIX)" in /*) ;; *) echo "the install prefix $(PREFIX) is not an absolute path"; exit 1;; esac
 	@mkdir -p "$(PREFIX)/bin"
 	install -m 755 $(ADMIN) "$(PREFIX)/bin/ananke-admin"
 	install -m 755 $(QWEN35) "$(PREFIX)/bin/ananke-qwen35"
 	install -m 755 $(AOT_INSTALL) "$(PREFIX)/bin/ananke-aot-install"
 	install -m 755 $(APPROVALS_TUI) "$(PREFIX)/bin/ananke-approvals"
+	install -m 755 $(NATIVE_TUI) "$(PREFIX)/bin/ananke-tui"
 	@echo "installed $(PREFIX)/bin/ananke-admin"
 
 uninstall:
@@ -99,6 +115,7 @@ uninstall:
 	rm -f "$(PREFIX)/bin/ananke-qwen35"
 	rm -f "$(PREFIX)/bin/ananke-aot-install"
 	rm -f "$(PREFIX)/bin/ananke-approvals"
+	rm -f "$(PREFIX)/bin/ananke-tui"
 
 tokenizer: | build
 	$(CC) $(CFLAGS) -c src/ananke_bpe.c -o build/ananke_bpe.o

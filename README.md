@@ -13,8 +13,9 @@ chat_templates.json          machine-readable catalog for coordinators
 docs/      PROTOCOL.md      specification of the prompt/reply transport
            DASHBOARD.md     terminal and macOS dashboard for installations and sandboxes
 tools/     *_export/        AOT vocabulary and weight converters
-           ananke_dash.py   dashboard command line and terminal UI (app/ holds the SwiftUI window)
-           dashboard/admin.c native serving-time helper used by the SwiftUI window
+           ananke_dash.py   dashboard command line and full Python terminal UI
+           dashboard/      native admin/core and experimental native terminal views
+           app/            SwiftUI window
 tests/                      converter tests (run with `make test`)
 ```
 
@@ -24,9 +25,14 @@ Consumers add `-I<ananke>/include`; moirae defaults to `ANANKE ?= ../ananke`.
 uses static working storage and is not reentrant; serialize concurrent calls.
 RWKV-7 instead uses the separately documented sparse trie in
 `docs/RWKV7_AOT.md`.
-`make install` puts `ananke-admin` and `ananke-aot-install` under the suite's
-`.moirai/bin`. The Swift window uses `ananke-admin` for serving-time status,
-settings, process discovery and gateway/proxy start-stop/log operations. The
+`make install` puts `ananke-admin`, `ananke-aot-install`, `ananke-qwen35`,
+`ananke-approvals`, and the experimental `ananke-tui` under the suite's
+`.moirai/bin`. The Swift window uses `ananke-admin` for the default
+installation's settings and gateway/proxy start-stop/log discovery. Complete
+status, process listings, sandbox operations, model installation, and archival
+operations still use the Python dashboard. The Python-free `ananke-tui` is
+currently a separate, default-installation-only view; see
+[`docs/DASHBOARD.md`](docs/DASHBOARD.md) for its exact limits.
 Qwen3.8 and all-MiniLM-L6-v2 can be installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
 vocabulary AOT files, and invokes native `moirae_quantize`. For MiniLM it

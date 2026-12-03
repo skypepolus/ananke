@@ -18,6 +18,14 @@ char *ananke_dashboard_prompt_get(const char *home, const char *name,
 int ananke_dashboard_prompt_set(const char *home, const char *name, const char *text,
                                 char *error, size_t error_size);
 
+/* Collects a configured installation under its disk quota. It removes only
+ * eligible cache/checkpoint files and otherwise writes verified session
+ * archives; it never automatically deletes a group. */
+int ananke_dashboard_disk_collect_json(const char *home, const char *name,
+                                       const char *moirae, const char *moirai,
+                                       double quota_gib, char **reply,
+                                       char *error, size_t error_size);
+
 /* Read a canonical <name>.toml registration in the supported flat format.
  * Returns a malloc-owned absolute root and writes its attached flag. This is
  * not yet equivalent to the dashboard's scan-by-declared-name registry.

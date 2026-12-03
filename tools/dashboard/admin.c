@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 #include "ananke_dashboard.h"
+#include "disk.h"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -53,6 +54,7 @@ typedef struct {
     double quota;
     bool quota_seen;
     long proxy_port;
+    uint64_t kv_limit;
 } AdminSettings;
 
 typedef struct {
@@ -693,6 +695,57 @@ done:
     return result;
 }
 
+static void admin_disk_json(AdminBuffer *output, const AnankeDiskResult *result) {
+    char number[32];
+    admin_buffer_string(output, "{\"quota\":");
+    snprintf(number, sizeof number, "%llu", (unsigned long long)result->quota);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"before\":");
+    snprintf(number, sizeof number, "%llu", (unsigned long long)result->before);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"after\":");
+    snprintf(number, sizeof number, "%llu", (unsigned long long)result->after);
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"caches\":[");
+    admin_buffer_string(output, result->caches ? result->caches : "");
+    admin_buffer_string(output, "],\"archived\":[");
+    admin_buffer_string(output, result->archived ? result->archived : "");
+    admin_buffer_string(output, "],\"skipped\":{");
+    admin_buffer_string(output, result->skipped ? result->skipped : "");
+    admin_buffer_string(output, "},\"over\":");
+    snprintf(number, sizeof number, "%llu",
+             (unsigned long long)(result->after > result->quota ? result->after - result->quota : 0));
+    admin_buffer_string(output, number);
+    admin_buffer_string(output, "}");
+}
+
+static int admin_disk_collect(const AdminPaths *paths) {
+    AdminSettings settings;
+    AnankeDiskResult result;
+    AdminBuffer output = {0};
+    char error[512];
+    if (!admin_settings_load(paths, &settings)) {
+        admin_error("cannot read settings");
+        return 1;
+    }
+    if (!settings.quota_seen || settings.quota <= 0) {
+        admin_error("%s has no disk quota; set one first", paths->name);
+        return 1;
+    }
+    uint64_t quota = (uint64_t)(settings.quota * 1024.0 * 1024.0 * 1024.0);
+    if (ananke_dashboard_disk_collect(paths->ananke, paths->name, paths->moirae, paths->moirai,
+                                      quota, 0, &result, error, sizeof error)) {
+        admin_error("%s", error);
+        return 1;
+    }
+    admin_disk_json(&output, &result);
+    admin_buffer_string(&output, "\n");
+    fputs(output.text, stdout);
+    admin_buffer_free(&output);
+    ananke_dashboard_disk_free(&result);
+    return 0;
+}
+
 static char *admin_add_idle_to_model(const char *model, size_t model_length, long seconds) {
     const char *pressure, *object_end;
     AdminBuffer output = {0};
@@ -1253,6 +1306,7 @@ static pid_t admin_spawn(const char *program, char *const arguments[], int log_d
     for (char **cursor = environ; *cursor; cursor++) {
         if (!strncmp(*cursor, "MOIRAE_PATH=", 12) ||
             !strncmp(*cursor, "MOIRAI_PATH=", 12) ||
+            !strncmp(*cursor, "MOIRAE_KV_CACHE_LIMIT_BYTES=", 29) ||
             !strncmp(*cursor, "MYTH_OF_ER_HOME=", 16) ||
             !strncmp(*cursor, "MOIRAI_DEFAULT_SYSTEM_FILE=", 27) ||
             !strncmp(*cursor, "MOIRAI_BUILTIN_MCP=", sizeof("MOIRAI_BUILTIN_MCP=") - 1))
@@ -1265,6 +1319,10 @@ static pid_t admin_spawn(const char *program, char *const arguments[], int log_d
     if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
     entry = admin_format("MYTH_OF_ER_HOME=%s", paths->suite_home);
     if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+    if (settings->kv_limit) {
+        entry = admin_format("MOIRAE_KV_CACHE_LIMIT_BYTES=%llu", (unsigned long long)settings->kv_limit);
+        if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+    }
     char *prompt_file = admin_format("%s/settings/%s.system.txt", paths->ananke, paths->name);
     if (prompt_file) {
         struct stat metadata;
@@ -1385,6 +1443,7 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
     int gateway_ready = 0, proxy_ready = 0;
     char number[16];
     size_t index;
+    AnankeDiskResult disk = {0};
     start_lock = admin_start_lock(paths);
     if (start_lock < 0) {
         admin_error(errno == EWOULDBLOCK ? "another start is already in progress for %s" :
@@ -1409,6 +1468,16 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
             close(start_lock);
             return 1;
         }
+    }
+    if (settings.quota_seen && settings.quota > 0) {
+        char error[512];
+        uint64_t quota = (uint64_t)(settings.quota * 1024.0 * 1024.0 * 1024.0);
+        if (ananke_dashboard_disk_collect(paths->ananke, paths->name, paths->moirae, paths->moirai,
+                                          quota, 0, &disk, error, sizeof error)) {
+            admin_error("cannot enforce disk quota: %s", error);
+            goto failure;
+        }
+        settings.kv_limit = ananke_dashboard_kv_limit(&disk);
     }
     gateway_binary = admin_format("%s/bin/moirai", paths->moirai);
     if (!gateway_binary || !admin_check_binary(gateway_binary, "the gateway is not installed; build and install it first"))
@@ -1551,6 +1620,9 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
             admin_json_string(&output, proxy_ready < 0 ? "the proxy stopped at once" : "the proxy could not be started");
         else
             admin_buffer_string(&output, "null");
+        admin_buffer_string(&output, ",\"disk\":");
+        if (settings.quota_seen && settings.quota > 0) admin_disk_json(&output, &disk);
+        else admin_buffer_string(&output, "null");
         admin_buffer_string(&output, "}\n");
         fputs(output.text, stdout);
         admin_buffer_free(&output);
@@ -1571,6 +1643,7 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
     free(gateway_log);
     free(proxy_log);
     free(socket_path);
+    ananke_dashboard_disk_free(&disk);
     return proxy_explicit && proxy_port > 0 && proxy_ready <= 0 ? 1 : 0;
 
 failure_after_start:
@@ -1594,6 +1667,7 @@ failure:
     free(gateway_log);
     free(proxy_log);
     free(socket_path);
+    ananke_dashboard_disk_free(&disk);
     return 1;
 }
 
@@ -1885,6 +1959,7 @@ static void admin_usage(void) {
           "  stop NAME [--force]\n"
           "  log NAME [--lines N]\n"
           "  settings NAME --json\n"
+          "  disk NAME --collect --json\n"
           "  prompt NAME get|set|clear [--text TEXT|--file PATH]\n"
           "  approvals --socket PATH [--approve ID|--deny ID|--suspend ID] --json\n"
           "  gateway-models NAME --json\n", stderr);
@@ -1995,7 +2070,7 @@ int main(int argc, char **argv) {
     const char *home = NULL, *command, *name = NULL, *model = NULL;
     AdminPaths paths;
     int proxy_port = -1, lines = 40, index = 1, result = 1;
-    bool force = false, json = false, no_processes = false;
+    bool force = false, json = false, no_processes = false, collect = false;
     if (index < argc && strcmp(argv[index], "--home") == 0 && index + 1 < argc) {
         home = argv[index + 1];
         index += 2;
@@ -2021,6 +2096,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[index], "--force") == 0 && strcmp(command, "stop") == 0) force = true;
         else if (strcmp(argv[index], "--no-processes") == 0 && strcmp(command, "status") == 0)
             no_processes = true;
+        else if (strcmp(argv[index], "--collect") == 0 && strcmp(command, "disk") == 0)
+            collect = true;
         else if (strcmp(argv[index], "--model") == 0 && index + 1 < argc && strcmp(command, "start") == 0)
             model = argv[++index];
         else if (strcmp(argv[index], "--proxy-port") == 0 && index + 1 < argc && strcmp(command, "start") == 0) {
@@ -2046,7 +2123,8 @@ int main(int argc, char **argv) {
     }
     if ((strcmp(command, "gateways") == 0 || strcmp(command, "proxies") == 0 ||
          strcmp(command, "settings") == 0 || strcmp(command, "processes") == 0 ||
-         strcmp(command, "status") == 0 || strcmp(command, "gateway-models") == 0) && !json) {
+         strcmp(command, "status") == 0 || strcmp(command, "gateway-models") == 0 ||
+         strcmp(command, "disk") == 0) && !json) {
         admin_error("%s requires --json in the native command", command);
         return 2;
     }
@@ -2081,6 +2159,11 @@ int main(int argc, char **argv) {
         result = admin_log(&paths, lines);
     } else if (strcmp(command, "settings") == 0) {
         result = admin_settings_json(&paths);
+    } else if (strcmp(command, "disk") == 0) {
+        if (!collect) {
+            admin_error("disk currently requires --collect");
+            result = 2;
+        } else result = admin_disk_collect(&paths);
     } else if (strcmp(command, "gateway-models") == 0) {
         result = admin_gateway_models_json(&paths);
     } else {

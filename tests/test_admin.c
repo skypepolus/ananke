@@ -3,6 +3,7 @@
 #include "../tools/dashboard/admin.c"
 
 #include <assert.h>
+#include <utime.h>
 
 static void test_numbers_and_names(void) {
     long number = 0;
@@ -119,6 +120,97 @@ static void test_native_sandbox_registration(void) {
     assert(rmdir(home) == 0);
 }
 
+static void write_file(const char *directory, const char *name, const char *text) {
+    char path[PATH_MAX];
+    assert(snprintf(path, sizeof path, "%s/%s", directory, name) < (int)sizeof path);
+    int descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(descriptor >= 0);
+    assert(write(descriptor, text, strlen(text)) == (ssize_t)strlen(text));
+    assert(close(descriptor) == 0);
+}
+
+static void test_native_disk_collection(void) {
+    char home[] = "/tmp/ananke-disk-XXXXXX";
+    char moirae[PATH_MAX], moirai[PATH_MAX], engine[PATH_MAX], conversation[PATH_MAX], cache[PATH_MAX];
+    char archive[PATH_MAX], history[PATH_MAX], error[512];
+    assert(mkdtemp(home));
+    assert(snprintf(moirae, sizeof moirae, "%s/moirae/session", home) < (int)sizeof moirae);
+    assert(snprintf(moirai, sizeof moirai, "%s/moirai/session", home) < (int)sizeof moirai);
+    assert(system(admin_format("mkdir -p %s %s", moirae, moirai)) == 0);
+    assert(snprintf(engine, sizeof engine, "%s/00000000000000E1", moirae) < (int)sizeof engine);
+    assert(snprintf(conversation, sizeof conversation, "%s/0000000000000001", moirai) < (int)sizeof conversation);
+    assert(mkdir(engine, 0700) == 0 && mkdir(conversation, 0700) == 0);
+    write_file(engine, "history.tokens", "history");
+    write_file(engine, "attention.kv", "cache");
+    write_file(engine, "mamba.state", "state");
+    write_file(conversation, "conversation.json",
+               "{\"status\":\"clean\",\"pending\":false,\"links\":[{\"id\":\"00000000000000E1\"}]}");
+    write_file(conversation, "conversation.lock", "");
+    struct utimbuf old = {.actime = time(NULL) - 86400, .modtime = time(NULL) - 86400};
+    char record[PATH_MAX], state[PATH_MAX], lock[PATH_MAX];
+    assert(snprintf(record, sizeof record, "%s/conversation.json", conversation) < (int)sizeof record);
+    assert(snprintf(state, sizeof state, "%s/mamba.state", engine) < (int)sizeof state);
+    assert(snprintf(lock, sizeof lock, "%s/conversation.lock", conversation) < (int)sizeof lock);
+    assert(snprintf(cache, sizeof cache, "%s/attention.kv", engine) < (int)sizeof cache);
+    assert(snprintf(history, sizeof history, "%s/history.tokens", engine) < (int)sizeof history);
+    assert(utime(record, &old) == 0 && utime(state, &old) == 0 && utime(lock, &old) == 0);
+    assert(utime(cache, &old) == 0);
+    assert(utime(history, &old) == 0);
+    assert(utime(engine, &old) == 0 && utime(conversation, &old) == 0);
+    AnankeDiskResult result;
+    assert(ananke_dashboard_disk_collect(home, "default", admin_format("%s/moirae", home),
+                                         admin_format("%s/moirai", home), UINT64_MAX, 0,
+                                         &result, error, sizeof error) == 0);
+    assert(access(cache, F_OK) == 0 && result.after == result.before);
+    ananke_dashboard_disk_free(&result);
+    assert(ananke_dashboard_disk_collect(home, "default", admin_format("%s/moirae", home),
+                                         admin_format("%s/moirai", home), 1, 0,
+                                         &result, error, sizeof error) == 0);
+    assert(strstr(result.caches, "0000000000000001"));
+    assert(strstr(result.archived, "0000000000000001"));
+    assert(access(engine, F_OK) == -1 && access(conversation, F_OK) == -1);
+    assert(snprintf(archive, sizeof archive, "%s/archive/default/0000000000000001.tar.gz",
+                    home) < (int)sizeof archive);
+    assert(access(archive, R_OK) == 0);
+    ananke_dashboard_disk_free(&result);
+    assert(unlink(archive) == 0);
+    char *command = admin_format("rm -rf %s", home);
+    assert(command && system(command) == 0);
+    free(command);
+}
+
+static void test_start_collects_quota_before_gateway_validation(void) {
+    char home[] = "/tmp/ananke-start-disk-XXXXXX";
+    char path[PATH_MAX], settings_dir[PATH_MAX], settings_file[PATH_MAX];
+    char engine[PATH_MAX], cache[PATH_MAX], conversation[PATH_MAX], record[PATH_MAX];
+    AdminPaths paths = {0};
+    assert(mkdtemp(home));
+    assert(snprintf(path, sizeof path, "%s/.moirae/session/00000000000000E1", home) < (int)sizeof path);
+    assert(snprintf(engine, sizeof engine, "%s/.moirae/session/00000000000000E1", home) < (int)sizeof engine);
+    assert(snprintf(conversation, sizeof conversation, "%s/.moirai/session/0000000000000001", home) <
+           (int)sizeof conversation);
+    assert(system(admin_format("mkdir -p %s %s", engine, conversation)) == 0);
+    write_file(engine, "attention.kv", "cache");
+    write_file(engine, "history.tokens", "history");
+    write_file(conversation, "conversation.json",
+               "{\"status\":\"clean\",\"pending\":false,\"links\":[{\"id\":\"00000000000000E1\"}]}");
+    write_file(conversation, "conversation.lock", "");
+    struct utimbuf old = {.actime = time(NULL) - 86400, .modtime = time(NULL) - 86400};
+    assert(snprintf(cache, sizeof cache, "%s/attention.kv", engine) < (int)sizeof cache);
+    assert(snprintf(record, sizeof record, "%s/conversation.json", conversation) < (int)sizeof record);
+    assert(utime(cache, &old) == 0 && utime(record, &old) == 0);
+    assert(snprintf(settings_dir, sizeof settings_dir, "%s/.ananke/settings", home) < (int)sizeof settings_dir);
+    assert(system(admin_format("mkdir -p %s", settings_dir)) == 0);
+    assert(snprintf(settings_file, sizeof settings_file, "%s/default.toml", settings_dir) <
+           (int)sizeof settings_file);
+    write_file(settings_dir, "default.toml", "[disk]\nquota_gib = 0.000000001\n");
+    assert(admin_paths_init(&paths, home, "default"));
+    assert(admin_start(&paths, 0, true, NULL, true) == 1);
+    assert(access(cache, F_OK) == -1 && errno == ENOENT);
+    admin_paths_free(&paths);
+    assert(system(admin_format("rm -rf %s", home)) == 0);
+}
+
 static void test_json_and_configuration(void) {
     const char *source =
         "{\"default_model\":\"alpha\",\"models\":{\"alpha\":{},"
@@ -169,6 +261,7 @@ static void test_spawn_preserves_template_and_mcp_settings(void) {
         int descriptor = mkstemp(path), status;
         assert(descriptor >= 0);
         settings.managed = managed;
+        settings.kv_limit = 123456789;
         settings.clock_on = true;
         pid_t child = admin_spawn("/usr/bin/env", arguments, descriptor, &paths, &settings);
         assert(child > 0);
@@ -177,6 +270,7 @@ static void test_spawn_preserves_template_and_mcp_settings(void) {
         char *output = admin_read_file(path, 1024 * 1024);
         assert(output && strstr(output, "ANANKE_CHAT_TEMPLATES=/custom/chat_templates.json\n"));
         assert(!strstr(output, "MOIRAI_BUILTIN_MCP=reflection"));
+        assert(strstr(output, "MOIRAE_KV_CACHE_LIMIT_BYTES=123456789\n"));
         assert(managed ? strstr(output, "MOIRAI_BUILTIN_MCP=clock\n") != NULL :
                          strstr(output, "MOIRAI_BUILTIN_MCP=") == NULL);
         free(output);
@@ -261,6 +355,8 @@ int main(void) {
     test_numbers_and_names();
     test_native_prompt();
     test_native_sandbox_registration();
+    test_native_disk_collection();
+    test_start_collects_quota_before_gateway_validation();
     test_json_and_configuration();
     test_command_socket_parsing();
     test_spawn_preserves_template_and_mcp_settings();

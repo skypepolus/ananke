@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import time
@@ -240,6 +241,38 @@ class RestoreTests(DiskCase):
 
 
 class SettingAndCommandTests(DiskCase):
+    def test_native_collection_writes_an_archive_python_can_restore(self):
+        self.group("0000000000000001", 2, 30, "00000000000000E1")
+        (self.moirae / "session" / "00000000000000E1" / 'odd"name.txt').write_text("quoted")
+        (self.moirai / "session" / "0000000000000001" / "attention.kv").write_text("conversation data")
+        self.age(self.moirai / "session" / "0000000000000001", 30)
+        self.age(self.moirae / "session" / "00000000000000E1", 30)
+        settings.set_quota("default", 0.00001)
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        self.assertTrue(admin.exists(), "build/ananke-admin")
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(self.root), MOIRAE_PATH=str(self.moirae),
+                           MOIRAI_PATH=str(self.moirai), ANANKE_HOME=str(self.root / "home"))
+        completed = subprocess.run([admin, "disk", "default", "--collect", "--json"],
+                                   env=environment, capture_output=True, text=True, check=True)
+        result = json.loads(completed.stdout)
+        self.assertEqual(result["caches"], ["0000000000000001"])
+        self.assertEqual(result["archived"], ["0000000000000001"])
+        archived = disk.archives("default")
+        self.assertEqual(len(archived), 1)
+        with tarfile.open(archived[0]["file"]) as bundle:
+            names = bundle.getnames()
+            manifest = json.load(bundle.extractfile(disk.MANIFEST))
+        self.assertEqual(manifest["id"], "0000000000000001")
+        self.assertIn("moirai/0000000000000001/conversation.json", names)
+        self.assertIn("moirae/00000000000000E1/history.tokens", names)
+        self.assertIn('moirae/00000000000000E1/odd"name.txt', names)
+        self.assertIn("moirai/0000000000000001/attention.kv", names)
+        self.assertFalse([name for name in names if name.startswith("moirae/") and
+                          name.endswith(("attention.kv", "mamba.state"))])
+        restored = disk.restore("default", manifest["id"], self.moirai, self.moirae)
+        self.assertEqual(restored["directories"],
+                         ["moirae/00000000000000E1", "moirai/0000000000000001"])
+
     def test_the_quota_is_validated_and_saved(self):
         self.assertEqual(settings.load("default")["disk"]["quota_gib"], 0, "none until set")
         for bad in (-1, "5", True, settings.MAX_QUOTA_GIB + 1):

@@ -11,13 +11,15 @@ and streaming installation of model weights (phase 3).
 
 ```bash
 python3 tools/ananke_dash.py tui                  # terminal dashboard (curses)
+make build/ananke-tui                            # experimental Python-free dashboard
+build/ananke-tui                                 # default installation only
 make build/ananke-approvals                       # experimental native approval view
 build/ananke-approvals --socket /absolute/path/to/moirai.sock
 swift run --package-path app/AnankeDashboard --scratch-path /tmp/ananke-swift   # native window
 python3 tools/ananke_dash.py status [--json]      # what the windows show, as text or JSON
 ```
 
-The core needs only the Python standard library (3.9 or later). The window finds `tools/ananke_dash.py` by walking up
+The full Python dashboard needs only the Python standard library (3.9 or later). The window finds `tools/ananke_dash.py` by walking up
 from its executable; set `ANANKE_DASH_SCRIPT` to name it and `ANANKE_PYTHON` to choose the interpreter. Keep SwiftPM's
 build directory (`--scratch-path`) out of a synced folder such as OneDrive.
 
@@ -119,9 +121,21 @@ is unavailable, the existing frontend socket implementation remains in use.
 An explicitly configured `ANANKE_ADMIN` must be executable. Rebuild and
 reinstall the admin when upgrading; older binaries do not support this command.
 The C API is declared in `include/ananke_dashboard.h` and built as
-`build/libananke-dashboard.a`. The rest of the Python-free TUI and native
-management core are not yet implemented. `ananke-approvals` is a standalone
-native approval view, not a replacement for the full terminal dashboard.
+`build/libananke-dashboard.a`. The experimental `ananke-tui` uses the native
+admin and approval view without Python for default-installation status,
+gateway/proxy start/stop, quota collection, prompt editing and approvals. It finds these binaries beside
+itself when invoked by path, or on `PATH` when invoked by name. `ANANKE_ADMIN`
+overrides the admin and selects the approval view beside that binary (or on
+`PATH` for a bare name). Its `--home` selects an absolute suite home (not the registry
+directory). It does not show sandbox inventory or model listings, and its process
+count covers gateways and proxies, not engine processes. Starting runs the native
+quota collector first, removes eligible caches, creates verified session
+archives when needed, and passes the remaining cache allowance to the engines.
+The full terminal dashboard
+and other management operations remain Python-backed; `ananke-tui` is not
+yet a replacement. Prompt editing uses `VISUAL`, then `EDITOR`, then `vi`;
+arguments are parsed without shell expansion. `ananke-approvals` is also
+available as a standalone view.
 The default installation's system prompt is also read and written by the
 shared C core; the window and existing TUI use native writes when the admin
 is available. Sandbox prompt edits and prompts containing NUL still use the
@@ -407,6 +421,16 @@ byte for byte what the converters write from the files. The moirai tests `Defaul
 prompt, accept an edited conversation or an imported one and replay it, and publish the same tool-call events, which the dashboard's
 `tools` command reads.
 
-The Ananke `make test` target currently runs the first six dashboard modules above plus
-`tests/test_aot_install_qwen35.py`; run `tests/test_dashboard_disk.py` and
-`tests/test_dashboard_suite.py` separately for the disk-quota and suite-home cases.
+The native pseudo-terminal coverage in `tests/test_dashboard_tui.c` checks
+startup, refresh, unsupported-operation messages, prompt edits, and editor
+failure through `ananke-tui`; `tests/test_admin.c` covers the shared native
+operations. The Ananke `make test` target runs `test-admin` and `test-tui`, all eight
+dashboard modules above, and `tests/test_aot_install_qwen35.py`. The quota
+suite also invokes `ananke-admin disk default --collect --json` and restores the
+native archive with the Python oracle.
+
+For scripts, the native quota command is
+`ananke-admin disk default --collect --json`. It uses the saved default
+installation quota and has the same cache-first, archive-second policy as the
+Python `disk --collect`; it is available only for the default installation
+until sandbox registry parity is complete.

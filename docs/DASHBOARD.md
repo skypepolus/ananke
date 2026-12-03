@@ -71,6 +71,10 @@ suspend, `b` disk quota, `v` approvals, `x` show the run command, and `q` quit.
 | `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
 | `install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force] [--json]` | stream a model's weights into `NAME` |
 | `ananke-admin install NAME MODEL [--precision P]... --accept-license ID [--quantizer PATH] [--force] --json` | native job management for Qwen3.8 and MiniLM: streams normalized progress and forwards cancellation |
+| `ananke-admin clone NAME PATH` | native clone of the default installation |
+| `ananke-admin export NAME DEST [--archive]` | native conversation/settings export |
+| `ananke-admin inspect SOURCE --json` | inspect a folder or safe `.tar.gz` export |
+| `ananke-admin import SOURCE NAME PATH` | native verified import into a cloned sandbox |
 | `tui` | the terminal dashboard |
 
 `--home DIR` (or `$ANANKE_HOME`) replaces `~/.ananke`; so does `$MYTH_OF_ER_HOME/.ananke`, and with `MYTH_OF_ER_HOME` set the
@@ -117,7 +121,7 @@ For Qwen3.8 and MiniLM, the native admin starts and observes
 `ananke-aot-install` when it is present and executable; the full Python
 dashboard and Swift window fall back to the Python installer when it is not.
 The experimental native TUI supports these native installs from its model
-prompt. Other models and
+prompt. Clone/export/import use the same native admin path. Other models and
 legacy archive/file-edit operations remain Python-backed.
 
 Approval listing and decisions use the shared C dashboard core through

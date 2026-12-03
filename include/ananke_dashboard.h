@@ -49,6 +49,11 @@ int ananke_dashboard_session_prompt_set(const char *moirai, const char *id,
                                         const char *text, char *error,
                                         size_t error_size);
 
+int ananke_dashboard_clone(const char *home, const char *name,
+                           const char *destination,
+                           const char *source_moirae, const char *source_moirai,
+                           char *error, size_t error_size);
+
 /* Resolve a sandbox by its declared registry name. Unreadable or malformed
  * registration files are skipped as in the Python dashboard. Returns a
  * malloc-owned registered root (native operations reject relative paths when

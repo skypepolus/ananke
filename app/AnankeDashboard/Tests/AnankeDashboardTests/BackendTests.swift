@@ -59,6 +59,9 @@ final class BackendTests: XCTestCase {
         XCTAssertTrue(backend.usesAdmin(["disk", "sandbox", "--collect"]))
         XCTAssertFalse(backend.usesAdmin(["disk", "sandbox", "--json"]))
         XCTAssertTrue(backend.usesAdmin(["attach", "/tmp/sandbox"]))
+        for command in ["clone", "export", "inspect", "import"] {
+            XCTAssertTrue(backend.usesAdmin([command]))
+        }
         XCTAssertFalse(backend.usesAdmin(["install", "default"]))
     }
 

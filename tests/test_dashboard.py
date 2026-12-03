@@ -89,6 +89,23 @@ class RegistryTest(HomeCase):
         self.assertEqual(registry.sandboxes(), [])
         self.assertTrue(path.is_dir())
 
+    def test_native_clone_matches_structure_and_registration(self):
+        make_installation(self.root / "default")
+        (self.root / "default" / "moirae" / "bin").mkdir(exist_ok=True)
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(self.root),
+                           ANANKE_HOME=str(self.root / "home"),
+                           MOIRAE_PATH=str(self.root / "default" / "moirae"),
+                           MOIRAI_PATH=str(self.root / "default" / "moirai"))
+        destination = self.root / "clone"
+        subprocess.run([admin, "clone", "box", destination], env=environment,
+                       capture_output=True, text=True, check=True)
+        self.assertTrue((destination / "moirae" / "session").is_dir())
+        self.assertTrue((destination / "moirai" / "session").is_dir())
+        self.assertTrue((destination / "moirae" / "bin" / "qwen3.5-27b" /
+                         "fp16" / "weights_aot.bin").is_symlink())
+        self.assertEqual(registry.get("box").path, destination)
+
     def test_native_attach_detach_forget_matches_python(self):
         path = self.sandbox_dir()
         registry.write_marker(path, "box", "default")

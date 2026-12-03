@@ -29,9 +29,10 @@ RWKV-7 instead uses the separately documented sparse trie in
 `ananke-approvals`, and the experimental `ananke-tui` under the suite's
 `.moirai/bin`. The Swift window uses `ananke-admin` for settings,
 sandbox lifecycle operations, and gateway/proxy start-stop/log discovery on
-default and named installations. Complete status, process listings, model
-installation, conversations, and archival operations still use the Python
-dashboard. The Python-free `ananke-tui` is
+default and named installations. Complete status and process listings still
+use the Python dashboard for some Swift flows. Model installation,
+conversations, clone/export/import, and archive management have native paths.
+The Python-free `ananke-tui` is
 currently a separate view that lists registered sandboxes and routes supported
 operations by name; see
 [`docs/DASHBOARD.md`](docs/DASHBOARD.md) for its exact limits.

@@ -930,6 +930,34 @@ static int dashboard_main(Dashboard *state) {
                     command_action(state, args, message, 0);
                 }
             }
+        } else if (key == 'c') {
+            char name[65], path[PATH_MAX];
+            if (prompt_line(" Sandbox name: ", name, sizeof name) &&
+                prompt_line(" Destination absolute path: ", path, sizeof path)) {
+                const char *const args[] = {"clone", name, path, NULL};
+                command_action(state, args, "cloning...", 0);
+            }
+        } else if (key == 'o') {
+            char name[65], path[PATH_MAX], archive[8];
+            if (dashboard_name(state, name) &&
+                prompt_line(" Export destination: ", path, sizeof path) &&
+                prompt_line(" Archive (yes/no): ", archive, sizeof archive)) {
+                if (!strcmp(archive, "no")) {
+                    const char *const args[] = {"export", name, path, NULL};
+                    command_action(state, args, "exporting...", 0);
+                } else {
+                    const char *const args[] = {"export", name, path, "--archive", NULL};
+                    command_action(state, args, "exporting archive...", 0);
+                }
+            }
+        } else if (key == 'l') {
+            char source[PATH_MAX], name[65], path[PATH_MAX];
+            if (prompt_line(" Export source: ", source, sizeof source) &&
+                prompt_line(" New sandbox name: ", name, sizeof name) &&
+                prompt_line(" Destination absolute path: ", path, sizeof path)) {
+                const char *const args[] = {"import", source, name, path, NULL};
+                command_action(state, args, "importing...", 0);
+            }
         } else if (key != KEY_RESIZE) {
             snprintf(state->message, sizeof state->message, "This operation is not yet available in the native dashboard");
         }

@@ -94,7 +94,7 @@ static void test_terminal(int editor_fails) {
             if (n > 0) { used += (size_t)n; output[used] = '\0'; }
         }
         if (!sent && strstr(output, "Ananke native dashboard")) {
-            assert(write(master, "junpsqncq", 9) == 9);
+            assert(write(master, "junpsqn?q", 9) == 9);
             sent = 1;
         }
         pid_t result = waitpid(child, &status, WNOHANG);

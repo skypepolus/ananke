@@ -32,6 +32,7 @@
 
 #include "ananke_dashboard.h"
 #include "json.h"
+#include "transfer.h"
 #include "disk.h"
 
 #ifndef PATH_MAX
@@ -3463,6 +3464,10 @@ static void admin_usage(void) {
           "  disk NAME --quota GIB|off\n", stderr);
     fputs("  sessions NAME --json [--limit N]\n"
           "  session-prompt NAME ID get|set|clear [--text TEXT|--file PATH]\n", stderr);
+    fputs("  clone NAME PATH\n"
+          "  export NAME DEST [--archive|--no-conversations|--no-settings]\n"
+          "  inspect SOURCE --json\n"
+          "  import SOURCE NAME PATH\n", stderr);
     admin_model_usage();
 }
 
@@ -3577,6 +3582,8 @@ int main(int argc, char **argv) {
     AdminPaths paths;
     int proxy_port = -1, lines = 40, index = 1, result = 1;
     bool force = false, json = false, no_processes = false, collect = false;
+    bool list_archives = false;
+    const char *restore_id = NULL;
     if (index < argc && strcmp(argv[index], "--home") == 0 && index + 1 < argc) {
         home = argv[index + 1];
         index += 2;
@@ -3586,6 +3593,62 @@ int main(int argc, char **argv) {
         return 2;
     }
     command = argv[index++];
+    if (strcmp(command, "clone") == 0) {
+        if (argc - index != 2) { admin_error("clone requires NAME and PATH"); return 2; }
+        AdminPaths default_paths;
+        char clone_error[512] = "";
+        const char *clone_name = argv[index], *clone_path = argv[index + 1];
+        if (!admin_paths_init(&default_paths, home, "default")) return 2;
+        result = ananke_dashboard_clone(default_paths.ananke, clone_name, clone_path,
+                                        default_paths.moirae, default_paths.moirai,
+                                        clone_error, sizeof clone_error);
+        if (result) admin_error("%s", clone_error);
+        else printf("{\"destination\":\"%s\",\"name\":\"%s\"}\n", clone_path, clone_name);
+        admin_paths_free(&default_paths);
+        return result ? 1 : 0;
+    }
+    if (strcmp(command, "export") == 0) {
+        if (argc - index < 2) { admin_error("export requires NAME and DEST"); return 2; }
+        name = argv[index++];
+        const char *destination = argv[index++];
+        bool archive = false, export_conversations = true, export_settings = true;
+        for (; index < argc; ++index) {
+            if (!strcmp(argv[index], "--archive")) archive = true;
+            else if (!strcmp(argv[index], "--no-conversations")) export_conversations = false;
+            else if (!strcmp(argv[index], "--no-settings")) export_settings = false;
+            else { admin_error("invalid export option %s", argv[index]); return 2; }
+        }
+        char error[512];
+        if (!admin_paths_init(&paths, home, name)) { admin_paths_free(&paths); return 2; }
+        result = ananke_dashboard_export(paths.ananke, name, paths.moirae, paths.moirai,
+                                         destination, archive, export_conversations,
+                                         export_settings, error, sizeof error);
+        if (result) admin_error("%s", error);
+        admin_paths_free(&paths);
+        return result ? 1 : 0;
+    }
+    if (strcmp(command, "inspect") == 0) {
+        if (argc - index < 1) { admin_error("inspect requires SOURCE"); return 2; }
+        char error[512], *reply = NULL;
+        if (!admin_paths_init(&paths, home, "default")) return 2;
+        result = ananke_dashboard_inspect_export(argv[index], paths.moirae, &reply,
+                                                error, sizeof error);
+        if (result) admin_error("%s", error); else fputs(reply, stdout);
+        free(reply); admin_paths_free(&paths);
+        return result ? 1 : 0;
+    }
+    if (strcmp(command, "import") == 0) {
+        if (argc - index < 3) { admin_error("import requires SOURCE NAME PATH"); return 2; }
+        const char *source = argv[index], *import_name = argv[index + 1], *path = argv[index + 2];
+        char error[512], *reply = NULL;
+        if (!admin_paths_init(&paths, home, "default")) return 2;
+        result = ananke_dashboard_import(paths.ananke, import_name, path, source,
+                                         paths.moirae, paths.moirai, &reply,
+                                         error, sizeof error);
+        if (result) admin_error("%s", error); else fputs(reply, stdout);
+        free(reply); admin_paths_free(&paths);
+        return result ? 1 : 0;
+    }
     if (strcmp(command, "approvals") == 0)
         return admin_approvals_command(argc - index, argv + index);
     if (strcmp(command, "prompt") == 0)
@@ -3705,6 +3768,11 @@ int main(int argc, char **argv) {
             no_processes = true;
         else if (strcmp(argv[index], "--collect") == 0 && strcmp(command, "disk") == 0)
             collect = true;
+        else if (strcmp(argv[index], "--archives") == 0 && strcmp(command, "disk") == 0)
+            list_archives = true;
+        else if (strcmp(argv[index], "--restore") == 0 && index + 1 < argc &&
+                 strcmp(command, "disk") == 0)
+            restore_id = argv[++index];
         else if (strcmp(argv[index], "--quota") == 0 && index + 1 < argc &&
                  strcmp(command, "disk") == 0)
             setting_value = argv[++index];
@@ -3772,7 +3840,34 @@ int main(int argc, char **argv) {
     } else if (strcmp(command, "settings") == 0) {
         result = admin_settings_json(&paths);
     } else if (strcmp(command, "disk") == 0) {
-        if (setting_value) {
+        if (restore_id) {
+            char *reply = NULL, error[512];
+            result = ananke_dashboard_restore(paths.ananke, paths.name, restore_id,
+                                              paths.moirae, paths.moirai, &reply,
+                                              error, sizeof error);
+            if (result) admin_error("%s", error); else fputs(reply, stdout);
+            free(reply);
+        } else if (list_archives) {
+            char *directory = admin_format("%s/archive/%s", paths.ananke, paths.name);
+            DIR *entries = directory ? opendir(directory) : NULL;
+            struct dirent *entry;
+            bool first = true;
+            putchar('[');
+            if (entries) while ((entry = readdir(entries))) {
+                char id[17];
+                if (strlen(entry->d_name) != 23 ||
+                    strcmp(entry->d_name + 16, ".tar.gz")) continue;
+                memcpy(id, entry->d_name, 16); id[16] = '\0';
+                if (!admin_hex_session_name(id)) continue;
+                if (!first) putchar(',');
+                first = false;
+                printf("{\"id\":\"%s\"}", id);
+            }
+            if (entries) closedir(entries);
+            free(directory);
+            puts("]");
+            result = 0;
+        } else if (setting_value) {
             if (!strcmp(setting_value, "off")) setting_value = "0";
             result = admin_settings_mutation(&paths, "disk", setting_value, NULL, false);
         } else if (!collect) {

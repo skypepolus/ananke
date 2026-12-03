@@ -241,6 +241,22 @@ class RestoreTests(DiskCase):
 
 
 class SettingAndCommandTests(DiskCase):
+    def test_native_restore_accepts_python_archive(self):
+        self.group("0000000000000001", 2, 30, "00000000000000E1")
+        disk.collect("default", 1, self.moirai, self.moirae, now=self.now)
+        original = disk.archives("default")[0]
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(self.root),
+                           ANANKE_HOME=str(self.root / "home"),
+                           MOIRAE_PATH=str(self.moirae), MOIRAI_PATH=str(self.moirai))
+        completed = subprocess.run([admin, "disk", "default", "--restore",
+                                    "0000000000000001"], env=environment,
+                                   capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(completed.stdout)["id"], "0000000000000001")
+        self.assertTrue((self.moirai / "session" / "0000000000000001" /
+                         "conversation.json").is_file())
+        self.assertFalse(Path(original["file"]).exists())
+
     def test_native_collection_writes_an_archive_python_can_restore(self):
         self.group("0000000000000001", 2, 30, "00000000000000E1")
         (self.moirae / "session" / "00000000000000E1" / 'odd"name.txt').write_text("quoted")

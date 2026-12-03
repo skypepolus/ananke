@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tarfile
 import unittest
@@ -33,6 +34,58 @@ class TransferCase(HomeCase):
 
 
 class ExportTest(TransferCase):
+    def test_native_clone_export_and_inspect_folder(self):
+        conversation(self.moirai, ONE, title="Native")
+        settings.set_prompt("default", "Native prompt")
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(self.home),
+                           ANANKE_HOME=str(self.home / ".ananke"))
+        destination = self.root / "native-export"
+        completed = subprocess.run([admin, "export", "default", destination],
+                                   env=environment, capture_output=True, text=True, check=True)
+        self.assertTrue(json.loads(completed.stdout)["archive"] is False)
+        inspected = subprocess.run([admin, "inspect", destination, "--json"],
+                                   env=environment, capture_output=True, text=True, check=True)
+        manifest = json.loads(inspected.stdout)
+        self.assertEqual(manifest["source"], "default")
+        self.assertIn("conversation.json", json.dumps(manifest))
+        python_info = api.inspect_export(destination, self.home)
+        self.assertEqual(python_info["source"], "default")
+
+    def test_native_folder_import(self):
+        conversation(self.moirai, ONE, title="Native")
+        settings.set_prompt("default", "Native prompt")
+        self.export()
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(self.home),
+                           ANANKE_HOME=str(self.root / "home"),
+                           MOIRAE_PATH=str(self.home / ".moirae"),
+                           MOIRAI_PATH=str(self.home / ".moirai"))
+        completed = subprocess.run([admin, "import", self.root / "bundle",
+                                    "native-import", self.root / "native-import"],
+                                   env=environment, capture_output=True, text=True,
+                                   check=True)
+        self.assertEqual(json.loads(completed.stdout)["name"], "native-import")
+        self.assertTrue((self.root / "native-import" / "moirai" / "session" /
+                         ONE / "conversation.json").is_file())
+        self.assertEqual(settings.get_prompt("native-import"), "Native prompt")
+
+    def test_native_archive_inspect_and_import(self):
+        conversation(self.moirai, ONE)
+        self.export("archive", archive=True)
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(self.home),
+                           ANANKE_HOME=str(self.root / "home"),
+                           MOIRAE_PATH=str(self.home / ".moirae"),
+                           MOIRAI_PATH=str(self.home / ".moirai"))
+        archive = self.root / "archive.tar.gz"
+        inspected = subprocess.run([admin, "inspect", archive, "--json"], env=environment,
+                                   capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(inspected.stdout)["source"], "default")
+        imported = subprocess.run([admin, "import", archive, "archive-import",
+                                   self.root / "archive-import"], env=environment,
+                                  capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(imported.stdout)["name"], "archive-import")
     def test_exports_the_clean_conversations_and_the_settings(self):
         conversation(self.moirai, ONE, title="First")
         conversation(self.moirai, TWO, status="active")

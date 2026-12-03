@@ -76,6 +76,9 @@ struct Backend {
         if command == "attach" {
             return true
         }
+        if ["clone", "export", "inspect", "import"].contains(command) {
+            return true
+        }
         if command == "disk" {
             return arguments.contains("--quota") || arguments.contains("--collect")
         }

@@ -27,8 +27,10 @@
 #include <stdint.h>
 #include <time.h>
 #include <unistd.h>
+#include <poll.h>
 
 #include "ananke_dashboard.h"
+#include "json.h"
 #include "disk.h"
 
 #ifndef PATH_MAX
@@ -1063,6 +1065,286 @@ static int admin_session_prompt_command(const AdminPaths *paths, int action_coun
     if (changed) puts("system prompt changed");
     else puts("system prompt unchanged");
     return 0;
+}
+
+typedef struct {
+    char phase[32], message[512], label[512], error[1024];
+    char phases[16][32];
+    size_t phase_count, current_phase;
+    unsigned long long current, total;
+    double seconds, started, elapsed;
+    bool finished, cancelled;
+} AdminInstallState;
+
+static volatile sig_atomic_t admin_install_cancelled;
+
+static void admin_install_signal(int signal_number) {
+    (void)signal_number;
+    admin_install_cancelled = 1;
+}
+
+static double admin_monotonic(void) {
+    struct timespec value;
+    clock_gettime(CLOCK_MONOTONIC, &value);
+    return (double)value.tv_sec + (double)value.tv_nsec / 1000000000.0;
+}
+
+static const char *admin_phase_name(const char *phase) {
+    if (!strcmp(phase, "metadata")) return "downloading metadata";
+    if (!strcmp(phase, "vocabulary")) return "converting the vocabulary";
+    if (!strcmp(phase, "weights")) return "streaming FP16 weights";
+    if (!strcmp(phase, "vision")) return "streaming the vision tower";
+    if (!strcmp(phase, "quantize")) return "making Q4_K_M";
+    if (!strcmp(phase, "finish")) return "finishing";
+    return phase;
+}
+
+static double admin_phase_share(const char *phase) {
+    if (!strcmp(phase, "metadata") || !strcmp(phase, "vocabulary")) return 1;
+    if (!strcmp(phase, "weights")) return 70;
+    if (!strcmp(phase, "vision")) return 3;
+    if (!strcmp(phase, "quantize")) return 25;
+    return 1;
+}
+
+static void admin_install_state_json(AdminInstallState *state) {
+    AdminBuffer output = {0};
+    char number[64];
+    double before = 0, share = 0, total_shares = 0;
+    for (size_t i = 0; i < state->phase_count; ++i) {
+        double weight = admin_phase_share(state->phases[i]);
+        if (i < state->current_phase) before += weight;
+        total_shares += weight;
+        if (i == state->current_phase) share = weight;
+    }
+    double fraction = state->total ? (double)state->current / (double)state->total : 0;
+    if (fraction > 1) fraction = 1;
+    double overall = state->finished ? 1 : total_shares ?
+                    (before + share * fraction) / total_shares : 0;
+    admin_buffer_string(&output, "{\"phase\":");
+    admin_json_string(&output, state->phase);
+    admin_buffer_string(&output, ",\"phase_name\":");
+    admin_json_string(&output, admin_phase_name(state->phase));
+    admin_buffer_string(&output, ",\"step\":");
+    snprintf(number, sizeof number, "%lu", (unsigned long)(state->phase_count ? state->current_phase + 1 : 0));
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"steps\":");
+    snprintf(number, sizeof number, "%lu", (unsigned long)state->phase_count);
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"message\":");
+    admin_json_string(&output, state->message);
+    admin_buffer_string(&output, ",\"label\":");
+    admin_json_string(&output, state->label);
+    admin_buffer_string(&output, ",\"current\":");
+    snprintf(number, sizeof number, "%llu", state->current);
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"total\":");
+    snprintf(number, sizeof number, "%llu", state->total);
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"fraction\":");
+    snprintf(number, sizeof number, "%.9f", fraction);
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"overall\":");
+    snprintf(number, sizeof number, "%.9f", overall);
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"seconds\":");
+    snprintf(number, sizeof number, "%.9f", state->seconds);
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"elapsed\":");
+    snprintf(number, sizeof number, "%.9f", admin_monotonic() - state->started);
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"error\":");
+    admin_json_string(&output, state->error);
+    admin_buffer_string(&output, ",\"finished\":");
+    admin_buffer_string(&output, state->finished ? "true" : "false");
+    admin_buffer_string(&output, ",\"cancelled\":");
+    admin_buffer_string(&output, state->cancelled ? "true" : "false");
+    admin_buffer_string(&output, "}\n");
+    fputs(output.text, stdout);
+    fflush(stdout);
+    admin_buffer_free(&output);
+}
+
+static void admin_install_event(AdminInstallState *state, const char *line) {
+    JVal *value = json_parse(line, strlen(line));
+    const char *event = json_str(json_get(value, "event"));
+    if (!event) { json_free(value); return; }
+    if (!strcmp(event, "plan")) {
+        const JVal *phases = json_get(value, "phases");
+        state->phase_count = 0;
+        if (phases && phases->type == J_ARR) for (size_t i = 0; i < phases->count &&
+                                                state->phase_count < 16; ++i) {
+            const char *phase = json_str(phases->items[i]);
+            if (phase) snprintf(state->phases[state->phase_count++], sizeof state->phases[0], "%s", phase);
+        }
+    } else if (!strcmp(event, "phase")) {
+        const char *phase = json_str(json_get(value, "phase"));
+        const char *message = json_str(json_get(value, "message"));
+        if (phase) {
+            snprintf(state->phase, sizeof state->phase, "%s", phase);
+            for (size_t i = 0; i < state->phase_count; ++i)
+                if (!strcmp(state->phases[i], phase)) state->current_phase = i;
+        }
+        snprintf(state->message, sizeof state->message, "%s", message ? message : "");
+        state->current = state->total = 0;
+        state->label[0] = '\0';
+    } else if (!strcmp(event, "progress")) {
+        const char *label = json_str(json_get(value, "label"));
+        const JVal *current = json_get(value, "current"), *total = json_get(value, "total");
+        snprintf(state->label, sizeof state->label, "%s", label ? label : "");
+        state->current = current && current->type == J_NUM ? (unsigned long long)current->num : 0;
+        state->total = total && total->type == J_NUM ? (unsigned long long)total->num : 0;
+    } else if (!strcmp(event, "heartbeat")) {
+        const JVal *seconds = json_get(value, "seconds");
+        state->seconds = seconds && seconds->type == J_NUM ? seconds->num : 0;
+    } else if (!strcmp(event, "error")) {
+        const char *message = json_str(json_get(value, "message"));
+        snprintf(state->error, sizeof state->error, "%s", message ? message : "installation failed");
+    } else if (!strcmp(event, "done")) state->finished = true;
+    json_free(value);
+    admin_install_state_json(state);
+}
+
+static bool admin_install_complete_line(char **pending, size_t *used, size_t *capacity,
+                                        AdminInstallState *state) {
+    char *newline;
+    while ((newline = memchr(*pending, '\n', *used))) {
+        *newline = '\0';
+        admin_install_event(state, *pending);
+        size_t consumed = (size_t)(newline - *pending) + 1;
+        memmove(*pending, newline + 1, *used - consumed);
+        *used -= consumed;
+    }
+    (void)capacity;
+    return true;
+}
+
+static int admin_install(const AdminPaths *paths, const char *model,
+                         const char *accept, char *const precisions[], size_t precision_count,
+                         const char *quantizer, bool force) {
+    char *installer = admin_format("%s/bin/ananke-aot-install", paths->moirai);
+    char *arguments[32];
+    size_t argc = 0;
+    int out_pipe[2], err_pipe[2], status = 0, spawn_error;
+    pid_t child;
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
+    AdminInstallState state = {0};
+    char stdout_pending[65536] = "", stderr_pending[65536] = "", error_last[1024] = "";
+    size_t stdout_used = 0, stderr_used = 0;
+    if (!installer || !admin_executable(installer)) {
+        admin_error("native installer is not installed under %s/bin", paths->moirai);
+        free(installer);
+        return 1;
+    }
+    if (strcmp(model, "qwen3.8-27b") && strcmp(model, "all-MiniLM-L6-v2")) {
+        admin_error("the native installer supports only qwen3.8-27b and all-MiniLM-L6-v2");
+        free(installer);
+        return 2;
+    }
+    const char *license = !strcmp(model, "qwen3.8-27b") ? "apache-2.0" : "apache-2.0";
+    if (!accept || strcmp(accept, license)) {
+        admin_error("the %s license of %s has not been accepted", license, model);
+        free(installer);
+        return 2;
+    }
+    arguments[argc++] = installer;
+    arguments[argc++] = (char *)model;
+    arguments[argc++] = "--prefix";
+    arguments[argc++] = paths->moirae;
+    arguments[argc++] = "--accept-license";
+    arguments[argc++] = (char *)license;
+    arguments[argc++] = "--progress-json";
+    for (size_t i = 0; i < precision_count && argc < 28; ++i) {
+        arguments[argc++] = "--precision";
+        arguments[argc++] = precisions[i];
+    }
+    if (quantizer && argc < 30) {
+        arguments[argc++] = "--quantizer";
+        arguments[argc++] = (char *)quantizer;
+    }
+    if (force && argc < 31) arguments[argc++] = "--force";
+    arguments[argc] = NULL;
+    if (pipe(out_pipe) || pipe(err_pipe)) {
+        admin_error("cannot open installer pipes");
+        free(installer);
+        return 1;
+    }
+    spawn_error = posix_spawn_file_actions_init(&actions);
+    if (!spawn_error) spawn_error = posix_spawnattr_init(&attributes);
+    if (!spawn_error) spawn_error = posix_spawn_file_actions_addclose(&actions, out_pipe[0]);
+    if (!spawn_error) spawn_error = posix_spawn_file_actions_addclose(&actions, err_pipe[0]);
+    if (!spawn_error) spawn_error = posix_spawn_file_actions_adddup2(&actions, out_pipe[1], STDOUT_FILENO);
+    if (!spawn_error) spawn_error = posix_spawn_file_actions_adddup2(&actions, err_pipe[1], STDERR_FILENO);
+    if (!spawn_error) spawn_error = posix_spawn_file_actions_addclose(&actions, out_pipe[1]);
+    if (!spawn_error) spawn_error = posix_spawn_file_actions_addclose(&actions, err_pipe[1]);
+    if (!spawn_error) spawn_error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    if (!spawn_error) spawn_error = posix_spawnattr_setpgroup(&attributes, 0);
+    if (!spawn_error) spawn_error = posix_spawn(&child, installer, &actions, &attributes, arguments, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    close(out_pipe[1]); close(err_pipe[1]);
+    if (spawn_error) {
+        close(out_pipe[0]); close(err_pipe[0]); free(installer);
+        admin_error("cannot start installer: %s", strerror(spawn_error));
+        return 1;
+    }
+    state.started = admin_monotonic();
+    admin_install_cancelled = 0;
+    signal(SIGINT, admin_install_signal);
+    signal(SIGTERM, admin_install_signal);
+    int out_open = 1, err_open = 1;
+    while (out_open || err_open) {
+        if (admin_install_cancelled) {
+            state.cancelled = true;
+            kill(-child, SIGTERM);
+        }
+        struct pollfd descriptors[] = {{out_pipe[0], out_open ? POLLIN : 0, 0},
+                                       {err_pipe[0], err_open ? POLLIN : 0, 0}};
+        int ready = poll(descriptors, 2, 100);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0) break;
+        if (ready > 0 && descriptors[0].revents) {
+            ssize_t count = read(out_pipe[0], stdout_pending + stdout_used,
+                                 sizeof stdout_pending - stdout_used - 1);
+            if (count > 0) {
+                stdout_used += (size_t)count;
+                stdout_pending[stdout_used] = '\0';
+                char *pending = stdout_pending;
+                size_t capacity = sizeof stdout_pending;
+                admin_install_complete_line(&pending, &stdout_used, &capacity, &state);
+            } else { out_open = 0; close(out_pipe[0]); }
+        }
+        if (ready > 0 && descriptors[1].revents) {
+            ssize_t count = read(err_pipe[0], stderr_pending + stderr_used,
+                                 sizeof stderr_pending - stderr_used - 1);
+            if (count > 0) {
+                stderr_used += (size_t)count;
+                char *newline;
+                while ((newline = memchr(stderr_pending, '\n', stderr_used))) {
+                    *newline = '\0';
+                    snprintf(error_last, sizeof error_last, "%s", stderr_pending);
+                    size_t consumed = (size_t)(newline - stderr_pending) + 1;
+                    memmove(stderr_pending, newline + 1, stderr_used - consumed);
+                    stderr_used -= consumed;
+                }
+            } else { err_open = 0; close(err_pipe[0]); }
+        }
+    }
+    if (waitpid(child, &status, 0) != child) status = -1;
+    if (stderr_used) snprintf(error_last, sizeof error_last, "%.*s",
+                              (int)stderr_used, stderr_pending);
+    if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+        if (admin_install_cancelled) state.cancelled = true;
+        if (!state.cancelled && !*state.error)
+            snprintf(state.error, sizeof state.error, "the installer exited with status %d%s",
+                     WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+                     *error_last ? error_last : "");
+    } else state.finished = true;
+    admin_install_state_json(&state);
+    free(installer);
+    if (state.cancelled) return 130;
+    return state.error[0] ? 1 : 0;
 }
 
 static void admin_now(char text[32]) {
@@ -3039,6 +3321,9 @@ static int admin_approvals_command(int argc, char **argv) {
 int main(int argc, char **argv) {
     const char *home = NULL, *command, *name = NULL, *model = NULL;
     const char *setting_value = NULL, *servers[16] = {0};
+    const char *accept = NULL, *quantizer = NULL;
+    char *install_precisions[8] = {0};
+    size_t install_precision_count = 0;
     size_t server_count = 0;
     AdminPaths paths;
     int proxy_port = -1, lines = 40, index = 1, result = 1;
@@ -3056,6 +3341,26 @@ int main(int argc, char **argv) {
         return admin_approvals_command(argc - index, argv + index);
     if (strcmp(command, "prompt") == 0)
         return admin_prompt_command(home, argc - index, argv + index);
+    if (strcmp(command, "install") == 0) {
+        if (argc - index < 2) { admin_error("install requires NAME and MODEL"); return 2; }
+        name = argv[index++];
+        model = argv[index++];
+        for (; index < argc; ++index) {
+            if (!strcmp(argv[index], "--accept-license") && index + 1 < argc) accept = argv[++index];
+            else if (!strcmp(argv[index], "--precision") && index + 1 < argc &&
+                     install_precision_count < 8) install_precisions[install_precision_count++] = argv[++index];
+            else if (!strcmp(argv[index], "--quantizer") && index + 1 < argc) quantizer = argv[++index];
+            else if (!strcmp(argv[index], "--force")) force = true;
+            else if (!strcmp(argv[index], "--json")) json = true;
+            else { admin_error("invalid install option %s", argv[index]); return 2; }
+        }
+        if (!json) { admin_error("install requires --json in the native command"); return 2; }
+        if (!admin_paths_init(&paths, home, name)) { admin_paths_free(&paths); return 2; }
+        result = admin_install(&paths, model, accept, install_precisions, install_precision_count,
+                               quantizer, force);
+        admin_paths_free(&paths);
+        return result;
+    }
     if (strcmp(command, "sessions") == 0) {
         if (argc - index < 1) { admin_error("sessions requires NAME"); return 2; }
         name = argv[index++];

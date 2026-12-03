@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <locale.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,10 @@ typedef struct {
     int conversations_view;
     size_t conversation;
     char *conversations;
+    pid_t install_pid;
+    int install_out, install_err;
+    char install_model[128], install_error[1024], install_pending[16384];
+    size_t install_used;
 } Dashboard;
 
 static const char *member_string(const JVal *value, const char *name);
@@ -329,7 +334,7 @@ static void draw(const Dashboard *state) {
     snprintf(text, sizeof text, " %s", state->message);
     line(rows - 3, columns - 1, text);
     line(rows - 2, columns - 1,
-         " a attach d detach f forget u start h stop p prompt m mcp t display z idle b quota w proxy v approvals q quit");
+         " n install x cancel  a attach d detach f forget u start h stop p prompt s conversations m mcp v approvals q quit");
     snprintf(text, sizeof text, " auto-refresh %s, interval %d s", state->auto_refresh ? "on" : "off", state->interval);
     line(rows - 1, columns - 1, text);
     refresh();
@@ -368,6 +373,115 @@ static int prompt_line(const char *question, char *answer, size_t size) {
     noecho();
     curs_set(0);
     return !cancelled;
+}
+
+static int start_install(Dashboard *state, const char *model, const char *precision) {
+    char name[65], *args[16], admin_args[4096] = "";
+    int pipes_out[2], pipes_err[2];
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
+    if (!dashboard_name(state, name) || state->install_pid > 0) return 0;
+    size_t argc = 0;
+    args[argc++] = (char *)state->admin;
+    if (state->home) {
+        args[argc++] = "--home";
+        args[argc++] = (char *)state->home;
+    }
+    args[argc++] = "install";
+    args[argc++] = name;
+    args[argc++] = (char *)model;
+    if (*precision) {
+        args[argc++] = "--precision";
+        args[argc++] = (char *)precision;
+    }
+    args[argc++] = "--accept-license";
+    args[argc++] = "apache-2.0";
+    args[argc++] = "--json";
+    args[argc] = NULL;
+    if (pipe(pipes_out) || pipe(pipes_err)) {
+        snprintf(state->message, sizeof state->message, "cannot open installer pipes");
+        return 0;
+    }
+    int error = posix_spawn_file_actions_init(&actions);
+    if (!error) error = posix_spawnattr_init(&attributes);
+    if (!error) error = posix_spawn_file_actions_addclose(&actions, pipes_out[0]);
+    if (!error) error = posix_spawn_file_actions_addclose(&actions, pipes_err[0]);
+    if (!error) error = posix_spawn_file_actions_adddup2(&actions, pipes_out[1], STDOUT_FILENO);
+    if (!error) error = posix_spawn_file_actions_adddup2(&actions, pipes_err[1], STDERR_FILENO);
+    if (!error) error = posix_spawn_file_actions_addclose(&actions, pipes_out[1]);
+    if (!error) error = posix_spawn_file_actions_addclose(&actions, pipes_err[1]);
+    if (!error) error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    if (!error) error = posix_spawnattr_setpgroup(&attributes, 0);
+    if (!error) error = posix_spawnp(&state->install_pid, state->admin, &actions, &attributes,
+                                     args, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+    close(pipes_out[1]);
+    close(pipes_err[1]);
+    if (error) {
+        close(pipes_out[0]); close(pipes_err[0]);
+        state->install_pid = 0;
+        snprintf(state->message, sizeof state->message, "cannot start installer: %s", strerror(error));
+        return 0;
+    }
+    state->install_out = pipes_out[0];
+    state->install_err = pipes_err[0];
+    fcntl(state->install_out, F_SETFL, fcntl(state->install_out, F_GETFL) | O_NONBLOCK);
+    fcntl(state->install_err, F_SETFL, fcntl(state->install_err, F_GETFL) | O_NONBLOCK);
+    state->install_used = 0;
+    state->install_error[0] = '\0';
+    snprintf(state->install_model, sizeof state->install_model, "%s", model);
+    snprintf(state->message, sizeof state->message, "installing %s into %s", model, name);
+    (void)admin_args;
+    return 1;
+}
+
+static void poll_install(Dashboard *state) {
+    char block[4096];
+    if (state->install_pid <= 0) return;
+    ssize_t count;
+    while ((count = read(state->install_err, block, sizeof block - 1)) > 0) {
+        block[count] = '\0';
+        snprintf(state->install_error, sizeof state->install_error, "%.*s",
+                 (int)count, block);
+    }
+    while ((count = read(state->install_out, block, sizeof block)) > 0) {
+        size_t copy = (size_t)count < sizeof state->install_pending - state->install_used - 1 ?
+                      (size_t)count : sizeof state->install_pending - state->install_used - 1;
+        memcpy(state->install_pending + state->install_used, block, copy);
+        state->install_used += copy;
+        state->install_pending[state->install_used] = '\0';
+        char *line;
+        while ((line = memchr(state->install_pending, '\n', state->install_used))) {
+            *line = '\0';
+            JVal *value = json_parse(state->install_pending, strlen(state->install_pending));
+            const JVal *overall = json_get(value, "overall");
+            const char *phase = json_str(json_get(value, "phase_name"));
+            const char *error = json_str(json_get(value, "error"));
+            if (overall && overall->type == J_NUM)
+                snprintf(state->message, sizeof state->message, "installing %s: %.0f%% %s%s%s",
+                         state->install_model, overall->num * 100, phase ? phase : "",
+                         error && *error ? " - " : "", error ? error : "");
+            json_free(value);
+            size_t consumed = (size_t)(line - state->install_pending) + 1;
+            memmove(state->install_pending, line + 1, state->install_used - consumed);
+            state->install_used -= consumed;
+        }
+    }
+    int status;
+    pid_t ended = waitpid(state->install_pid, &status, WNOHANG);
+    if (ended == state->install_pid) {
+        close(state->install_out);
+        close(state->install_err);
+        state->install_pid = 0;
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+            snprintf(state->message, sizeof state->message, "installed %s", state->install_model);
+        else if (WIFEXITED(status) && WEXITSTATUS(status) == 130)
+            snprintf(state->message, sizeof state->message, "install cancelled");
+        else
+            snprintf(state->message, sizeof state->message, "install failed: %s",
+                     *state->install_error ? state->install_error : "installer exited");
+    }
 }
 
 static void command_action(Dashboard *state, const char *const *command, const char *pending, int start) {
@@ -639,6 +753,7 @@ static int dashboard_main(Dashboard *state) {
     curs_set(0);
     for (;;) {
         draw(state);
+        poll_install(state);
         timeout(state->auto_refresh ? state->interval * 1000 : -1);
         int key = getch();
         if (state->conversations_view) {
@@ -690,6 +805,14 @@ static int dashboard_main(Dashboard *state) {
             edit_prompt(state);
         } else if (key == 's') {
             if (refresh_conversations(state)) state->conversations_view = 1;
+        } else if (key == 'n') {
+            char model[128], precision[32];
+            if (prompt_line(" Model (qwen3.8-27b or all-MiniLM-L6-v2): ", model, sizeof model) &&
+                prompt_line(" Precision (empty uses installer default): ", precision, sizeof precision))
+                start_install(state, model, precision);
+        } else if (key == 'x' && state->install_pid > 0) {
+            kill(-state->install_pid, SIGTERM);
+            snprintf(state->message, sizeof state->message, "cancelling %s...", state->install_model);
         } else if (key == 'd' || key == 'f') {
             char name[65] = "", question[256];
             if (dashboard_name(state, name)) {

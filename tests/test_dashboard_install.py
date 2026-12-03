@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -66,6 +67,74 @@ class JobTest(unittest.TestCase):
         self.assertEqual(state["overall"], 1.0)
         self.assertEqual(install.describe(state), "done")
         self.assertEqual(state["seconds"], 4)
+
+    def test_native_admin_job_streams_progress_and_cancels_cleanly(self):
+        root = Path(self.directory.name)
+        moirai = root / ".moirai"
+        moirae = root / ".moirae"
+        installer = moirai / "bin" / "ananke-aot-install"
+        installer.parent.mkdir(parents=True)
+        installer.write_text('''#!/usr/bin/env python3
+import json, os, signal, sys, time
+marker = os.environ["INSTALL_MARKER"]
+def emit(**event):
+    print(json.dumps(event), flush=True)
+def stopped(number, frame):
+    open(marker, "w").write("cleaned")
+    raise SystemExit(143)
+signal.signal(signal.SIGTERM, stopped)
+emit(event="plan", phases=["metadata", "weights"])
+emit(event="phase", phase="weights", message="Streaming")
+emit(event="progress", label="tensor 1", current=1, total=2)
+open(marker + ".started", "w").write("1")
+time.sleep(60)
+''')
+        installer.chmod(0o755)
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(root), MOIRAE_PATH=str(moirae),
+                           MOIRAI_PATH=str(moirai), INSTALL_MARKER=self.marker,
+                           INSTALL_MODE="hang")
+        process = subprocess.Popen([admin, "install", "default", "qwen3.8-27b",
+                                    "--accept-license", "apache-2.0", "--json"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, env=environment, start_new_session=True)
+        states = []
+        deadline = time.time() + 20
+        while not os.path.exists(self.marker + ".started") and time.time() < deadline:
+            time.sleep(0.05)
+        if process.poll() is not None:
+            out, err = process.communicate()
+            self.fail("native installer exited %d: stdout=%r stderr=%r" %
+                      (process.returncode, out, err))
+        self.assertTrue(os.path.exists(self.marker + ".started"))
+        os.killpg(process.pid, signal.SIGTERM)
+        out, err = process.communicate(timeout=20)
+        states += [json.loads(line) for line in out.splitlines() if line]
+        self.assertEqual(process.returncode, 130)
+        self.assertTrue(states[-1]["cancelled"])
+        self.assertEqual(Path(self.marker).read_text(), "cleaned")
+
+    def test_native_admin_job_completes_with_final_json_state(self):
+        root = Path(self.directory.name)
+        moirai, moirae = root / ".moirai", root / ".moirae"
+        installer = moirai / "bin" / "ananke-aot-install"
+        installer.parent.mkdir(parents=True)
+        installer.write_text('''#!/bin/sh
+printf '%s\\n' '{"event":"plan","phases":["metadata","finish"]}'
+printf '%s\\n' '{"event":"phase","phase":"finish","message":"Finishing"}'
+printf '%s\\n' '{"event":"done"}'
+''')
+        installer.chmod(0o755)
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(root), MOIRAE_PATH=str(moirae),
+                           MOIRAI_PATH=str(moirai))
+        completed = subprocess.run([admin, "install", "default", "all-MiniLM-L6-v2",
+                                    "--accept-license", "apache-2.0", "--json"],
+                                   env=environment, capture_output=True, text=True, check=True)
+        states = [json.loads(line) for line in completed.stdout.splitlines()]
+        self.assertTrue(states[-1]["finished"])
+        self.assertEqual(states[-1]["overall"], 1.0)
+        self.assertEqual(states[-1]["error"], "")
 
     def test_the_state_in_the_middle(self):
         job = install.InstallJob([sys.executable, str(self.stub), self.marker, "hang"])

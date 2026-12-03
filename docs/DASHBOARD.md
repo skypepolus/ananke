@@ -70,6 +70,7 @@ suspend, `b` disk quota, `v` approvals, `x` show the run command, and `q` quit.
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
 | `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
 | `install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force] [--json]` | stream a model's weights into `NAME` |
+| `ananke-admin install NAME MODEL [--precision P]... --accept-license ID [--quantizer PATH] [--force] --json` | native job management for Qwen3.8 and MiniLM: streams normalized progress and forwards cancellation |
 | `tui` | the terminal dashboard |
 
 `--home DIR` (or `$ANANKE_HOME`) replaces `~/.ananke`; so does `$MYTH_OF_ER_HOME/.ananke`, and with `MYTH_OF_ER_HOME` set the
@@ -112,9 +113,11 @@ status/inventory refreshes still come from Python in the Swift app.
 Attach/detach/forget and settings mutations route to the native admin in the
 Swift window. Tool events, conversation listing and approval list/answer use
 the gateway's Unix socket.
-For Qwen3.8 and MiniLM, the
-Python dashboard starts and observes `ananke-aot-install` when it is present
-and executable; otherwise it uses the Python installer. Other models and
+For Qwen3.8 and MiniLM, the native admin starts and observes
+`ananke-aot-install` when it is present and executable; the full Python
+dashboard and Swift window fall back to the Python installer when it is not.
+The experimental native TUI supports these native installs from its model
+prompt. Other models and
 legacy archive/file-edit operations remain Python-backed.
 
 Approval listing and decisions use the shared C dashboard core through
@@ -396,7 +399,9 @@ tables. A 52 GiB stream took 36
 minutes at the 25 MB/s (decimal, as networks count) measured on this machine (parallel range requests did not help); the time is the connection's.
 
 **Progress and cancelling.** The native installer and `aot_install.py --progress-json` emit JSON events that the
-dashboard uses for phase and progress display. Qwen conversion reports tensor progress and quantization reports elapsed
+dashboard uses for phase and progress display. `ananke-admin install` turns
+these events into the UI state stream and forwards SIGINT/SIGTERM to the
+installer process group, preserving cleanup. Qwen conversion reports tensor progress and quantization reports elapsed
 time. Native MiniLM conversion reports completed tensors and emits one completion event.
 Cancelling (`k` in the terminal, Cancel in the window, Ctrl-C in `install`) requests the installer to stop.
 An interrupted native MiniLM conversion removes its partial output. Quitting the dashboard cancels a running install.

@@ -2,6 +2,36 @@ import XCTest
 @testable import AnankeDashboard
 
 final class BackendTests: XCTestCase {
+    private final class ResultBox: @unchecked Sendable {
+        let lock = NSLock()
+        var state: InstallState?
+        var status: Int32 = -1
+    }
+
+    func testNativeInstallUsesAdminForSupportedModels() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let admin = directory.appendingPathComponent("admin")
+        try """
+        #!/bin/sh
+        printf '%s\\n' '{"phase":"finish","phase_name":"finishing","step":1,"steps":1,"message":"","label":"","current":0,"total":0,"fraction":0,"overall":1,"seconds":0,"elapsed":0,"error":"","finished":true,"cancelled":false}'
+        """.write(to: admin, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: admin.path)
+        let backend = Backend(python: "/bin/false", script: "/bin/false", admin: admin.path)
+        let expectation = XCTestExpectation(description: "install finished")
+        let result = ResultBox()
+        let process = try backend.install(["default", "qwen3.8-27b", "--accept-license", "apache-2.0"],
+                                          onState: { value in result.lock.withLock { result.state = value } },
+                                          finish: { code, _ in
+                                              result.lock.withLock { result.status = code }
+                                              expectation.fulfill()
+                                          })
+        await fulfillment(of: [expectation], timeout: 5)
+        XCTAssertEqual(result.lock.withLock { result.status }, 0)
+        XCTAssertEqual(result.lock.withLock { result.state?.finished }, true)
+        XCTAssertEqual(process.executableURL?.path, admin.path)
+    }
+
     func testNativeRoutingPreservesSandboxAndCompleteStatus() {
         let backend = Backend(python: "/usr/bin/python3", script: "/tmp/dashboard", admin: "/tmp/admin")
         XCTAssertFalse(backend.usesAdmin(["status", "--json"]))

@@ -39,9 +39,11 @@ Qwen3.8 and all-MiniLM-L6-v2 can be installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
 vocabulary AOT files, and invokes native `moirae_quantize`. For MiniLM it
 downloads the complete pinned checkpoint and converts it to `MINILM01` FP32
-in C. The dashboard's installation job management still uses Python and falls
-back to the Python installer if the native binary is unavailable. Other model
-installers and legacy file editing remain Python-backed.
+in C. The Swift window and experimental native TUI use `ananke-admin` to run
+these native installs, stream JSON progress, and cancel the process group.
+They retain the Python job runner as a fallback for other models or when the
+native admin is unavailable. Other model installers and legacy file editing
+remain Python-backed.
 The TinyRoBERTa SQuAD2 converter validates the pinned six-layer RoBERTa QA
 contract and emits the FP32 AOT weights consumed by Moirae's Metal process.
 

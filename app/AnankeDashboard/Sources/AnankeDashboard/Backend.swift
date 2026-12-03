@@ -194,14 +194,20 @@ struct Backend {
         try JSONDecoder().decode([ModelEntry].self, from: try await run(["models", name, "--json"]))
     }
 
-    /// Starts `install ... --json`, which prints the progress as one JSON state a line. `onState` gets each state and
-    /// `finish` the exit status and what the command wrote to standard error. Interrupt the returned process to
-    /// cancel: the installer removes the partly written files before it exits.
+    /// Starts `install ... --json`, through the native admin for Qwen3.8/MiniLM and through Python otherwise.
+    /// Interrupting the process cancels the installer and lets it remove partial files.
     func install(_ arguments: [String], onState: @escaping @Sendable (InstallState) -> Void,
                  finish: @escaping @Sendable (Int32, String) -> Void) throws -> Process {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: python)
-        process.arguments = [script] + ["install"] + arguments + ["--json"]
+        let native = arguments.count > 1 && admin != nil &&
+            (arguments[1] == "qwen3.8-27b" || arguments[1] == "all-MiniLM-L6-v2")
+        if native, let admin {
+            process.executableURL = URL(fileURLWithPath: admin)
+            process.arguments = ["install"] + arguments + ["--json"]
+        } else {
+            process.executableURL = URL(fileURLWithPath: python)
+            process.arguments = [script] + ["install"] + arguments + ["--json"]
+        }
         let out = Pipe(), err = Pipe()
         process.standardOutput = out
         process.standardError = err

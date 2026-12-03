@@ -34,8 +34,8 @@ test: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) build/min
 	$(PYTHON) tests/test_dashboard_disk.py
 	$(PYTHON) tests/test_dashboard_suite.py
 
-$(ADMIN): tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h $(DASHBOARD_CORE) | build
-	$(CC) $(CFLAGS) $< $(DASHBOARD_CORE) -lz -o $@
+$(ADMIN): tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h ../moirai/src/json.h $(DASHBOARD_CORE) | build
+	$(CC) $(CFLAGS) -I../moirai/src $< $(DASHBOARD_CORE) -lz -o $@
 
 build/dashboard-core.o: tools/dashboard/core.c include/ananke_dashboard.h ../moirai/src/json.h ../moirai/src/buf.h | build
 	$(CC) $(CFLAGS) -I../moirai/src -c $< -o $@
@@ -94,8 +94,8 @@ build/minilm-native-test: tests/minilm_native_driver.c tools/minilm_install.c in
 	$(CC) $(CFLAGS) -I../moirai/src tests/minilm_native_driver.c tools/minilm_install.c \
 		../moirai/src/json.c ../moirai/src/buf.c -o $@
 
-build/test_admin: tests/test_admin.c tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h $(DASHBOARD_CORE) | build
-	$(CC) $(CFLAGS) -Wno-unused-function -I. $< $(DASHBOARD_CORE) -lz -o $@
+build/test_admin: tests/test_admin.c tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h ../moirai/src/json.h $(DASHBOARD_CORE) | build
+	$(CC) $(CFLAGS) -I../moirai/src -Wno-unused-function -I. $< $(DASHBOARD_CORE) -lz -o $@
 
 test-admin: build/test_admin
 	./build/test_admin

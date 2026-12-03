@@ -71,13 +71,11 @@ struct Backend {
         return try await runProcess(executable: python, arguments: [script] + arguments)
     }
 
-    private func usesAdmin(_ arguments: [String]) -> Bool {
+    func usesAdmin(_ arguments: [String]) -> Bool {
         guard let command = arguments.first else { return false }
-        if command == "prompt" {
-            return arguments.count > 1 && arguments[1] == "default"
-        }
-        return ["status", "processes", "gateways", "proxies", "gateway-models",
-                "start", "stop", "log", "settings"].contains(command)
+        return arguments.count > 1 && arguments[1] == "default" &&
+            ["prompt", "gateways", "proxies", "gateway-models",
+             "start", "stop", "log", "settings"].contains(command)
     }
 
     private func runProcess(executable: String, arguments: [String]) async throws -> Data {

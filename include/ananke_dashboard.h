@@ -18,4 +18,11 @@ char *ananke_dashboard_prompt_get(const char *home, const char *name,
 int ananke_dashboard_prompt_set(const char *home, const char *name, const char *text,
                                 char *error, size_t error_size);
 
+/* Read a canonical <name>.toml registration in the supported flat format.
+ * Returns a malloc-owned absolute root and writes its attached flag. This is
+ * not yet equivalent to the dashboard's scan-by-declared-name registry.
+ */
+char *ananke_dashboard_sandbox_root(const char *home, const char *name, int *attached,
+                                    char *error, size_t error_size);
+
 #endif

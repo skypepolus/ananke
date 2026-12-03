@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DARWIN_C_SOURCE
 #include "ananke_dashboard.h"
+#include "utf8.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -59,28 +60,6 @@ static int prompt_paths(const char *home, const char *name, char *directory, cha
     return 0;
 }
 
-static int prompt_utf8(const unsigned char *text, size_t length) {
-    for (size_t i = 0; i < length;) {
-        unsigned char c = text[i++];
-        if (!c) return 0;
-        if (c < 0x80) continue;
-        unsigned code, minimum;
-        size_t remaining;
-        if (c >= 0xc2 && c <= 0xdf) { code = c & 0x1f; remaining = 1; minimum = 0x80; }
-        else if (c >= 0xe0 && c <= 0xef) { code = c & 0x0f; remaining = 2; minimum = 0x800; }
-        else if (c >= 0xf0 && c <= 0xf4) { code = c & 0x07; remaining = 3; minimum = 0x10000; }
-        else return 0;
-        if (remaining > length - i) return 0;
-        while (remaining--) {
-            unsigned char next = text[i++];
-            if ((next & 0xc0) != 0x80) return 0;
-            code = (code << 6) | (next & 0x3f);
-        }
-        if (code < minimum || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return 0;
-    }
-    return 1;
-}
-
 char *ananke_dashboard_prompt_get(const char *home, const char *name,
                                   char *error, size_t error_size) {
     char directory[PATH_MAX], path[PATH_MAX];
@@ -123,7 +102,7 @@ char *ananke_dashboard_prompt_get(const char *home, const char *name,
         if (!n) break;
         used += (size_t)n;
     }
-    if (used > PROMPT_LIMIT || !prompt_utf8((const unsigned char *)text, used)) {
+    if (used > PROMPT_LIMIT || !dashboard_utf8((const unsigned char *)text, used)) {
         prompt_error(error, error_size, "system prompt must be valid UTF-8 and at most 65536 bytes");
         goto failed;
     }
@@ -174,7 +153,7 @@ int ananke_dashboard_prompt_set(const char *home, const char *name, const char *
         return -1;
     }
     length = strlen(text);
-    if (length > PROMPT_LIMIT || !prompt_utf8((const unsigned char *)text, length)) {
+    if (length > PROMPT_LIMIT || !dashboard_utf8((const unsigned char *)text, length)) {
         prompt_error(error, error_size, "system prompt must be valid UTF-8 and at most 65536 bytes");
         return -1;
     }

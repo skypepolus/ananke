@@ -103,8 +103,9 @@ name, or the name is attached elsewhere.
 
 The window (Settings tab, **Gateway** box), the terminal (`u`, `h`) and the command line (`start`, `stop`, `log`) start
 and stop the gateway (`<moirai>/bin/moirai`, which serves a Unix socket and no HTTP) of an installation, and the OpenAI proxy beside it; the default installation or any
-attached sandbox can run one. The installed Swift window uses the native `ananke-admin` binary for serving-time status,
-settings, gateway/proxy start/stop, logs and process discovery; tool events, conversation listing and approval list/answer
+attached sandbox can run one. The installed Swift window uses the native `ananke-admin` binary for the default
+installation's settings, gateway/proxy start/stop, logs and gateway discovery. Status, process listing and sandbox
+operations still use Python until native registry and inventory parity is complete; tool events, conversation listing and approval list/answer
 go directly through the gateway's Unix socket. For Qwen3.8 and MiniLM, the
 Python dashboard starts and observes `ananke-aot-install` when it is present
 and executable; otherwise it uses the Python installer. Other models and
@@ -125,7 +126,9 @@ The default installation's system prompt is also read and written by the
 shared C core; the window and existing TUI use native writes when the admin
 is available. Sandbox prompt edits and prompts containing NUL still use the
 Python backend. Other settings, sandbox operations, install job management,
-and archive operations have not yet been migrated.
+and archive operations have not yet been migrated. An experimental native reader
+handles canonical flat sandbox registrations, but is not connected to the
+frontends: it does not yet match the Python registry's full discovery semantics.
 
 Starting:
 

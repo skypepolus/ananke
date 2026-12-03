@@ -64,6 +64,61 @@ static void test_native_prompt(void) {
     assert(rmdir(home) == 0);
 }
 
+static void write_registration(const char *file, const char *text) {
+    int fd = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(fd >= 0);
+    size_t length = strlen(text);
+    assert(write(fd, text, length) == (ssize_t)length);
+    assert(close(fd) == 0);
+}
+
+static void test_native_sandbox_registration(void) {
+    char home[] = "/tmp/ananke-registry-XXXXXX";
+    char file[PATH_MAX], error[512];
+    int attached = -1;
+    assert(mkdtemp(home));
+    assert(snprintf(file, sizeof file, "%s/box.toml", home) < (int)sizeof file);
+    write_registration(file,
+        "name = \"box\"\npath = \"/tmp/a \\\"quote\\\" \\\\ slash\\u0009tab\"\n"
+        "attached = false\ncreated = \"2026-01-01\"\ncloned_from = \"default\"\n");
+    char *root = ananke_dashboard_sandbox_root(home, "box", &attached, error, sizeof error);
+    assert(root && !strcmp(root, "/tmp/a \"quote\" \\ slash\ttab") && attached == 0);
+    free(root);
+
+    write_registration(file, "path = '/tmp/box' # comment\n");
+    root = ananke_dashboard_sandbox_root(home, "box", &attached, error, sizeof error);
+    assert(root && !strcmp(root, "/tmp/box") && attached == 1);
+    free(root);
+
+    const char *invalid[] = {
+        "name = \"other\"\npath = \"/tmp/box\"\n",
+        "path = \"relative\"\n",
+        "path = \"/tmp/box\"\nattached = false\nattached = true\n",
+        "path = \"/tmp/box\"\ncreated = \"one\"\ncreated = \"two\"\n",
+        "path = \"/tmp/box\"\nunknown = \"value\"\n",
+        "path = \"/tmp/box\"\n[table]\n",
+        "path = \"/tmp/\\u0000bad\"\n",
+        "path = \"/tmp/\\ud800\"\n",
+        "path = \"/tmp/\xff\"\n",
+        "path = \"/tmp\\/box\"\n"
+    };
+    for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        write_registration(file, invalid[i]);
+        assert(!ananke_dashboard_sandbox_root(home, "box", &attached, error, sizeof error));
+        assert(*error);
+    }
+    assert(!ananke_dashboard_sandbox_root(home, "../box", &attached, error, sizeof error));
+    assert(!ananke_dashboard_sandbox_root(home, "Default", &attached, error, sizeof error));
+    assert(unlink(file) == 0);
+    assert(symlink("/dev/null", file) == 0);
+    assert(!ananke_dashboard_sandbox_root(home, "box", &attached, error, sizeof error));
+    assert(unlink(file) == 0);
+    assert(mkfifo(file, 0600) == 0);
+    assert(!ananke_dashboard_sandbox_root(home, "box", &attached, error, sizeof error));
+    assert(unlink(file) == 0);
+    assert(rmdir(home) == 0);
+}
+
 static void test_json_and_configuration(void) {
     const char *source =
         "{\"default_model\":\"alpha\",\"models\":{\"alpha\":{},"
@@ -205,6 +260,7 @@ static void test_process_and_status_shapes(void) {
 int main(void) {
     test_numbers_and_names();
     test_native_prompt();
+    test_native_sandbox_registration();
     test_json_and_configuration();
     test_command_socket_parsing();
     test_spawn_preserves_template_and_mcp_settings();

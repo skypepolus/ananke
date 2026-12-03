@@ -136,8 +136,9 @@ itself when invoked by path, or on `PATH` when invoked by name. `ANANKE_ADMIN`
 overrides the admin and selects the approval view beside that binary (or on
 `PATH` for a bare name). Its `--home` selects an absolute suite home (not the registry
 directory). It lists sandboxes and their inventory, including attached, detached
-and missing states. Model details are not yet exposed in the native TUI, and its
-process count covers gateways and proxies, not engine processes. Starting runs the native
+and missing states. The native TUI shows the Qwen3.8/MiniLM catalog and runs
+native preflight checks before an install. Its process count covers gateways
+and proxies, not engine processes. Starting runs the native
 quota collector first, removes eligible caches, creates verified session
 archives when needed, and passes the remaining cache allowance to the engines.
 The full terminal dashboard

@@ -39,8 +39,9 @@ Qwen3.8 and all-MiniLM-L6-v2 can be installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
 vocabulary AOT files, and invokes native `moirae_quantize`. For MiniLM it
 downloads the complete pinned checkpoint and converts it to `MINILM01` FP32
-in C. The Swift window and experimental native TUI use `ananke-admin` to run
-these native installs, stream JSON progress, and cancel the process group.
+in C. The Swift window and experimental native TUI use `ananke-admin` to list
+these supported models, run preflight checks, stream JSON progress, and cancel
+the install process group.
 They retain the Python job runner as a fallback for other models or when the
 native admin is unavailable. Other model installers and legacy file editing
 remain Python-backed.

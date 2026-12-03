@@ -334,7 +334,7 @@ static void draw(const Dashboard *state) {
     snprintf(text, sizeof text, " %s", state->message);
     line(rows - 3, columns - 1, text);
     line(rows - 2, columns - 1,
-         " n install x cancel  a attach d detach f forget u start h stop p prompt s conversations m mcp v approvals q quit");
+         " n models I install x cancel  a attach d detach f forget u start h stop p prompt s conversations q quit");
     snprintf(text, sizeof text, " auto-refresh %s, interval %d s", state->auto_refresh ? "on" : "off", state->interval);
     line(rows - 1, columns - 1, text);
     refresh();
@@ -434,6 +434,44 @@ static int start_install(Dashboard *state, const char *model, const char *precis
     snprintf(state->message, sizeof state->message, "installing %s into %s", model, name);
     (void)admin_args;
     return 1;
+}
+
+static void list_models(Dashboard *state) {
+    char name[65];
+    if (!dashboard_name(state, name)) return;
+    const char *const args[] = {"models", name, "--json", NULL};
+    char *reply = run_admin(state, args, state->message, sizeof state->message);
+    if (!reply) return;
+    JVal *models = json_parse(reply, strlen(reply));
+    if (!models || models->type != J_ARR) {
+        free(reply); json_free(models);
+        snprintf(state->message, sizeof state->message, "invalid model catalog");
+        return;
+    }
+    char summary[1024] = "";
+    size_t used = 0;
+    for (size_t i = 0; i < models->count; ++i) {
+        const JVal *entry = models->items[i];
+        if (i && used + 4 < sizeof summary)
+            used += (size_t)snprintf(summary + used, sizeof summary - used, " | ");
+        used += (size_t)snprintf(summary + used, sizeof summary - used, "%s [",
+                                 member_string(entry, "name"));
+        const JVal *installed = json_get(entry, "installed");
+        if (installed && installed->type == J_ARR && installed->count) {
+            for (size_t j = 0; j < installed->count; ++j) {
+                const char *precision = json_str(installed->items[j]);
+                if (j && used + 2 < sizeof summary)
+                    used += (size_t)snprintf(summary + used, sizeof summary - used, ",");
+                if (precision)
+                    used += (size_t)snprintf(summary + used, sizeof summary - used, "%s", precision);
+            }
+        } else used += (size_t)snprintf(summary + used, sizeof summary - used, "not installed");
+        if (used + 2 < sizeof summary)
+            used += (size_t)snprintf(summary + used, sizeof summary - used, "]");
+    }
+    snprintf(state->message, sizeof state->message, "%s", *summary ? summary : "no supported models");
+    json_free(models);
+    free(reply);
 }
 
 static void poll_install(Dashboard *state) {
@@ -806,10 +844,30 @@ static int dashboard_main(Dashboard *state) {
         } else if (key == 's') {
             if (refresh_conversations(state)) state->conversations_view = 1;
         } else if (key == 'n') {
+            list_models(state);
+        } else if (key == 'I') {
             char model[128], precision[32];
             if (prompt_line(" Model (qwen3.8-27b or all-MiniLM-L6-v2): ", model, sizeof model) &&
-                prompt_line(" Precision (empty uses installer default): ", precision, sizeof precision))
-                start_install(state, model, precision);
+                prompt_line(" Precision (empty uses installer default): ", precision, sizeof precision)) {
+                char name[65];
+                if (!dashboard_name(state, name)) continue;
+                const char *const check[] = {"preflight", name, model, "--precision",
+                                            *precision ? precision : "fp16", "--json", NULL};
+                char *preflight = run_admin(state, check, state->message, sizeof state->message);
+                JVal *reply = preflight ? json_parse(preflight, strlen(preflight)) : NULL;
+                const JVal *problems = json_get(reply, "problems");
+                if (!reply || !problems || problems->type != J_ARR) {
+                    free(preflight); json_free(reply);
+                    snprintf(state->message, sizeof state->message, "invalid preflight reply");
+                } else if (problems->count) {
+                    snprintf(state->message, sizeof state->message, "preflight: %s",
+                             json_str(problems->items[0]));
+                    free(preflight); json_free(reply);
+                } else {
+                    free(preflight); json_free(reply);
+                    start_install(state, model, precision);
+                }
+            }
         } else if (key == 'x' && state->install_pid > 0) {
             kill(-state->install_pid, SIGTERM);
             snprintf(state->message, sizeof state->message, "cancelling %s...", state->install_model);

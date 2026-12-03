@@ -32,6 +32,17 @@ final class BackendTests: XCTestCase {
         XCTAssertEqual(process.executableURL?.path, admin.path)
     }
 
+    func testNativeCatalogRoutingUsesAdmin() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let admin = directory.appendingPathComponent("admin")
+        try "#!/bin/sh\nprintf '[]\\n'\n".write(to: admin, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: admin.path)
+        let backend = Backend(python: "/bin/false", script: "/bin/false", admin: admin.path)
+        let result = try await backend.models("sandbox")
+        XCTAssertTrue(result.isEmpty)
+    }
+
     func testNativeRoutingPreservesSandboxAndCompleteStatus() {
         let backend = Backend(python: "/usr/bin/python3", script: "/tmp/dashboard", admin: "/tmp/admin")
         XCTAssertFalse(backend.usesAdmin(["status", "--json"]))

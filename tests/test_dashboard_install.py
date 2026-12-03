@@ -136,6 +136,29 @@ printf '%s\\n' '{"event":"done"}'
         self.assertEqual(states[-1]["overall"], 1.0)
         self.assertEqual(states[-1]["error"], "")
 
+    def test_native_catalog_and_preflight_match_supported_python_entries(self):
+        root = Path(self.directory.name)
+        moirai, moirae = root / ".moirai", root / ".moirae"
+        (moirae / "bin").mkdir(parents=True)
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(root), MOIRAE_PATH=str(moirae),
+                           MOIRAI_PATH=str(moirai))
+        completed = subprocess.run([admin, "models", "default", "--json"], env=environment,
+                                   capture_output=True, text=True, check=True)
+        native = {item["name"]: item for item in json.loads(completed.stdout)}
+        python = {item["name"]: item for item in install.catalog(moirae, moirai)
+                  if item["name"] in ("qwen3.8-27b", "all-MiniLM-L6-v2")}
+        for name in native:
+            self.assertEqual({k: v for k, v in native[name].items() if k != "quantizer"},
+                             {k: v for k, v in python[name].items() if k != "quantizer"})
+        completed = subprocess.run([admin, "preflight", "default", "qwen3.8-27b",
+                                    "--precision", "q4_k_m", "--json"],
+                                   env=environment, capture_output=True, text=True, check=True)
+        native = json.loads(completed.stdout)
+        python = install.preflight(moirae, "qwen3.8-27b", ["q4_k_m"])
+        self.assertEqual(native["disk"], python["disk"])
+        self.assertEqual(native["memory"], python["memory"])
+
     def test_the_state_in_the_middle(self):
         job = install.InstallJob([sys.executable, str(self.stub), self.marker, "hang"])
         job.start()

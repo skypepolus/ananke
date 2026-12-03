@@ -94,7 +94,7 @@ static void test_terminal(int editor_fails) {
             if (n > 0) { used += (size_t)n; output[used] = '\0'; }
         }
         if (!sent && strstr(output, "Ananke native dashboard")) {
-            assert(write(master, "junpscqcq", 9) == 9);
+            assert(write(master, "junpsqncq", 9) == 9);
             sent = 1;
         }
         pid_t result = waitpid(child, &status, WNOHANG);
@@ -109,6 +109,7 @@ static void test_terminal(int editor_fails) {
     assert(sent && exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     assert(strstr(output, "Start sandbox"));
     assert(strstr(output, "Native conversations"));
+    assert(strstr(output, "qwen3.8-27b"));
     assert(strstr(output, "not yet available"));
     assert(snprintf(settings, sizeof settings, "%s/settings", registry) < (int)sizeof settings);
     assert(snprintf(prompt, sizeof prompt, "%s/sandbox.system.txt", settings) < (int)sizeof prompt);

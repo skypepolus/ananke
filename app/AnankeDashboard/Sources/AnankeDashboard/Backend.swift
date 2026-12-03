@@ -136,6 +136,12 @@ struct Backend {
     func preflight(_ installation: String, model: String, precisions: [String]) async throws -> Preflight {
         var arguments = ["preflight", installation, model, "--json"]
         for precision in precisions { arguments += ["--precision", precision] }
+        if let admin,
+           let data = try? await runProcess(executable: admin, arguments: arguments) {
+            if let result = try? JSONDecoder().decode(Preflight.self, from: data) {
+                return result
+            }
+        }
         return try JSONDecoder().decode(Preflight.self, from: try await run(arguments))
     }
 
@@ -191,7 +197,16 @@ struct Backend {
     }
 
     func models(_ name: String) async throws -> [ModelEntry] {
-        try JSONDecoder().decode([ModelEntry].self, from: try await run(["models", name, "--json"]))
+        if let admin {
+            if let data = try? await runProcess(executable: admin,
+                                                arguments: ["models", name, "--json"]) {
+                if let models = try? JSONDecoder().decode([ModelEntry].self, from: data) {
+                    return models
+                }
+            }
+        }
+        return try JSONDecoder().decode([ModelEntry].self,
+                                        from: try await run(["models", name, "--json"]))
     }
 
     /// Starts `install ... --json`, through the native admin for Qwen3.8/MiniLM and through Python otherwise.

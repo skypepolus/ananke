@@ -21,6 +21,7 @@
 #include <sys/file.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -1345,6 +1346,253 @@ static int admin_install(const AdminPaths *paths, const char *model,
     free(installer);
     if (state.cancelled) return 130;
     return state.error[0] ? 1 : 0;
+}
+
+typedef struct {
+    const char *name, *repo, *revision, *license, *family, *kind;
+    uint64_t download, fp16, q4, vision;
+} AdminModelCatalog;
+
+static const AdminModelCatalog ADMIN_MODELS[] = {
+    {"qwen3.8-27b", "Qwen/Qwen3.8-27B",
+     "37561816e66b5b9153b1b64c10968c18c1e6f4a0", "apache-2.0",
+     "qwen3.8-27b", "qwen35", 55586107015ULL, 53801746432ULL, 16250716160ULL, 925433856ULL},
+    {"all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2",
+     "1110a243fdf4706b3f48f1d95db1a4f5529b4d41", "apache-2.0",
+     "all-MiniLM-L6-v2", "small", 0, 0, 0, 0}
+};
+
+static const AdminModelCatalog *admin_catalog_entry(const char *name) {
+    for (size_t i = 0; i < sizeof ADMIN_MODELS / sizeof ADMIN_MODELS[0]; ++i)
+        if (!strcmp(name, ADMIN_MODELS[i].name)) return &ADMIN_MODELS[i];
+    return NULL;
+}
+
+static bool admin_file_exists(const char *path) {
+    struct stat metadata;
+    return stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode);
+}
+
+static uint64_t admin_free_bytes(const char *path) {
+    struct statvfs volume;
+    char *probe = admin_strdup(path);
+    if (!probe) return 0;
+    while (*probe && statvfs(probe, &volume)) {
+        char *slash = strrchr(probe, '/');
+        if (!slash) break;
+        if (slash == probe) { probe[1] = '\0'; break; }
+        *slash = '\0';
+    }
+    int error = statvfs(probe, &volume);
+    free(probe);
+    return error ? 0 : (uint64_t)volume.f_bavail * (uint64_t)volume.f_frsize;
+}
+
+static uint64_t admin_physical_memory(void) {
+    long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGE_SIZE);
+    return pages > 0 && size > 0 ? (uint64_t)pages * (uint64_t)size : 0;
+}
+
+static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *paths) {
+    admin_buffer_string(output, "[");
+    for (size_t i = 0; i < sizeof ADMIN_MODELS / sizeof ADMIN_MODELS[0]; ++i) {
+        const AdminModelCatalog *item = &ADMIN_MODELS[i];
+        char *fp16 = admin_format("%s/bin/%s/fp16/qwen3_5_weights_aot.bin",
+                                  paths->moirae, item->family);
+        char *q4 = admin_format("%s/bin/%s/q4_k_m/qwen3_5_weights_aot.bin",
+                                paths->moirae, item->family);
+        char *manifest = admin_format("%s/models/%s/aot-manifest.json",
+                                      paths->moirae, item->name);
+        bool has_fp16 = fp16 && admin_file_exists(fp16);
+        bool has_q4 = q4 && admin_file_exists(q4);
+        if (i) admin_buffer_string(output, ",");
+        admin_buffer_string(output, "{\"name\":");
+        admin_json_string(output, item->name);
+        admin_buffer_string(output, ",\"kind\":");
+        admin_json_string(output, item->kind);
+        admin_buffer_string(output, ",\"repo_id\":");
+        admin_json_string(output, item->repo);
+        admin_buffer_string(output, ",\"revision\":");
+        admin_json_string(output, item->revision);
+        admin_buffer_string(output, ",\"license\":");
+        admin_json_string(output, item->license);
+        admin_buffer_string(output, ",\"license_url\":\"https://www.apache.org/licenses/LICENSE-2.0\",\"repo_url\":");
+        char repo[512];
+        snprintf(repo, sizeof repo, "https://huggingface.co/%s", item->repo);
+        admin_json_string(output, repo);
+        admin_buffer_string(output, ",\"installed\":[");
+        bool first = true;
+        if (!strcmp(item->kind, "qwen35")) {
+            if (has_fp16) admin_buffer_string(output, "\"fp16\""), first = false;
+            if (has_q4) { if (!first) admin_buffer_string(output, ","); admin_buffer_string(output, "\"q4_k_m\""); }
+        } else if (manifest && admin_file_exists(manifest)) admin_buffer_string(output, "\"fp32\"");
+        admin_buffer_string(output, "],\"precisions\":[");
+        admin_buffer_string(output, !strcmp(item->kind, "qwen35") ?
+                            "\"fp16\",\"q4_k_m\"" : "\"fp32\"");
+        admin_buffer_string(output, "],\"sizes\":");
+        if (!strcmp(item->kind, "qwen35")) {
+            char number[64];
+            admin_buffer_string(output, "{\"fp16\":");
+            snprintf(number, sizeof number, "%llu", (unsigned long long)item->fp16);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"q4_k_m\":");
+            snprintf(number, sizeof number, "%llu", (unsigned long long)item->q4);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"vision\":");
+            snprintf(number, sizeof number, "%llu", (unsigned long long)item->vision);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"download\":");
+            snprintf(number, sizeof number, "%llu", (unsigned long long)item->download);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, "}");
+        } else admin_buffer_string(output, "{}");
+        if (!strcmp(item->kind, "qwen35")) {
+            char *quantizer = admin_format("%s/bin/moirae_quantize", paths->moirae);
+            char *checkout = admin_format("%s/build/moirae_quantize",
+                                          paths->suite_home);
+            const char *configured = getenv("MOIRAE_QUANTIZE");
+            admin_buffer_string(output, ",\"quantizer\":");
+            admin_buffer_string(output,
+                (configured && admin_executable(configured)) ||
+                (quantizer && admin_executable(quantizer)) ||
+                (checkout && admin_executable(checkout)) ? "true" : "false");
+            char *minilm_manifest = admin_format("%s/models/all-MiniLM-L6-v2/aot-manifest.json",
+                                                paths->moirae);
+            admin_buffer_string(output, ",\"companions\":");
+            admin_buffer_string(output, minilm_manifest && admin_file_exists(minilm_manifest) ? "[]" :
+                "[{\"name\":\"all-MiniLM-L6-v2\",\"why\":\"history search for managed conversations\"}]");
+            free(minilm_manifest);
+            free(quantizer);
+            free(checkout);
+        }
+        admin_buffer_string(output, "}");
+        free(fp16);
+        free(q4);
+        free(manifest);
+    }
+    admin_buffer_string(output, "]\n");
+}
+
+static int admin_models_catalog(const AdminPaths *paths) {
+    AdminBuffer output = {0};
+    admin_model_catalog_json(&output, paths);
+    fputs(output.text, stdout);
+    admin_buffer_free(&output);
+    return 0;
+}
+
+static void admin_model_usage(void) {
+    fputs("  models NAME --json\n"
+          "  preflight NAME MODEL [--precision P]... [--force] --json\n", stderr);
+}
+
+static int admin_preflight_json(const AdminPaths *paths, const char *model,
+                                char *const precisions[], size_t precision_count,
+                                bool force) {
+    const AdminModelCatalog *entry = admin_catalog_entry(model);
+    if (!entry) {
+        admin_error("unknown model %s", model);
+        return 2;
+    }
+    uint64_t free_bytes = admin_free_bytes(paths->moirae);
+    uint64_t physical = admin_physical_memory();
+    uint64_t needed = 0;
+    bool disk_ok = true;
+    AdminBuffer output = {0}, problems = {0}, warnings = {0};
+    if (!strcmp(entry->kind, "qwen35")) {
+        bool fp16 = false, q4 = false;
+        if (!precision_count) fp16 = true;
+        for (size_t i = 0; i < precision_count; ++i) {
+            if (!strcmp(precisions[i], "fp16")) fp16 = true;
+            else if (!strcmp(precisions[i], "q4_k_m")) q4 = true;
+            else { admin_error("%s comes in fp16 and q4_k_m", model); return 2; }
+        }
+        char *fp16_path = admin_format("%s/bin/%s/fp16/qwen3_5_weights_aot.bin",
+                                       paths->moirae, entry->family);
+        char *q4_path = admin_format("%s/bin/%s/q4_k_m/qwen3_5_weights_aot.bin",
+                                     paths->moirae, entry->family);
+        char *vision = admin_format("%s/bin/%s/qwen3_5_vision_aot.bin",
+                                    paths->moirae, entry->family);
+        bool keep_fp16 = fp16;
+        bool make_fp16 = force || (keep_fp16 && (!fp16_path || !admin_file_exists(fp16_path))) ||
+                         (q4 && (!q4_path || !admin_file_exists(q4_path)));
+        bool make_q4 = q4 && (force || !q4_path || !admin_file_exists(q4_path));
+        bool make_vision = force || !vision || !admin_file_exists(vision);
+        char *vocabulary = admin_format("%s/bin/%s/qwen_vocab_aot.bin",
+                                        paths->moirae, entry->family);
+        bool make_vocab = force || !vocabulary || !admin_file_exists(vocabulary);
+        if (make_fp16 || make_q4 || make_vision || make_vocab) {
+            if (make_fp16 || make_q4) needed += entry->fp16;
+            if (make_q4) needed += entry->q4;
+            if (make_vision) needed += entry->vision;
+            needed += 2ULL * 1024ULL * 1024ULL * 1024ULL;
+        }
+        disk_ok = free_bytes >= needed;
+        if (!disk_ok) {
+            char text[512];
+            snprintf(text, sizeof text,
+                     "this install needs about %.1f GiB of free disk under %s and %.1f GiB is available",
+                     (double)needed / (1ULL << 30), paths->moirae,
+                     (double)free_bytes / (1ULL << 30));
+            admin_json_string(&problems, text);
+        }
+        free(vocabulary);
+        free(fp16_path); free(q4_path); free(vision);
+    }
+    char number[64];
+    admin_buffer_string(&output, "{\"disk\":{\"free\":");
+    snprintf(number, sizeof number, "%llu", (unsigned long long)free_bytes);
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"needed\":");
+    if (!strcmp(entry->kind, "qwen35")) {
+        snprintf(number, sizeof number, "%llu", (unsigned long long)needed);
+        admin_buffer_string(&output, number);
+    } else admin_buffer_string(&output, "null");
+    admin_buffer_string(&output, ",\"ok\":");
+    admin_buffer_string(&output, disk_ok ? "true" : "false");
+    admin_buffer_string(&output, ",\"path\":");
+    admin_json_string(&output, paths->moirae);
+    admin_buffer_string(&output, "},\"memory\":{\"physical\":");
+    snprintf(number, sizeof number, "%llu", (unsigned long long)physical);
+    admin_buffer_string(&output, number);
+    admin_buffer_string(&output, ",\"runs\":{");
+    bool first = true;
+    if (!strcmp(entry->kind, "qwen35")) {
+        size_t count = precision_count ? precision_count : 1;
+        const char *fallback = "fp16";
+        for (size_t i = 0; i < count; ++i) {
+            const char *precision = precision_count ? precisions[i] : fallback;
+            uint64_t run = (!strcmp(precision, "fp16") ? entry->fp16 :
+                            entry->q4) + 5ULL * 1024ULL * 1024ULL * 1024ULL;
+            bool ok = !physical || run <= physical;
+            if (!first) admin_buffer_string(&output, ",");
+            first = false;
+            admin_json_string(&output, precision);
+            admin_buffer_string(&output, ":{\"needed\":");
+            snprintf(number, sizeof number, "%llu", (unsigned long long)run);
+            admin_buffer_string(&output, number);
+            admin_buffer_string(&output, ",\"ok\":");
+            admin_buffer_string(&output, ok ? "true" : "false");
+            admin_buffer_string(&output, "}");
+            if (!ok) {
+                char text[512];
+                snprintf(text, sizeof text,
+                         "%s needs about %.1f GiB of memory to run (weights and reserve at the default context) "
+                         "and this Mac has %.1f GiB: it can be installed but not run here",
+                         precision, (double)run / (1ULL << 30), (double)physical / (1ULL << 30));
+                if (warnings.length) admin_buffer_string(&warnings, ",");
+                admin_json_string(&warnings, text);
+            }
+        }
+    }
+    admin_buffer_string(&output, "}},\"problems\":[");
+    admin_buffer_string(&output, problems.text ? problems.text : "");
+    admin_buffer_string(&output, "],\"warnings\":[");
+    admin_buffer_string(&output, warnings.text ? warnings.text : "");
+    admin_buffer_string(&output, "]}\n");
+    fputs(output.text, stdout);
+    admin_buffer_free(&output); admin_buffer_free(&problems); admin_buffer_free(&warnings);
+    return 0;
 }
 
 static void admin_now(char text[32]) {
@@ -3215,6 +3463,7 @@ static void admin_usage(void) {
           "  disk NAME --quota GIB|off\n", stderr);
     fputs("  sessions NAME --json [--limit N]\n"
           "  session-prompt NAME ID get|set|clear [--text TEXT|--file PATH]\n", stderr);
+    admin_model_usage();
 }
 
 #ifndef ANANKE_ADMIN_NO_MAIN
@@ -3341,6 +3590,38 @@ int main(int argc, char **argv) {
         return admin_approvals_command(argc - index, argv + index);
     if (strcmp(command, "prompt") == 0)
         return admin_prompt_command(home, argc - index, argv + index);
+    if (strcmp(command, "models") == 0) {
+        name = index < argc ? argv[index++] : "default";
+        for (; index < argc; ++index) {
+            if (!strcmp(argv[index], "--json")) json = true;
+            else { admin_error("invalid models option %s", argv[index]); return 2; }
+        }
+        if (!json) { admin_error("models requires --json"); return 2; }
+        if (!admin_paths_init(&paths, home, name)) { admin_paths_free(&paths); return 2; }
+        result = admin_models_catalog(&paths);
+        admin_paths_free(&paths);
+        return result;
+    }
+    if (strcmp(command, "preflight") == 0) {
+        if (argc - index < 2) { admin_error("preflight requires NAME and MODEL"); return 2; }
+        name = argv[index++];
+        model = argv[index++];
+        while (index < argc) {
+            if (!strcmp(argv[index], "--json")) json = true;
+            else if (!strcmp(argv[index], "--force")) force = true;
+            else if (!strcmp(argv[index], "--precision") && index + 1 < argc &&
+                     install_precision_count < 8)
+                install_precisions[install_precision_count++] = argv[++index];
+            else { admin_error("invalid preflight option %s", argv[index]); return 2; }
+            ++index;
+        }
+        if (!json) { admin_error("preflight requires --json"); return 2; }
+        if (!admin_paths_init(&paths, home, name)) { admin_paths_free(&paths); return 2; }
+        result = admin_preflight_json(&paths, model, install_precisions,
+                                      install_precision_count, force);
+        admin_paths_free(&paths);
+        return result;
+    }
     if (strcmp(command, "install") == 0) {
         if (argc - index < 2) { admin_error("install requires NAME and MODEL"); return 2; }
         name = argv[index++];

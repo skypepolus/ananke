@@ -241,6 +241,19 @@ class RestoreTests(DiskCase):
 
 
 class SettingAndCommandTests(DiskCase):
+    def test_native_disk_json_matches_python_view(self):
+        self.group("0000000000000001", 4, 30, "00000000000000E1")
+        settings.set_quota("default", 1)
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(os.environ, MYTH_OF_ER_HOME=str(self.root),
+                           ANANKE_HOME=str(self.root / "home"),
+                           MOIRAE_PATH=str(self.moirae), MOIRAI_PATH=str(self.moirai))
+        completed = subprocess.run([admin, "disk", "default", "--json"],
+                                   env=environment, capture_output=True, text=True, check=True)
+        native = json.loads(completed.stdout)
+        python = api.disk_view("default")
+        self.assertEqual(native, python)
+
     def test_native_restore_accepts_python_archive(self):
         self.group("0000000000000001", 2, 30, "00000000000000E1")
         disk.collect("default", 1, self.moirai, self.moirae, now=self.now)

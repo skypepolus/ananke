@@ -1021,3 +1021,48 @@ int ananke_dashboard_disk_collect_json(const char *home, const char *name,
     *reply = json;
     return 0;
 }
+
+int ananke_dashboard_disk_report_json(const char *home, const char *name,
+                                      const char *moirae, const char *moirai,
+                                      unsigned long long quota, char **reply,
+                                      char *error, size_t error_size) {
+    Scan scan = {0};
+    size_t conversations = 0;
+    int archived = 0;
+    char archive_directory[PATH_MAX];
+    if (scan_installation(&scan, home, name, moirae, moirai)) {
+        disk_error(error, error_size, "cannot scan installation disk usage");
+        return -1;
+    }
+    for (size_t i = 0; i < scan.count; ++i)
+        if (scan.items[i].conversation) ++conversations;
+    snprintf(archive_directory, sizeof archive_directory, "%s/archive/%s", home, name);
+    DIR *directory = opendir(archive_directory);
+    if (directory) {
+        struct dirent *entry;
+        while ((entry = readdir(directory)))
+            if (strlen(entry->d_name) > 7 &&
+                !strcmp(entry->d_name + strlen(entry->d_name) - 7, ".tar.gz")) ++archived;
+        closedir(directory);
+    }
+    int length = snprintf(NULL, 0,
+        "{\"name\":\"%s\",\"quota_bytes\":%llu,\"total\":%llu,\"caches\":%llu,"
+        "\"archives\":%llu,\"conversations\":%lu,\"engine_sessions\":%lu,"
+        "\"archived\":%d,\"over\":%llu}",
+        name, quota, (unsigned long long)scan.total, (unsigned long long)scan.cache,
+        (unsigned long long)scan.archives, (unsigned long)conversations,
+        (unsigned long)scan.engine_count, archived,
+        (unsigned long long)(quota && scan.total > quota ? scan.total - quota : 0));
+    *reply = length >= 0 ? malloc((size_t)length + 1) : NULL;
+    if (!*reply) { free_scan(&scan); return -1; }
+    snprintf(*reply, (size_t)length + 1,
+        "{\"name\":\"%s\",\"quota_bytes\":%llu,\"total\":%llu,\"caches\":%llu,"
+        "\"archives\":%llu,\"conversations\":%lu,\"engine_sessions\":%lu,"
+        "\"archived\":%d,\"over\":%llu}",
+        name, quota, (unsigned long long)scan.total, (unsigned long long)scan.cache,
+        (unsigned long long)scan.archives, (unsigned long)conversations,
+        (unsigned long)scan.engine_count, archived,
+        (unsigned long long)(quota && scan.total > quota ? scan.total - quota : 0));
+    free_scan(&scan);
+    return 0;
+}

@@ -69,6 +69,7 @@ typedef struct {
 
 typedef struct {
     pid_t pid;
+    pid_t parent;
     char *command;
     char *socket;
     char *host;
@@ -109,6 +110,28 @@ static char *admin_strdup(const char *text) {
     if (text) memcpy(copy, text, length);
     copy[length] = '\0';
     return copy;
+}
+
+static const char *admin_process_kind(const char *command) {
+    if (admin_program_is(command, "moirai")) return "gateway";
+    if (admin_program_is(command, "moirai-proxy")) return "proxy";
+    const char *space = command;
+    while (*space && !isspace((unsigned char)*space)) ++space;
+    size_t length = (size_t)(space - command);
+    char *base = strndup(command, length), *slash;
+    if (!base) return NULL;
+    slash = strrchr(base, '/');
+    const char *program = slash ? slash + 1 : base;
+    const char *result = NULL;
+    const char *suffixes[] = {"_backend", "_input_frontend", "_output_frontend",
+                              "_session_create", "_shutdown"};
+    for (size_t i = 0; i < sizeof suffixes / sizeof suffixes[0] && !result; ++i) {
+        size_t a = strlen(program), b = strlen(suffixes[i]);
+        if (a > b && !strcmp(program + a - b, suffixes[i])) result = "engine";
+    }
+    if (!result && !strncmp(program, "moirai-", 7)) result = "mcp";
+    free(base);
+    return result;
 }
 
 static bool admin_managed_program(const char *command) {
@@ -2207,7 +2230,7 @@ static bool admin_processes_scan(const AdminPaths *paths, AdminProcesses *proces
     char command[256];
     char line[8192];
     FILE *file;
-    snprintf(command, sizeof(command), "ps -U %ld -o pid=,rss=,etime=,command=", (long)getuid());
+    snprintf(command, sizeof(command), "ps -U %ld -o pid=,ppid=,rss=,etime=,command=", (long)getuid());
     file = popen(command, "r");
     if (!file) return false;
     while (fgets(line, sizeof(line), file)) {
@@ -2221,6 +2244,10 @@ static bool admin_processes_scan(const AdminPaths *paths, AdminProcesses *proces
         if (errno || end == start || pid <= 0 || pid > INT_MAX) continue;
         start = end;
         errno = 0;
+        process.parent = (pid_t)strtol(start, &end, 10);
+        if (errno || end == start) continue;
+        start = end;
+        errno = 0;
         process.rss = strtol(start, &end, 10);
         if (errno || end == start) continue;
         start = end;
@@ -2231,12 +2258,26 @@ static bool admin_processes_scan(const AdminPaths *paths, AdminProcesses *proces
         start = admin_trim(end);
         process.gateway = admin_program_is(start, "moirai");
         process.proxy = admin_program_is(start, "moirai-proxy");
-        if (!process.gateway && !process.proxy) {
+        const char *kind = admin_process_kind(start);
+        if (!kind) {
             free(process.elapsed);
             continue;
         }
-        environment = admin_process_environment((pid_t)pid);
-        if (!environment || !admin_environment_owns(environment, paths)) {
+        if (!strcmp(kind, "engine")) {
+            const char *session = admin_option(start, "--session-id");
+            char *session_path = session ? admin_format("%s/session/%s", paths->moirae, session) : NULL;
+            struct stat session_stat;
+            if (!session_path || stat(session_path, &session_stat) || !S_ISDIR(session_stat.st_mode)) {
+                free(session_path);
+                free(process.elapsed);
+                continue;
+            }
+            free(session_path);
+        }
+        environment = (process.gateway || process.proxy || !strcmp(kind, "mcp")) ?
+                     admin_process_environment((pid_t)pid) : admin_strdup("");
+        if (!environment || ((process.gateway || process.proxy || !strcmp(kind, "mcp")) &&
+            !admin_environment_owns(environment, paths))) {
             free(environment);
             free(process.elapsed);
             continue;
@@ -2282,16 +2323,22 @@ static bool admin_processes_scan(const AdminPaths *paths, AdminProcesses *proces
     return true;
 }
 
-static void admin_json_process_node(AdminBuffer *output, const AdminProcess *process) {
+static void admin_json_process_node(AdminBuffer *output, const AdminProcess *process,
+                                    const AdminProcesses *processes) {
     char number[64];
-    const char *name = process->gateway ? "moirai" : "moirai-proxy";
+    const char *kind = admin_process_kind(process->command);
+    const char *name = strrchr(process->command, '/');
+    if (name) ++name; else name = process->command;
+    char short_name[256];
+    snprintf(short_name, sizeof short_name, "%.*s",
+             (int)strcspn(name, " \t"), name);
     admin_buffer_string(output, "{\"pid\":");
     snprintf(number, sizeof(number), "%ld", (long)process->pid);
     admin_buffer_string(output, number);
     admin_buffer_string(output, ",\"name\":");
-    admin_json_string(output, name);
+    admin_json_string(output, short_name);
     admin_buffer_string(output, ",\"kind\":");
-    admin_json_string(output, process->gateway ? "gateway" : "proxy");
+    admin_json_string(output, kind ? kind : "other");
     admin_buffer_string(output, ",\"rss\":");
     snprintf(number, sizeof(number), "%ld", process->rss * 1024);
     admin_buffer_string(output, number);
@@ -2301,7 +2348,15 @@ static void admin_json_process_node(AdminBuffer *output, const AdminProcess *pro
     admin_json_string(output, process->elapsed);
     admin_buffer_string(output, ",\"command\":");
     admin_json_string(output, process->command);
-    admin_buffer_string(output, ",\"children\":[]}");
+    admin_buffer_string(output, ",\"children\":[");
+    bool first = true;
+    for (size_t i = 0; i < processes->count; ++i) {
+        if (processes->items[i].parent != process->pid) continue;
+        if (!first) admin_buffer_string(output, ",");
+        first = false;
+        admin_json_process_node(output, &processes->items[i], processes);
+    }
+    admin_buffer_string(output, "]}");
 }
 
 static void admin_json_process_group(AdminBuffer *output, const AdminProcesses *processes) {
@@ -2310,10 +2365,21 @@ static void admin_json_process_group(AdminBuffer *output, const AdminProcesses *
     char number[64];
     admin_buffer_string(output, "{\"roots\":[");
     for (index = 0; index < processes->count; ++index) {
-        if (!processes->items[index].gateway && !processes->items[index].proxy) continue;
+        bool child = false;
+        for (size_t other = 0; other < processes->count; ++other)
+            if (processes->items[other].pid == processes->items[index].parent) child = true;
+        if (child) continue;
         if (count++) admin_buffer_string(output, ",");
-        admin_json_process_node(output, &processes->items[index]);
-        rss += processes->items[index].rss * 1024;
+        admin_json_process_node(output, &processes->items[index], processes);
+        size_t stack_count = 1, stack[1024];
+        stack[0] = index;
+        while (stack_count) {
+            size_t node = stack[--stack_count];
+            rss += processes->items[node].rss * 1024;
+            for (size_t child = 0; child < processes->count && stack_count < 1024; ++child)
+                if (processes->items[child].parent == processes->items[node].pid)
+                    stack[stack_count++] = child;
+        }
     }
     admin_buffer_string(output, "],\"footprint\":");
     snprintf(number, sizeof(number), "%ld", rss);
@@ -3871,8 +3937,19 @@ int main(int argc, char **argv) {
             if (!strcmp(setting_value, "off")) setting_value = "0";
             result = admin_settings_mutation(&paths, "disk", setting_value, NULL, false);
         } else if (!collect) {
-            admin_error("disk requires --collect or --quota");
-            result = 2;
+            AdminSettings settings;
+            char *reply = NULL, error[512];
+            if (!admin_settings_load(&paths, &settings)) {
+                admin_error("cannot read settings");
+                result = 1;
+            } else {
+                uint64_t quota = (uint64_t)(settings.quota * 1024.0 * 1024.0 * 1024.0);
+                result = ananke_dashboard_disk_report_json(paths.ananke, paths.name,
+                    paths.moirae, paths.moirai, quota, &reply, error, sizeof error);
+                if (result) admin_error("%s", error);
+                else { fputs(reply, stdout); putchar('\n'); }
+                free(reply);
+            }
         } else result = admin_disk_collect(&paths);
     } else if (strcmp(command, "detach") == 0 || strcmp(command, "forget") == 0) {
         result = admin_detach_or_forget(&paths, strcmp(command, "forget") == 0, force);

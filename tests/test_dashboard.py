@@ -213,6 +213,12 @@ class RegistryTest(HomeCase):
                                    capture_output=True, text=True, check=True)
         self.assertEqual(set(json.loads(completed.stdout)), {"default", "live"})
 
+        completed = subprocess.run([admin, "--home", self.root, "status", "--json"],
+                                   capture_output=True, text=True, check=True)
+        native = json.loads(completed.stdout)
+        python = api.snapshot(self.root, with_processes=True)
+        self.assertEqual(native["installations"], python["installations"])
+
 
 class ScanTest(HomeCase):
     def test_models_and_links(self):

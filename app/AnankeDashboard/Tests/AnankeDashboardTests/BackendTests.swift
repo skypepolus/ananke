@@ -43,10 +43,17 @@ final class BackendTests: XCTestCase {
         XCTAssertTrue(result.isEmpty)
     }
 
+    func testBackendCanLocateWithoutPythonScript() {
+        let backend = Backend(python: nil, script: nil, admin: "/tmp/admin")
+        XCTAssertTrue(backend.usesAdmin(["status", "--json"]))
+        XCTAssertNil(backend.python)
+        XCTAssertNil(backend.script)
+    }
+
     func testNativeRoutingPreservesSandboxAndCompleteStatus() {
         let backend = Backend(python: "/usr/bin/python3", script: "/tmp/dashboard", admin: "/tmp/admin")
-        XCTAssertFalse(backend.usesAdmin(["status", "--json"]))
-        XCTAssertFalse(backend.usesAdmin(["processes", "--json"]))
+        XCTAssertTrue(backend.usesAdmin(["status", "--json"]))
+        XCTAssertTrue(backend.usesAdmin(["processes", "--json"]))
         for command in ["prompt", "gateways", "proxies", "gateway-models", "start", "stop", "log", "settings"] {
             XCTAssertTrue(backend.usesAdmin([command, "default"]))
             XCTAssertTrue(backend.usesAdmin([command, "sandbox"]))
@@ -57,7 +64,7 @@ final class BackendTests: XCTestCase {
         }
         XCTAssertTrue(backend.usesAdmin(["disk", "sandbox", "--quota", "2"]))
         XCTAssertTrue(backend.usesAdmin(["disk", "sandbox", "--collect"]))
-        XCTAssertFalse(backend.usesAdmin(["disk", "sandbox", "--json"]))
+        XCTAssertTrue(backend.usesAdmin(["disk", "sandbox", "--json"]))
         XCTAssertTrue(backend.usesAdmin(["attach", "/tmp/sandbox"]))
         for command in ["clone", "export", "inspect", "import"] {
             XCTAssertTrue(backend.usesAdmin([command]))
@@ -67,10 +74,10 @@ final class BackendTests: XCTestCase {
 
     func testRunsStatusAndSandboxCommandsThroughLegacyBackend() async throws {
         let backend = Backend(python: "/bin/echo", script: "PYTHON_SCRIPT", admin: "/bin/echo")
-        for arguments in [["status", "--json"], ["models", "sandbox", "--json"]] {
-            let output = try await backend.run(arguments)
-            XCTAssertTrue(String(decoding: output, as: UTF8.self).hasPrefix("PYTHON_SCRIPT "))
-        }
+        let status = try await backend.run(["status", "--json"])
+        XCTAssertEqual(String(decoding: status, as: UTF8.self), "status --json\n")
+        let models = try await backend.run(["models", "sandbox", "--json"])
+        XCTAssertEqual(String(decoding: models, as: UTF8.self), "models sandbox --json\n")
         let output = try await backend.run(["settings", "sandbox", "--json"])
         XCTAssertEqual(String(decoding: output, as: UTF8.self), "settings sandbox --json\n")
     }

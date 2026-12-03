@@ -38,6 +38,10 @@ int ananke_dashboard_disk_collect_json(const char *home, const char *name,
                                        const char *moirae, const char *moirai,
                                        double quota_gib, char **reply,
                                        char *error, size_t error_size);
+int ananke_dashboard_disk_report_json(const char *home, const char *name,
+                                      const char *moirae, const char *moirai,
+                                      unsigned long long quota, char **reply,
+                                      char *error, size_t error_size);
 
 /* Lists saved conversations as JSON. Prompt operations require an idle,
  * replayable record and atomically invalidate its engine links. */

@@ -10,24 +10,25 @@ and streaming installation of model weights (phase 3).
 ## Running
 
 ```bash
-python3 tools/ananke_dash.py tui                  # terminal dashboard (curses)
-make build/ananke-tui                            # experimental Python-free dashboard
-build/ananke-tui                                 # default installation and registered sandboxes
+make build/ananke-tui                            # Python-free terminal dashboard
+build/ananke-tui                                 # preferred terminal dashboard
+python3 tools/ananke_dash.py tui                  # legacy Python dashboard
 make build/ananke-approvals                       # experimental native approval view
 build/ananke-approvals --socket /absolute/path/to/moirai.sock
 swift run --package-path app/AnankeDashboard --scratch-path /tmp/ananke-swift   # native window
 python3 tools/ananke_dash.py status [--json]      # what the windows show, as text or JSON
 ```
 
-The full Python dashboard needs only the Python standard library (3.9 or later). The window finds `tools/ananke_dash.py` by walking up
-from its executable; set `ANANKE_DASH_SCRIPT` to name it and `ANANKE_PYTHON` to choose the interpreter. Keep SwiftPM's
+The installed window and native terminal dashboard do not start Python for the
+supported dashboard flow. The legacy
+Python dashboard needs only the standard library (3.9 or later); set `ANANKE_DASH_SCRIPT`
+and `ANANKE_PYTHON` only to enable its fallback. Keep SwiftPM's
 build directory (`--scratch-path`) out of a synced folder such as OneDrive.
 
 To have an application you can open from Finder (and put in `~/Applications`), run
 `app/AnankeDashboard/bundle.sh [OUTPUT_DIR]`. It builds the release executable and wraps it in `AnankeDashboard.app`
-(ad-hoc signed; the first time macOS may ask you to confirm with right-click, Open). The bundle remembers where
-`tools/ananke_dash.py` is, and `ANANKE_PYTHON` and `ANANKE_HOME` when they are set while it is built, so it works from
-anywhere. A window started by `swift run` is not an application to macOS, so assistive tools and the Dock do not see it;
+(ad-hoc signed; the first time macOS may ask you to confirm with right-click, Open). The bundle remembers `ananke-admin` and `ANANKE_HOME`/`MYTH_OF_ER_HOME` when set
+while it is built, so it works from anywhere. A window started by `swift run` is not an application to macOS, so assistive tools and the Dock do not see it;
 the bundle is.
 
 Terminal keys: up/down (or `k`/`j`) select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 10 s), `g` refresh

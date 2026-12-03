@@ -15,8 +15,8 @@ private final class Collected: @unchecked Sendable {
 }
 
 struct Backend {
-    var python: String
-    var script: String
+    var python: String?
+    var script: String?
     var admin: String?
 
     /// The Python script is found beside the sources for installer/legacy operations. ANANKE_ADMIN, MOIRAI_PATH or
@@ -33,7 +33,8 @@ struct Backend {
             }
         }
         if let script = environment["ANANKE_DASH_SCRIPT"] {
-            return Backend(python: python, script: script, admin: explicitAdmin)
+            return Backend(python: explicitAdmin == nil ? python : nil,
+                           script: explicitAdmin == nil ? script : nil, admin: explicitAdmin)
         }
         var starts = [URL(fileURLWithPath: FileManager.default.currentDirectoryPath)]
         if let executable = Bundle.main.executableURL { starts.append(executable.resolvingSymlinksInPath()) }
@@ -50,13 +51,29 @@ struct Backend {
                             if FileManager.default.isExecutableFile(atPath: installed.path) { admin = installed.path }
                             else if FileManager.default.isExecutableFile(atPath: checkout.path) { admin = checkout.path }
                         }
-                        return Backend(python: python, script: candidate.path, admin: admin)
+                        return Backend(python: admin == nil ? python : nil,
+                                       script: admin == nil ? candidate.path : nil, admin: admin)
                     }
+                }
+                if explicitAdmin == nil {
+                    let installed = directory.appendingPathComponent("bin/ananke-admin")
+                    let checkout = directory.appendingPathComponent("build/ananke-admin")
+                    if FileManager.default.isExecutableFile(atPath: installed.path) {
+                        explicitAdmin = installed.path
+                    } else if FileManager.default.isExecutableFile(atPath: checkout.path) {
+                        explicitAdmin = checkout.path
+                    }
+                }
+                if let explicitAdmin {
+                    let script = directory.appendingPathComponent("tools/ananke_dash.py")
+                    return Backend(python: FileManager.default.isExecutableFile(atPath: python) ? python : nil,
+                                   script: FileManager.default.fileExists(atPath: script.path) ? script.path : nil,
+                                   admin: explicitAdmin)
                 }
                 directory = directory.deletingLastPathComponent()
             }
         }
-        return nil
+        return explicitAdmin.map { Backend(python: nil, script: nil, admin: $0) }
     }
 
     /// Runs one subcommand off the main thread and returns its standard output.
@@ -67,6 +84,9 @@ struct Backend {
     func run(_ arguments: [String]) async throws -> Data {
         if usesAdmin(arguments), let admin {
             return try await runProcess(executable: admin, arguments: arguments)
+        }
+        guard let python, let script else {
+            throw CommandError(message: "native admin is not available for \(arguments.first ?? "this operation")")
         }
         return try await runProcess(executable: python, arguments: [script] + arguments)
     }
@@ -79,8 +99,13 @@ struct Backend {
         if ["clone", "export", "inspect", "import"].contains(command) {
             return true
         }
+        if ["status", "processes", "models"].contains(command) {
+            return true
+        }
         if command == "disk" {
-            return arguments.contains("--quota") || arguments.contains("--collect")
+            return arguments.contains("--quota") || arguments.contains("--collect") ||
+                   arguments.contains("--json") || arguments.contains("--restore") ||
+                   arguments.contains("--archives")
         }
         return arguments.count > 1 &&
             ["prompt", "gateways", "proxies", "gateway-models", "start", "stop",
@@ -223,6 +248,9 @@ struct Backend {
             process.executableURL = URL(fileURLWithPath: admin)
             process.arguments = ["install"] + arguments + ["--json"]
         } else {
+            guard let python, let script else {
+                throw CommandError(message: "native admin is required for this install")
+            }
             process.executableURL = URL(fileURLWithPath: python)
             process.arguments = [script] + ["install"] + arguments + ["--json"]
         }

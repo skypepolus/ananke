@@ -36,7 +36,7 @@ final class DashboardModel: ObservableObject {
 
     init() {
         if backend == nil {
-            fail("tools/ananke_dash.py was not found; set ANANKE_DASH_SCRIPT")
+            fail("ananke-admin was not found; set ANANKE_ADMIN")
         }
         refresh(full: true)
         loadDetail()

@@ -81,6 +81,12 @@ failed:
     return -1;
 }
 
+static int copy_optional(const char *source, const char *target) {
+    struct stat metadata;
+    if (lstat(source, &metadata)) return errno == ENOENT ? 0 : -1;
+    return copy_file(source, target);
+}
+
 static int is_aot(const char *name, off_t size) {
     size_t length = strlen(name);
     return size >= 256LL * 1024 * 1024 ||
@@ -183,6 +189,15 @@ int ananke_dashboard_clone(const char *home, const char *name,
     if (!file) goto system_failure;
     fprintf(file, "name = \"%s\"\ncreated = \"\"\ncloned_from = \"default\"\n", name);
     if (fclose(file)) goto system_failure;
+    char source_settings[PATH_MAX], target_settings[PATH_MAX], settings_dir[PATH_MAX];
+    snprintf(settings_dir, sizeof settings_dir, "%s/settings", home);
+    if (mkdir_path(settings_dir)) goto system_failure;
+    snprintf(source_settings, sizeof source_settings, "%s/settings/default.toml", home);
+    snprintf(target_settings, sizeof target_settings, "%s/settings/%s.toml", home, name);
+    if (copy_optional(source_settings, target_settings)) goto system_failure;
+    snprintf(source_settings, sizeof source_settings, "%s/settings/default.system.txt", home);
+    snprintf(target_settings, sizeof target_settings, "%s/settings/%s.system.txt", home, name);
+    if (copy_optional(source_settings, target_settings)) goto system_failure;
     snprintf(registration, sizeof registration, "%s/%s.toml", home, name);
     if (mkdir_path(home)) goto system_failure;
     file = fopen(registration, "w");

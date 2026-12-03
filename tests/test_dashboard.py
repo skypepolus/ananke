@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from dashboard import api, clone, procs, registry, scan, tomlio, tui  # noqa: E402
+from dashboard import api, clone, procs, registry, scan, settings, tomlio, tui  # noqa: E402
 from dashboard import cli  # noqa: E402
 
 try:
@@ -91,6 +91,8 @@ class RegistryTest(HomeCase):
 
     def test_native_clone_matches_structure_and_registration(self):
         make_installation(self.root / "default")
+        settings.set_prompt("default", "Inherited")
+        settings.set_builtin("default", {"clock": True}, force=True)
         (self.root / "default" / "moirae" / "bin").mkdir(exist_ok=True)
         admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
         environment = dict(os.environ, MYTH_OF_ER_HOME=str(self.root),
@@ -105,6 +107,8 @@ class RegistryTest(HomeCase):
         self.assertTrue((destination / "moirae" / "bin" / "qwen3.5-27b" /
                          "fp16" / "weights_aot.bin").is_symlink())
         self.assertEqual(registry.get("box").path, destination)
+        self.assertEqual(settings.get_prompt("box"), "Inherited")
+        self.assertTrue(settings.load("box")["builtin_mcp"]["clock"])
 
     def test_native_attach_detach_forget_matches_python(self):
         path = self.sandbox_dir()

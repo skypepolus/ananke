@@ -20,7 +20,9 @@ python3 tools/ananke_dash.py status [--json]      # what the windows show, as te
 ```
 
 The installed window and native terminal dashboard do not start Python for the
-supported dashboard flow. The legacy
+supported dashboard flow. Root `make install` and `make upgrade` also have no
+Python prerequisite; Python is needed only for tests, reference tooling, and
+unsupported legacy model families. The legacy
 Python dashboard needs only the standard library (3.9 or later); set `ANANKE_DASH_SCRIPT`
 and `ANANKE_PYTHON` only to enable its fallback. Keep SwiftPM's
 build directory (`--scratch-path`) out of a synced folder such as OneDrive.

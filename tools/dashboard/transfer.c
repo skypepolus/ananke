@@ -179,11 +179,20 @@ int ananke_dashboard_export(const char *home, const char *name,
     char *manifest = NULL, *files = NULL;
     FILE *stream = NULL;
     size_t files_count = 0;
-    int result = -1;
+    int result = -1, has_toml = 0, has_prompt = 0;
     (void)moirae;
     if (!destination || destination[0] != '/') { errorf(error, error_size, "destination must be absolute"); return -1; }
     if (!mkdtemp(stage)) { errorf(error, error_size, "cannot create export staging directory"); return -1; }
     if (!conversations && !settings) { errorf(error, error_size, "nothing selected to export"); goto done; }
+    if (settings) {
+        struct stat metadata;
+        toml = malloc(PATH_MAX); prompt = malloc(PATH_MAX);
+        if (!toml || !prompt) goto done;
+        snprintf(toml, PATH_MAX, "%s/settings/%s.toml", home, name);
+        snprintf(prompt, PATH_MAX, "%s/settings/%s.system.txt", home, name);
+        has_toml = lstat(toml, &metadata) == 0 && S_ISREG(metadata.st_mode);
+        has_prompt = lstat(prompt, &metadata) == 0 && S_ISREG(metadata.st_mode);
+    }
     FILE *manifest_stream = NULL;
     char *manifest_data = NULL;
     size_t manifest_size = 0;
@@ -194,8 +203,10 @@ int ananke_dashboard_export(const char *home, const char *name,
     int content = 0;
     if (conversations) fprintf(manifest_stream, "\"conversations\""), content = 1;
     if (settings) fprintf(manifest_stream, "%s\"settings\"", content ? "," : "");
-    fputs("],\"conversations\":[],\"skipped\":[],\"models\":[],\"settings\":{\"toml\":false,\"prompt\":false},\"files\":{",
-          manifest_stream);
+    fprintf(manifest_stream,
+            "],\"conversations\":[],\"skipped\":[],\"models\":[],"
+            "\"settings\":{\"toml\":%s,\"prompt\":%s},\"files\":{",
+            has_toml ? "true" : "false", has_prompt ? "true" : "false");
     if (conversations) {
         DIR *directory = opendir(session);
         struct dirent *entry;
@@ -233,9 +244,6 @@ file_failed:
         if (directory) closedir(directory);
     }
     if (settings) {
-        toml = malloc(PATH_MAX); prompt = malloc(PATH_MAX);
-        snprintf(toml, PATH_MAX, "%s/settings/%s.toml", home, name);
-        snprintf(prompt, PATH_MAX, "%s/settings/%s.system.txt", home, name);
         char *targets[] = {"settings.toml", "system.txt"};
         char *sources[] = {toml, prompt};
         char *setting_dir = join(stage, "settings");
@@ -381,12 +389,14 @@ int ananke_dashboard_import(const char *home, const char *name,
             mkdir_path(directory); free(directory);
             target = malloc(PATH_MAX);
             snprintf(target, PATH_MAX, "%s/settings/%s.toml", home, name);
+            unlink(target);
         } else if (!strcmp(relative, "settings/system.txt")) {
             char *directory = malloc(PATH_MAX);
             snprintf(directory, PATH_MAX, "%s/settings", home);
             mkdir_path(directory); free(directory);
             target = malloc(PATH_MAX);
             snprintf(target, PATH_MAX, "%s/settings/%s.system.txt", home, name);
+            unlink(target);
         }
         if (target && private_copy(from, target)) {
             free(from); free(target);

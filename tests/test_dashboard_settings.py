@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -37,6 +38,37 @@ def conversation(moirai_root, session_id=ID, messages=None, **fields):
 
 
 class SettingsTest(HomeCase):
+    def test_native_prompt_backend_is_shared_and_preserves_fallback(self):
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        with mock.patch.object(api.tools, "native_admin", return_value=str(admin)):
+            with mock.patch.object(settings, "set_prompt", side_effect=AssertionError("unexpected Python fallback")):
+                self.assertTrue(api.set_default_prompt("default", "한국어\n"))
+                self.assertEqual(settings.get_prompt("default"), "한국어\n")
+                self.assertFalse(api.set_default_prompt("default", " \t"))
+            self.assertTrue(api.set_default_prompt("default", "x\0y"))
+            self.assertEqual(settings.get_prompt("default"), "x\0y")
+        with mock.patch.object(api.tools, "native_admin", return_value=None):
+            self.assertTrue(api.set_default_prompt("default", "fallback"))
+            self.assertEqual(settings.get_prompt("default"), "fallback")
+
+    def test_native_prompt_cli_preserves_input_and_reports_errors(self):
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        def call(*args, data=None):
+            return subprocess.run([str(admin), "prompt", "default", *args], input=data,
+                                  text=True, capture_output=True, timeout=15)
+        result = call("set", data="one\nsecond\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(settings.get_prompt("default"), "one\nsecond\n")
+        self.assertEqual(call("get").stdout, "one\nsecond\n")
+        source = self.root / "prompt.txt"
+        source.write_text("from file\n", encoding="utf-8")
+        self.assertEqual(call("set", "--file", str(source)).returncode, 0)
+        self.assertEqual(settings.get_prompt("default"), "from file\n")
+        result = call("set", data="x" * (settings.MAX_PROMPT_BYTES + 1))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(settings.get_prompt("default"), "from file\n")
+        self.assertEqual(call("clear").stdout, "system prompt cleared\n")
+
     def test_prompt_round_trip_and_limits(self):
         self.assertFalse(settings.has_prompt("default"))
         self.assertTrue(settings.set_prompt("default", "Be brief.\nAnswer in French.\n"))

@@ -2,8 +2,10 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import socket as sockets
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -189,6 +191,122 @@ class NativeToolsTest(FastRetryCase):
             tools.answer_approval(target, "nope", "approve")
         with self.assertRaisesRegex(tools.FeedError, "cannot reach"):
             tools.list_approvals("unix:" + os.path.join(self.directory.name, "nobody.sock"))
+
+    def test_native_admin_approval_core(self):
+        server, _ = self.server()
+        binary = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+
+        def call(*args):
+            return subprocess.run([str(binary), "approvals", "--socket", server.path, "--json", *args],
+                                  text=True, capture_output=True, timeout=15)
+
+        listed = call()
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(json.loads(listed.stdout)["approvals"], [server.approval])
+        decided = call("--approve", ASKED["id"].lower())
+        self.assertEqual(decided.returncode, 0, decided.stderr)
+        self.assertEqual(json.loads(decided.stdout)["approval"]["state"], "approved")
+        self.assertEqual(server.requests[-1]["id"], ASKED["id"])
+        self.assertEqual(server.requests[-1]["by"], "dashboard")
+        conflict = call("--deny", ASKED["id"])
+        self.assertNotEqual(conflict.returncode, 0)
+        self.assertIn("conflict: already approved", conflict.stderr)
+        invalid = call("--suspend", "not-an-id")
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("16 hexadecimal", invalid.stderr)
+
+    def test_approval_socket_fallback_when_admin_unavailable(self):
+        server, target = self.server()
+        with mock.patch.object(tools, "native_admin", return_value=None):
+            self.assertEqual(tools.list_approvals(target), [server.approval])
+            self.assertEqual(tools.answer_approval(target, ASKED["id"], "deny")["state"], "denied")
+
+    def test_native_admin_rejects_bad_gateway_frames(self):
+        binary = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        wrong_shape = b'{"ok":true,"approvals":{}}'
+        for index, frame in enumerate((struct.pack(">I", 0), struct.pack(">I", 32 * 1024 * 1024 + 1),
+                                       struct.pack(">I", 2) + b"{}",
+                                       struct.pack(">I", len(wrong_shape)) + wrong_shape)):
+            with self.subTest(frame=index):
+                path = os.path.join(self.directory.name, "bad%d.sock" % index)
+                listener = sockets.socket(sockets.AF_UNIX, sockets.SOCK_STREAM)
+                listener.bind(path)
+                listener.listen(1)
+
+                def serve():
+                    conn, _ = listener.accept()
+                    with conn:
+                        header = b""
+                        while len(header) < 4:
+                            header += conn.recv(4 - len(header))
+                        remaining = struct.unpack(">I", header)[0]
+                        while remaining:
+                            remaining -= len(conn.recv(remaining))
+                        conn.sendall(frame)
+                    listener.close()
+
+                thread = threading.Thread(target=serve)
+                thread.start()
+                result = subprocess.run([str(binary), "approvals", "--socket", path, "--json"],
+                                        text=True, capture_output=True, timeout=15)
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr)
+
+    def test_native_approvals_tui_answers_without_python_backend(self):
+        server, _ = self.server(asked=dict(ASKED, detail="diff\n\x1b]0;bad\x07"))
+        binary = Path(__file__).resolve().parents[1] / "build" / "ananke-approvals"
+        master, slave = os.openpty()
+        env = dict(os.environ, TERM="xterm")
+        try:
+            process = subprocess.Popen([str(binary), "--socket", server.path], stdin=slave, stdout=slave,
+                                       stderr=slave, env=env)
+        finally:
+            os.close(slave)
+        output = bytearray()
+
+        def wait_output(needle):
+            deadline = time.monotonic() + 8
+            while needle not in output and time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        chunk = os.read(master, 8192)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+            self.assertIn(needle, output)
+
+        try:
+            wait_output(b"run: make test")
+            os.write(master, b"y")
+            wait_output(b"Answered")
+            os.write(master, b"q")
+            deadline = time.monotonic() + 8
+            while process.poll() is None and time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        output.extend(os.read(master, 8192))
+                    except OSError:
+                        break
+            self.assertEqual(process.wait(timeout=1), 0)
+            self.assertEqual(server.approval["state"], "approved")
+            self.assertEqual(server.approval["by"], "dashboard")
+            self.assertNotIn(b"\x1b]0;bad", output)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            os.close(master)
 
     def test_the_feed_follows_the_socket(self):
         later = dict(ASKED, id="00000000000000B2", type="approval_request", approval="00000000000000B2", sequence=1,
@@ -419,7 +537,10 @@ class TuiToolsTest(HomeCase):
         server = NativeServer(str(self.root))
         self.addCleanup(server.close)
         running = [{"pid": 1, "socket": server.path, "target": "unix:" + server.path}]
-        with mock.patch.object(api, "gateways", return_value=running):
+        binary = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        with mock.patch.object(api, "gateways", return_value=running), \
+             mock.patch.object(tools, "native_admin", return_value=str(binary)), \
+             mock.patch.object(tools, "_native_call", side_effect=AssertionError("unexpected Python fallback")):
             state = tui.State(self.root)
             state.scan = api.snapshot(self.root, with_processes=False)
             state.selected = 0

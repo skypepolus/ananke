@@ -25,6 +25,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "ananke_dashboard.h"
+
 #ifndef PATH_MAX
 #define PATH_MAX 4096
 #endif
@@ -1700,6 +1702,7 @@ static bool admin_executable(const char *path) {
 static int admin_settings_json(const AdminPaths *paths) {
     AdminSettings settings;
     char *prompt_path, *prompt = NULL, *templates, *builtins, *program;
+    char error[512];
     bool clocks[3], installed[3];
     const char *names[3] = {"clock", "timers", "reflection"};
     AdminBuffer output = {0};
@@ -1709,8 +1712,16 @@ static int admin_settings_json(const AdminPaths *paths) {
         return 1;
     }
     prompt_path = admin_format("%s/settings/%s.system.txt", paths->ananke, paths->name);
-    if (prompt_path) prompt = admin_read_file(prompt_path, ADMIN_MAX_PROMPT);
-    if (!prompt) prompt = admin_strdup("");
+    if (!prompt_path) {
+        admin_error("cannot allocate prompt path");
+        return 1;
+    }
+    prompt = ananke_dashboard_prompt_get(paths->ananke, paths->name, error, sizeof error);
+    if (!prompt) {
+        admin_error("%s", error);
+        free(prompt_path);
+        return 1;
+    }
     templates = admin_format("%s/share/chat_templates.json", paths->moirai);
     clocks[0] = settings.clock_on;
     clocks[1] = settings.timers_on;
@@ -1874,10 +1885,112 @@ static void admin_usage(void) {
           "  stop NAME [--force]\n"
           "  log NAME [--lines N]\n"
           "  settings NAME --json\n"
+          "  prompt NAME get|set|clear [--text TEXT|--file PATH]\n"
+          "  approvals --socket PATH [--approve ID|--deny ID|--suspend ID] --json\n"
           "  gateway-models NAME --json\n", stderr);
 }
 
 #ifndef ANANKE_ADMIN_NO_MAIN
+static int admin_prompt_command(const char *home, int argc, char **argv) {
+    AdminPaths paths;
+    char error[512], *owned = NULL;
+    const char *text = NULL;
+    int result = 1;
+    FILE *source = NULL;
+    if (argc < 2) {
+        admin_error("prompt requires NAME and get, set, or clear");
+        return 2;
+    }
+    if (strcmp(argv[1], "get") && strcmp(argv[1], "set") && strcmp(argv[1], "clear")) {
+        admin_error("prompt action must be get, set, or clear");
+        return 2;
+    }
+    if ((!strcmp(argv[1], "set") && argc != 2 &&
+         (argc != 4 || (strcmp(argv[2], "--text") && strcmp(argv[2], "--file")))) ||
+        (strcmp(argv[1], "set") && argc != 2)) {
+        admin_error("invalid prompt arguments");
+        return 2;
+    }
+    if (!admin_paths_init(&paths, home, argv[0])) {
+        admin_paths_free(&paths);
+        return 2;
+    }
+    if (!strcmp(argv[1], "get")) {
+        owned = ananke_dashboard_prompt_get(paths.ananke, paths.name, error, sizeof error);
+        if (!owned) admin_error("%s", error);
+        else { fputs(owned, stdout); result = 0; }
+        goto done;
+    }
+    if (!strcmp(argv[1], "clear")) text = "";
+    else if (argc == 4 && !strcmp(argv[2], "--text")) text = argv[3];
+    else {
+        if (argc == 4) {
+            source = fopen(argv[3], "rb");
+            if (!source) {
+                admin_error("cannot read %s: %s", argv[3], strerror(errno));
+                goto done;
+            }
+        } else {
+            if (isatty(STDIN_FILENO)) {
+                admin_error("give --text or --file, or pipe the text in");
+                goto done;
+            }
+            source = stdin;
+        }
+        owned = malloc(ADMIN_MAX_PROMPT + 2);
+        if (!owned) { admin_error("cannot allocate prompt"); goto done; }
+        size_t length = fread(owned, 1, ADMIN_MAX_PROMPT + 1, source);
+        if (ferror(source)) {
+            admin_error("cannot read prompt: %s", strerror(errno));
+            goto done;
+        }
+        if (length > ADMIN_MAX_PROMPT || memchr(owned, '\0', length)) {
+            admin_error("system prompt must be valid UTF-8 and at most 65536 bytes");
+            goto done;
+        }
+        owned[length] = '\0';
+        text = owned;
+    }
+    int saved = ananke_dashboard_prompt_set(paths.ananke, paths.name, text, error, sizeof error);
+    if (saved < 0) admin_error("%s", error);
+    else { printf("system prompt %s\n", saved ? "set" : "cleared"); result = 0; }
+done:
+    if (source && source != stdin) fclose(source);
+    free(owned);
+    admin_paths_free(&paths);
+    return result;
+}
+
+static int admin_approvals_command(int argc, char **argv) {
+    const char *path = NULL, *decision = NULL, *id = NULL;
+    bool json = false;
+    char error[512];
+    for (int i = 0; i < argc; ++i) {
+        if (!strcmp(argv[i], "--json")) json = true;
+        else if (!strcmp(argv[i], "--socket") && i + 1 < argc && !path) path = argv[++i];
+        else if ((!strcmp(argv[i], "--approve") || !strcmp(argv[i], "--deny") ||
+                  !strcmp(argv[i], "--suspend")) && i + 1 < argc && !decision) {
+            decision = argv[i] + 2;
+            id = argv[++i];
+        } else {
+            admin_error("invalid approvals option %s", argv[i]);
+            return 2;
+        }
+    }
+    if (!path || !json) {
+        admin_error("approvals requires --socket PATH and --json");
+        return 2;
+    }
+    char *reply = ananke_dashboard_approvals(path, id, decision, error, sizeof error);
+    if (!reply) {
+        admin_error("%s", error);
+        return 1;
+    }
+    puts(reply);
+    free(reply);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *home = NULL, *command, *name = NULL, *model = NULL;
     AdminPaths paths;
@@ -1892,6 +2005,10 @@ int main(int argc, char **argv) {
         return 2;
     }
     command = argv[index++];
+    if (strcmp(command, "approvals") == 0)
+        return admin_approvals_command(argc - index, argv + index);
+    if (strcmp(command, "prompt") == 0)
+        return admin_prompt_command(home, argc - index, argv + index);
     if (strcmp(command, "processes") != 0 && strcmp(command, "status") != 0) {
         if (argc - index < 1) {
             admin_usage();

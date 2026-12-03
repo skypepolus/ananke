@@ -6,6 +6,7 @@ JSON for the SwiftUI application, so the two front ends never disagree.
 from __future__ import annotations
 
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -267,6 +268,28 @@ def tool_feed(name, home=None):
 
 def set_default_prompt(name, text, home=None):
     _paths(name, home)
+    if name == "default":
+        data = settings.check_prompt(text)
+        if b"\0" not in data:
+            try:
+                executable = tools.native_admin()
+            except tools.FeedError as error:
+                raise settings.SettingsError(str(error)) from None
+            if executable:
+                environment = dict(os.environ, ANANKE_HOME=os.path.abspath(registry.home()))
+                try:
+                    result = subprocess.run([executable, "prompt", name, "set"], input=data,
+                                            capture_output=True, env=environment, timeout=15)
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    raise settings.SettingsError("cannot run native prompt backend: %s" % error) from None
+                if result.returncode:
+                    raise settings.SettingsError(result.stderr.decode("utf-8", errors="replace").strip()
+                                                 or "native prompt backend exited %d" % result.returncode)
+                if result.stdout == b"system prompt set\n":
+                    return True
+                if result.stdout == b"system prompt cleared\n":
+                    return False
+                raise settings.SettingsError("invalid native prompt backend reply")
     return settings.set_prompt(name, text)
 
 

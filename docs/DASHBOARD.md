@@ -11,6 +11,8 @@ and streaming installation of model weights (phase 3).
 
 ```bash
 python3 tools/ananke_dash.py tui                  # terminal dashboard (curses)
+make build/ananke-approvals                       # experimental native approval view
+build/ananke-approvals --socket /absolute/path/to/moirai.sock
 swift run --package-path app/AnankeDashboard --scratch-path /tmp/ananke-swift   # native window
 python3 tools/ananke_dash.py status [--json]      # what the windows show, as text or JSON
 ```
@@ -106,7 +108,26 @@ settings, gateway/proxy start/stop, logs and process discovery; tool events, con
 go directly through the gateway's Unix socket. For Qwen3.8 and MiniLM, the
 Python dashboard starts and observes `ananke-aot-install` when it is present
 and executable; otherwise it uses the Python installer. Other models and
-legacy archive/file-edit operations remain Python-backed. Starting:
+legacy archive/file-edit operations remain Python-backed.
+
+Approval listing and decisions use the shared C dashboard core through
+`ananke-admin approvals --socket PATH --json` when the native admin is
+available; both the window and the current Python TUI use it. Add
+`--approve ID`, `--deny ID`, or `--suspend ID` to answer. If the native admin
+is unavailable, the existing frontend socket implementation remains in use.
+An explicitly configured `ANANKE_ADMIN` must be executable. Rebuild and
+reinstall the admin when upgrading; older binaries do not support this command.
+The C API is declared in `include/ananke_dashboard.h` and built as
+`build/libananke-dashboard.a`. The rest of the Python-free TUI and native
+management core are not yet implemented. `ananke-approvals` is a standalone
+native approval view, not a replacement for the full terminal dashboard.
+The default installation's system prompt is also read and written by the
+shared C core; the window and existing TUI use native writes when the admin
+is available. Sandbox prompt edits and prompts containing NUL still use the
+Python backend. Other settings, sandbox operations, install job management,
+and archive operations have not yet been migrated.
+
+Starting:
 
 1. makes a configuration with `moirai --discover --prefix <moirae>` for the models the installation holds, with the
    chosen model as its default, in `<ANANKE_HOME>/gateway/NAME.json` (replaced at every start; `--config FILE` uses

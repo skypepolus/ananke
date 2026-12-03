@@ -9,9 +9,11 @@ from __future__ import annotations
 import collections
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import socket
+import subprocess
 import threading
 
 from . import native, procs, settings
@@ -156,10 +158,48 @@ def _native_call(base, request):
         raise FeedError("cannot reach the gateway at %s: %s" % (path, error)) from None
 
 
+def native_admin():
+    explicit = os.environ.get("ANANKE_ADMIN")
+    if explicit:
+        if not os.path.isfile(explicit) or not os.access(explicit, os.X_OK):
+            raise FeedError("ANANKE_ADMIN is not executable: %s" % explicit)
+        return explicit
+    root = os.environ.get("MOIRAI_PATH")
+    if not root and os.environ.get("MYTH_OF_ER_HOME"):
+        root = os.path.join(os.environ["MYTH_OF_ER_HOME"], ".moirai")
+    if not root:
+        root = os.path.join(os.path.expanduser("~"), ".moirai")
+    candidates = [Path(root) / "bin" / "ananke-admin"]
+    candidates.append(Path(__file__).resolve().parents[2] / "build" / "ananke-admin")
+    return next((str(path) for path in candidates if path.is_file() and os.access(path, os.X_OK)), None)
+
+
+def _admin_approval_call(target, decision=None, approval_id=None):
+    executable = native_admin()
+    if executable is None:
+        return None
+    path = native.split(_target(target))[0]
+    arguments = [executable, "approvals", "--socket", path, "--json"]
+    if decision:
+        arguments.extend(["--" + decision, approval_id])
+    try:
+        result = subprocess.run(arguments, text=True, capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise FeedError("cannot run native approval backend: %s" % error) from None
+    if result.returncode:
+        raise FeedError(result.stderr.strip() or "native approval backend exited %d" % result.returncode)
+    try:
+        reply = json.loads(result.stdout)
+        return reply["approval" if decision else "approvals"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise FeedError("invalid native approval reply: %s" % error) from None
+
+
 def list_approvals(target):
     """The questions whether a client's tool call may run that wait for an answer: [{"id", "conversation", "tool",
     "summary", "detail", "can_suspend", ...}], oldest first."""
-    return _native_call(_target(target), {"op": "approval.list"})["approvals"]
+    result = _admin_approval_call(target)
+    return result if result is not None else _native_call(_target(target), {"op": "approval.list"})["approvals"]
 
 
 DECISIONS = ("approve", "deny", "suspend")
@@ -172,6 +212,10 @@ def answer_approval(target, approval_id, decision, by="dashboard"):
         raise FeedError("an answer is approve, deny or suspend")
     if not re.fullmatch(r"[0-9A-Fa-f]{16}", approval_id or ""):
         raise FeedError("an approval ID is 16 hexadecimal digits")
+    if by == "dashboard":
+        result = _admin_approval_call(target, decision, approval_id)
+        if result is not None:
+            return result
     return _native_call(_target(target), {"op": "approval.decide", "id": approval_id.upper(), "decision": decision,
                                           "by": by})["approval"]
 

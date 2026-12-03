@@ -73,6 +73,9 @@ struct Backend {
 
     private func usesAdmin(_ arguments: [String]) -> Bool {
         guard let command = arguments.first else { return false }
+        if command == "prompt" {
+            return arguments.count > 1 && arguments[1] == "default"
+        }
         return ["status", "processes", "gateways", "proxies", "gateway-models",
                 "start", "stop", "log", "settings"].contains(command)
     }
@@ -167,17 +170,30 @@ struct Backend {
         let running = try await gateways(name)
         guard let socket = running.first?.socket else { return [] }
         struct Reply: Codable { var approvals: [Approval] }
-        return try JSONDecoder().decode(Reply.self,
-            from: try NativeSocket.call(path: socket, ["op": "approval.list"])).approvals
+        let data: Data
+        if let admin {
+            data = try await runProcess(executable: admin, arguments: ["approvals", "--socket", socket, "--json"])
+        } else {
+            data = try NativeSocket.call(path: socket, ["op": "approval.list"])
+        }
+        return try JSONDecoder().decode(Reply.self, from: data).approvals
     }
 
     func answerApproval(_ name: String, id: String, decision: String) async throws -> Approval {
         let running = try await gateways(name)
         guard let socket = running.first?.socket else { throw CommandError(message: "no gateway is running") }
         struct Reply: Codable { var approval: Approval }
-        return try JSONDecoder().decode(Reply.self, from: try NativeSocket.call(
-            path: socket, ["op": "approval.decide", "id": id, "decision": decision, "by": "dashboard"]
-        )).approval
+        let data: Data
+        if let admin {
+            data = try await runProcess(executable: admin, arguments: [
+                "approvals", "--socket", socket, "--\(decision)", id, "--json"
+            ])
+        } else {
+            data = try NativeSocket.call(
+                path: socket, ["op": "approval.decide", "id": id, "decision": decision, "by": "dashboard"]
+            )
+        }
+        return try JSONDecoder().decode(Reply.self, from: data).approval
     }
 
     func models(_ name: String) async throws -> [ModelEntry] {

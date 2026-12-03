@@ -1,3 +1,4 @@
+#define _DARWIN_C_SOURCE
 #define ANANKE_ADMIN_NO_MAIN
 #include "../tools/dashboard/admin.c"
 
@@ -12,6 +13,55 @@ static void test_numbers_and_names(void) {
     assert(admin_valid_name("alpha-2"));
     assert(!admin_valid_name("default"));
     assert(!admin_valid_name("../escape"));
+}
+
+static void test_native_prompt(void) {
+    char home[] = "/tmp/ananke-prompt-XXXXXX";
+    char settings_path[PATH_MAX], path[PATH_MAX], nested[PATH_MAX], nested_settings[PATH_MAX], error[512];
+    struct stat st;
+    assert(mkdtemp(home));
+    assert(snprintf(settings_path, sizeof settings_path, "%s/settings", home) < (int)sizeof settings_path);
+    assert(snprintf(path, sizeof path, "%s/default.system.txt", settings_path) < (int)sizeof path);
+    char *value = ananke_dashboard_prompt_get(home, "default", error, sizeof error);
+    assert(value && !strcmp(value, ""));
+    free(value);
+    assert(ananke_dashboard_prompt_set(home, "default", "A \xc3\xa9\n", error, sizeof error) == 1);
+    assert(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600);
+    value = ananke_dashboard_prompt_get(home, "default", error, sizeof error);
+    assert(value && !strcmp(value, "A \xc3\xa9\n"));
+    free(value);
+    assert(ananke_dashboard_prompt_set(home, "default", "\xed\xa0\x80", error, sizeof error) == -1);
+    assert(ananke_dashboard_prompt_set(home, "../escape", "bad", error, sizeof error) == -1);
+    value = ananke_dashboard_prompt_get(home, "default", error, sizeof error);
+    assert(value && !strcmp(value, "A \xc3\xa9\n"));
+    free(value);
+    char *big = malloc(65538);
+    assert(big);
+    memset(big, 'x', 65537);
+    big[65536] = '\0';
+    assert(ananke_dashboard_prompt_set(home, "default", big, error, sizeof error) == 1);
+    big[65536] = 'x';
+    big[65537] = '\0';
+    assert(ananke_dashboard_prompt_set(home, "default", big, error, sizeof error) == -1);
+    free(big);
+    assert(ananke_dashboard_prompt_set(home, "default", " \t\n", error, sizeof error) == 0);
+    assert(access(path, F_OK) == -1 && errno == ENOENT);
+    assert(ananke_dashboard_prompt_set(home, "default", "", error, sizeof error) == 0);
+    assert(symlink("/dev/null", path) == 0);
+    assert(!ananke_dashboard_prompt_get(home, "default", error, sizeof error));
+    assert(ananke_dashboard_prompt_set(home, "default", "replacement", error, sizeof error) == 1);
+    assert(lstat(path, &st) == 0 && S_ISREG(st.st_mode));
+    assert(unlink(path) == 0);
+    assert(snprintf(nested, sizeof nested, "%s/nested/home", home) < (int)sizeof nested);
+    assert(snprintf(nested_settings, sizeof nested_settings, "%s/settings", nested) < (int)sizeof nested_settings);
+    assert(ananke_dashboard_prompt_set(nested, "default", "nested", error, sizeof error) == 1);
+    assert(ananke_dashboard_prompt_set(nested, "default", "", error, sizeof error) == 0);
+    assert(rmdir(nested_settings) == 0);
+    assert(rmdir(nested) == 0);
+    assert(snprintf(nested, sizeof nested, "%s/nested", home) < (int)sizeof nested);
+    assert(rmdir(nested) == 0);
+    assert(rmdir(settings_path) == 0);
+    assert(rmdir(home) == 0);
 }
 
 static void test_json_and_configuration(void) {
@@ -154,6 +204,7 @@ static void test_process_and_status_shapes(void) {
 
 int main(void) {
     test_numbers_and_names();
+    test_native_prompt();
     test_json_and_configuration();
     test_command_socket_parsing();
     test_spawn_preserves_template_and_mcp_settings();

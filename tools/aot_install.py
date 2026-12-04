@@ -912,7 +912,8 @@ def main(argv=None):
     selected = MODELS if args.model == "all" else {
         args.model: MODELS.get(args.model) or SHARDED_MODELS.get(args.model) or QWEN35_MODELS[args.model]}
     accepted = {value.lower() for value in args.accept_license}
-    if sys.stdin.isatty() and len(accepted) < len({spec["license"] for spec in selected.values()}):
+    if (not args.progress_json and sys.stdin.isatty() and
+            len(accepted) < len({spec["license"] for spec in selected.values()})):
         for spec in {item["license"]: item for item in selected.values()}.values():
             if spec["license"] in accepted:
                 continue

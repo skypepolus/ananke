@@ -233,9 +233,14 @@ class Qwen35InstallTest(unittest.TestCase):
 
     def test_the_command_line_reports_a_refusal_as_an_event(self):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        stdin = mock.Mock()
+        stdin.isatty.return_value = True
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(INSTALLER.sys, "stdin", stdin), \
+                mock.patch("builtins.input") as prompt:
             with self.assertRaises(SystemExit) as stopped:
                 INSTALLER.main(["tiny", "--prefix", str(self.prefix), "--progress-json"])
+        prompt.assert_not_called()
         self.assertEqual(stopped.exception.code, 1)
         events = [json.loads(line) for line in out.getvalue().splitlines() if line.startswith("{")]
         self.assertEqual(events[-1]["event"], "error")

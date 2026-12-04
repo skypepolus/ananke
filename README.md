@@ -45,6 +45,10 @@ these supported models, run preflight checks, stream JSON progress, and cancel
 the install process group.
 Other model families retain the Python catalog/installer fallback. The installed
 dashboard's supported flows do not start Python.
+Ananke's native dashboard and installer currently compile and link Moirai's
+JSON parser and dynamic buffer sources at build time (`../moirai/src/json.c` and
+`buf.c`); that is a source-build dependency, not a runtime Python or Moirai
+process dependency.
 The TinyRoBERTa SQuAD2 converter validates the pinned six-layer RoBERTa QA
 contract and emits the FP32 AOT weights consumed by Moirae's Metal process.
 

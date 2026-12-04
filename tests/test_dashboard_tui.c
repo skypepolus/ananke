@@ -58,6 +58,22 @@ static void test_install_progress(void) {
     assert(dashboard_input_timeout(&state) == 2000);
 }
 
+static void test_install_cancellation(void) {
+    posix_spawnattr_t attributes;
+    pid_t child;
+    char *args[] = {"/bin/sleep", "60", NULL};
+    assert(posix_spawnattr_init(&attributes) == 0);
+    assert(posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP) == 0);
+    assert(posix_spawnattr_setpgroup(&attributes, 0) == 0);
+    assert(posix_spawn(&child, args[0], NULL, &attributes, args, environ) == 0);
+    posix_spawnattr_destroy(&attributes);
+    Dashboard state = {.install_pid = child, .install_out = -1, .install_err = -1,
+                       .install_model = "all-MiniLM-L6-v2"};
+    cancel_install(&state, 1);
+    assert(state.install_pid == 0);
+    assert(waitpid(child, NULL, WNOHANG) == -1 && errno == ECHILD);
+}
+
 static void test_terminal(int editor_fails) {
     char home[] = "/tmp/ananke-tui-pty-XXXXXX";
     char output[65536] = "";
@@ -154,6 +170,7 @@ int main(void) {
     test_admin_commands();
     test_editor_arguments();
     test_install_progress();
+    test_install_cancellation();
     test_terminal(0);
     test_terminal(1);
     return 0;

@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <wchar.h>
 #include <wctype.h>
@@ -516,6 +517,12 @@ static void update_install_progress(Dashboard *state, const char *line) {
     json_free(value);
 }
 
+static void close_install_pipes(Dashboard *state) {
+    if (state->install_out >= 0) close(state->install_out);
+    if (state->install_err >= 0) close(state->install_err);
+    state->install_out = state->install_err = -1;
+}
+
 static void poll_install(Dashboard *state) {
     char block[4096];
     if (state->install_pid <= 0) return;
@@ -543,8 +550,7 @@ static void poll_install(Dashboard *state) {
     int status;
     pid_t ended = waitpid(state->install_pid, &status, WNOHANG);
     if (ended == state->install_pid) {
-        close(state->install_out);
-        close(state->install_err);
+        close_install_pipes(state);
         state->install_pid = 0;
         if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
             snprintf(state->message, sizeof state->message, "installed %s", state->install_model);
@@ -554,6 +560,26 @@ static void poll_install(Dashboard *state) {
             snprintf(state->message, sizeof state->message, "install failed: %s",
                      *state->install_error ? state->install_error : "installer exited");
     }
+}
+
+static void cancel_install(Dashboard *state, int wait) {
+    if (state->install_pid <= 0) return;
+    pid_t child = state->install_pid;
+    kill(-child, SIGTERM);
+    snprintf(state->message, sizeof state->message, "cancelling %s...", state->install_model);
+    if (!wait) return;
+    for (int i = 0; i < 200 && state->install_pid > 0; ++i) {
+        poll_install(state);
+        if (state->install_pid <= 0) return;
+        struct timespec delay = {.tv_nsec = 50000000};
+        nanosleep(&delay, NULL);
+    }
+    kill(-child, SIGKILL);
+    int status;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    close_install_pipes(state);
+    state->install_pid = 0;
+    snprintf(state->message, sizeof state->message, "install cancelled");
 }
 
 static int dashboard_input_timeout(const Dashboard *state) {
@@ -847,7 +873,10 @@ static int dashboard_main(Dashboard *state) {
             else if (key == 'g') refresh_conversations(state);
             continue;
         }
-        if (key == 'q' || key == 27) break;
+        if (key == 'q' || key == 27) {
+            cancel_install(state, 1);
+            break;
+        }
         if (key == ERR && state->install_pid > 0) continue;
         if (key == ERR || key == 'g') {
             if (refresh_dashboard(state)) snprintf(state->message, sizeof state->message, "refreshed");
@@ -909,8 +938,7 @@ static int dashboard_main(Dashboard *state) {
                 }
             }
         } else if (key == 'x' && state->install_pid > 0) {
-            kill(-state->install_pid, SIGTERM);
-            snprintf(state->message, sizeof state->message, "cancelling %s...", state->install_model);
+            cancel_install(state, 0);
         } else if (key == 'd' || key == 'f') {
             char name[65] = "", question[256];
             if (dashboard_name(state, name)) {

@@ -21,7 +21,7 @@ python3 tools/ananke_dash.py status [--json]      # what the windows show, as te
 
 The installed window and native terminal dashboard do not start Python for the
 supported dashboard flow. Root `make install` and `make upgrade` also have no
-Python prerequisite; Python is needed only for tests, reference tooling, and
+Python prerequisite from a clean checkout; Python is needed only for tests, reference tooling, and
 unsupported legacy model families. The legacy
 Python dashboard needs only the standard library (3.9 or later); set `ANANKE_DASH_SCRIPT`
 and `ANANKE_PYTHON` only to enable its fallback. Keep SwiftPM's
@@ -35,8 +35,9 @@ the bundle is.
 
 Terminal keys: up/down (or `k`/`j`) select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 10 s), `g` refresh
 now, `c` clone, `a` attach, `d` detach, `f` forget, `o` export, `l` import, `p` default prompt, `m` built-in
-MCP, `s` conversations, `t` tool calls, `n` models, `u` start a gateway, `h` stop it, `w` proxy setting, `z` idle
-suspend, `b` disk quota, `v` approvals, `x` show the run command, and `q` quit.
+MCP, `s` conversations, `t` tool-call display, `n` list models, uppercase `I` install, `u` start a gateway, `h`
+stop it, `w` proxy setting, `z` idle suspend, `b` disk quota, `v` approvals, `x` cancel an active install, and `q`
+cancel an active install and quit.
 
 ## Commands
 
@@ -73,7 +74,7 @@ window use those forms for supported flows.
 | `disk NAME [--quota GIB\|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]` | the disk quota of an installation: show what it keeps, set the quota, bring it under the quota, list or restore archived conversations (see "Disk quota") |
 | `gateways NAME [--json]` | the gateways running against an installation, with their sockets (`{pid, socket, target}`) |
 | `tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]` | follow a gateway's tool calls as they happen |
-| `approvals NAME [--approve ID \| --deny ID \| --suspend ID] [--url unix:SOCKET] [--json]` | list pending tool-approval questions, or answer one |
+| `approvals --socket PATH [--approve ID \| --deny ID \| --suspend ID] [--json]` | list pending tool-approval questions, or answer one |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
 | `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
 | `install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force] [--json]` | stream a model's weights into `NAME` |
@@ -84,10 +85,13 @@ window use those forms for supported flows.
 | `ananke-admin import SOURCE NAME PATH` | native verified import into a cloned sandbox |
 | `tui` | the terminal dashboard |
 
-`--home DIR` (or `$ANANKE_HOME`) replaces `~/.ananke`; so does `$MYTH_OF_ER_HOME/.ananke`, and with `MYTH_OF_ER_HOME` set the
-**default** installation is `$MYTH_OF_ER_HOME/.moirae` and `.moirai` too (a whole installation in one directory, for
-rehearsing QUICKSTART.md; the gateway and engines read the variable as well). Command failures are written to standard
-error and normally exit 1.
+For the legacy Python CLI, `--home DIR` (or `$ANANKE_HOME`) replaces
+`~/.ananke`. For `ananke-admin` and the native TUI, `--home DIR` is the suite
+home: the registry is `$DIR/.ananke` and the default installation is
+`$DIR/.moirae` plus `$DIR/.moirai`. `$MYTH_OF_ER_HOME` has the latter meaning
+for both implementations, which is the isolated rehearsal layout in
+QUICKSTART.md. Command failures are written to standard error and normally exit
+1.
 
 ## Sandboxes
 
@@ -117,10 +121,8 @@ name, or the name is attached elsewhere.
 
 The window (Settings tab, **Gateway** box), the terminal (`u`, `h`) and the command line (`start`, `stop`, `log`) start
 and stop the gateway (`<moirai>/bin/moirai`, which serves a Unix socket and no HTTP) of an installation, and the OpenAI proxy beside it; the default installation or any
-attached sandbox can run one. The installed Swift window uses the native `ananke-admin` binary for the default
-installation's settings, gateway/proxy start/stop, logs and gateway discovery. Status, process listing and sandbox
-operations use native code when the installed admin is available; complete
-status/inventory refreshes still come from Python in the Swift app.
+attached sandbox can run one. The installed Swift window uses the native `ananke-admin` binary for status/process
+inventory, sandbox operations, settings, gateway/proxy start/stop, logs and gateway discovery.
 Attach/detach/forget and settings mutations route to the native admin in the
 Swift window. Tool events, conversation listing and approval list/answer use
 the gateway's Unix socket.
@@ -327,7 +329,7 @@ reads). While it is on and a gateway runs against the installation, the dashboar
 gateway's stream and lists the calls (through its native socket; the questions of
 "approvals" travel the same way): the terminal under the processes (`t` switches it), the window in its Tool calls
 tab. With it off nothing connects. `tools NAME` does the same on a command line and `gateways NAME` shows how the
-gateway is found: its socket from `--socket [PATH]` of the process (no PATH: `<MOIRAI_PATH>/run/moirai.sock`), else the
+gateway is found: its explicit `--socket PATH`, or `<MOIRAI_PATH>/run/moirai.sock` when the option is omitted, else the
 `socket` of its configuration, else the default. `--url` of `tools` and `approvals` takes `unix:SOCKET`.
 
 A line is the clock time, the call's number and the tool; the call shows its arguments, the result its outcome
@@ -415,10 +417,11 @@ dashboard uses for phase and progress display. `ananke-admin install` turns
 these events into the UI state stream and forwards SIGINT/SIGTERM to the
 installer process group, preserving cleanup. Qwen conversion reports tensor progress and quantization reports elapsed
 time. Native MiniLM conversion reports completed tensors and emits one completion event.
-Cancelling (`k` in the terminal, Cancel in the window, Ctrl-C in `install`) requests the installer to stop.
-An interrupted native MiniLM conversion removes its partial output. Quitting the dashboard cancels a running install.
+Cancelling (`x` in the native terminal, Cancel in the window, Ctrl-C in `install`) requests the installer to stop.
+An interrupted native MiniLM conversion removes its partial output. `q` in the native terminal also cancels a running
+install and waits for cleanup before exiting.
 
-**Before it starts.** `preflight NAME MODEL` (and the install sheet of the window, and `i` in the terminal) checks
+**Before it starts.** `preflight NAME MODEL` (and the install sheet of the window, and uppercase `I` in the terminal) checks
 the machine before anything is downloaded, and `install` runs the same check and stops on a problem:
 
 - *Disk:* the free space under the installation's `moirae/` against what the install writes (and what it still needs
@@ -449,8 +452,9 @@ prompt, accept an edited conversation or an imported one and replay it, and publ
 `tools` command reads.
 
 The native pseudo-terminal coverage in `tests/test_dashboard_tui.c` checks
-startup, refresh, unsupported-operation messages, prompt edits, and editor
-failure through `ananke-tui`; `tests/test_admin.c` covers the shared native
+startup, refresh, install progress and cancellation, unsupported-operation
+messages, prompt edits, and editor failure through `ananke-tui`;
+`tests/test_admin.c` covers the shared native
 operations. `tests/test_dashboard_settings.py` compares native conversation
 listing and prompt edits with the Python oracle, including locks, replay
 blockers, Unicode, image markers, and NUL refusal. The Ananke `make test`

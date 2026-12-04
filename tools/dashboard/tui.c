@@ -42,6 +42,8 @@ typedef struct {
     pid_t install_pid;
     int install_out, install_err;
     char install_model[128], install_error[1024], install_pending[16384];
+    char install_phase[128], install_label[256];
+    double install_overall;
     size_t install_used;
 } Dashboard;
 
@@ -329,8 +331,20 @@ static void draw(const Dashboard *state) {
              json_get(settings, "proxy_port")->num,
              json_get(settings, "idle_suspend_seconds")->num);
     if (row < rows - 6) line(row++, columns - 1, text);
-    if (row < rows - 5) line(row, columns - 1,
-        " Models, installs, other settings, conversations and archives are not yet available.");
+    if (state->install_pid > 0 && columns >= 24 && rows >= 8) {
+        int bar_width = columns - 24;
+        if (bar_width > 60) bar_width = 60;
+        int filled = (int)(state->install_overall * bar_width);
+        if (filled < 0) filled = 0;
+        if (filled > bar_width) filled = bar_width;
+        char bar[61];
+        for (int i = 0; i < bar_width; ++i) bar[i] = i < filled ? '#' : '-';
+        bar[bar_width] = '\0';
+        snprintf(text, sizeof text, " install %3.0f%% [%s]", state->install_overall * 100, bar);
+        line(rows - 4, columns - 1, text);
+        if (row < rows - 5 && state->install_phase[0])
+            line(row, columns - 1, state->install_phase);
+    }
     snprintf(text, sizeof text, " %s", state->message);
     line(rows - 3, columns - 1, text);
     line(rows - 2, columns - 1,
@@ -430,6 +444,9 @@ static int start_install(Dashboard *state, const char *model, const char *precis
     fcntl(state->install_err, F_SETFL, fcntl(state->install_err, F_GETFL) | O_NONBLOCK);
     state->install_used = 0;
     state->install_error[0] = '\0';
+    state->install_phase[0] = '\0';
+    state->install_label[0] = '\0';
+    state->install_overall = 0;
     snprintf(state->install_model, sizeof state->install_model, "%s", model);
     snprintf(state->message, sizeof state->message, "installing %s into %s", model, name);
     (void)admin_args;
@@ -474,6 +491,31 @@ static void list_models(Dashboard *state) {
     free(reply);
 }
 
+static void update_install_progress(Dashboard *state, const char *line) {
+    JVal *value = json_parse(line, strlen(line));
+    const JVal *overall = json_get(value, "overall");
+    const char *phase = json_str(json_get(value, "phase_name"));
+    const char *label = json_str(json_get(value, "label"));
+    const char *error = json_str(json_get(value, "error"));
+    if (!value || value->type != J_OBJ || !overall || overall->type != J_NUM) {
+        json_free(value);
+        return;
+    }
+    state->install_overall = overall->num;
+    if (state->install_overall < 0) state->install_overall = 0;
+    if (state->install_overall > 1) state->install_overall = 1;
+    snprintf(state->install_phase, sizeof state->install_phase, "%s", phase ? phase : "");
+    snprintf(state->install_label, sizeof state->install_label, "%s", label ? label : "");
+    snprintf(state->message, sizeof state->message, "installing %s: %.0f%% %s%s%s",
+             state->install_model, state->install_overall * 100, state->install_phase,
+             state->install_label[0] ? " - " : "", state->install_label);
+    if (error && *error) {
+        snprintf(state->message, sizeof state->message, "installing %s failed: %s",
+                 state->install_model, error);
+    }
+    json_free(value);
+}
+
 static void poll_install(Dashboard *state) {
     char block[4096];
     if (state->install_pid <= 0) return;
@@ -492,15 +534,7 @@ static void poll_install(Dashboard *state) {
         char *line;
         while ((line = memchr(state->install_pending, '\n', state->install_used))) {
             *line = '\0';
-            JVal *value = json_parse(state->install_pending, strlen(state->install_pending));
-            const JVal *overall = json_get(value, "overall");
-            const char *phase = json_str(json_get(value, "phase_name"));
-            const char *error = json_str(json_get(value, "error"));
-            if (overall && overall->type == J_NUM)
-                snprintf(state->message, sizeof state->message, "installing %s: %.0f%% %s%s%s",
-                         state->install_model, overall->num * 100, phase ? phase : "",
-                         error && *error ? " - " : "", error ? error : "");
-            json_free(value);
+            update_install_progress(state, state->install_pending);
             size_t consumed = (size_t)(line - state->install_pending) + 1;
             memmove(state->install_pending, line + 1, state->install_used - consumed);
             state->install_used -= consumed;
@@ -520,6 +554,11 @@ static void poll_install(Dashboard *state) {
             snprintf(state->message, sizeof state->message, "install failed: %s",
                      *state->install_error ? state->install_error : "installer exited");
     }
+}
+
+static int dashboard_input_timeout(const Dashboard *state) {
+    if (state->install_pid > 0) return 100;
+    return state->auto_refresh ? state->interval * 1000 : -1;
 }
 
 static void command_action(Dashboard *state, const char *const *command, const char *pending, int start) {
@@ -790,9 +829,9 @@ static int dashboard_main(Dashboard *state) {
     keypad(stdscr, TRUE);
     curs_set(0);
     for (;;) {
-        draw(state);
         poll_install(state);
-        timeout(state->auto_refresh ? state->interval * 1000 : -1);
+        draw(state);
+        timeout(dashboard_input_timeout(state));
         int key = getch();
         if (state->conversations_view) {
             if (key == 'q' || key == 27) state->conversations_view = 0;
@@ -809,6 +848,7 @@ static int dashboard_main(Dashboard *state) {
             continue;
         }
         if (key == 'q' || key == 27) break;
+        if (key == ERR && state->install_pid > 0) continue;
         if (key == ERR || key == 'g') {
             if (refresh_dashboard(state)) snprintf(state->message, sizeof state->message, "refreshed");
         } else if (key == 'r') {

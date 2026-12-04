@@ -41,6 +41,23 @@ static void test_editor_arguments(void) {
     assert(!editor_arguments(bad, args, 10));
 }
 
+static void test_install_progress(void) {
+    Dashboard state = {.install_pid = 123, .interval = 2,
+                       .install_model = "all-MiniLM-L6-v2"};
+    update_install_progress(&state,
+                            "{\"overall\":0.42,\"phase_name\":\"streaming weights\","
+                            "\"label\":\"model.safetensors\",\"error\":\"\"}");
+    assert(state.install_overall > 0.419 && state.install_overall < 0.421);
+    assert(!strcmp(state.install_phase, "streaming weights"));
+    assert(!strcmp(state.install_label, "model.safetensors"));
+    assert(strstr(state.message, "42%"));
+    assert(dashboard_input_timeout(&state) == 100);
+    state.install_pid = 0;
+    assert(dashboard_input_timeout(&state) == -1);
+    state.auto_refresh = 1;
+    assert(dashboard_input_timeout(&state) == 2000);
+}
+
 static void test_terminal(int editor_fails) {
     char home[] = "/tmp/ananke-tui-pty-XXXXXX";
     char output[65536] = "";
@@ -136,6 +153,7 @@ static void test_terminal(int editor_fails) {
 int main(void) {
     test_admin_commands();
     test_editor_arguments();
+    test_install_progress();
     test_terminal(0);
     test_terminal(1);
     return 0;

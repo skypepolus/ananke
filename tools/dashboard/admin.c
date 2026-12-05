@@ -2660,13 +2660,26 @@ static bool admin_check_binary(const char *path, const char *message) {
     return false;
 }
 
+static void admin_proxy_arguments(char **arguments, char *binary, char *socket_path, char *number) {
+    arguments[0] = binary;
+    arguments[1] = "--socket";
+    arguments[2] = socket_path;
+    arguments[3] = "--host";
+    arguments[4] = "127.0.0.1";
+    arguments[5] = "--port";
+    arguments[6] = number;
+    arguments[7] = "--reasoning";
+    arguments[8] = "field";
+    arguments[9] = NULL;
+}
+
 static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_explicit,
                        const char *model, bool json) {
     AdminProcesses processes = {0};
     AdminSettings settings;
     char *gateway_binary = NULL, *proxy_binary = NULL, *discovery = NULL, *config = NULL;
     char *config_path = NULL, *gateway_log = NULL, *proxy_log = NULL, *socket_path = NULL;
-    char *check_args[5], *gateway_args[6], *proxy_args[9];
+    char *check_args[5], *gateway_args[6], *proxy_args[10];
     int gateway_log_fd = -1, proxy_log_fd = -1, start_lock = -1;
     pid_t gateway_pid, proxy_pid = 0;
     int gateway_ready = 0, proxy_ready = 0;
@@ -2805,17 +2818,10 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
                 }
                 proxy_port = 0;
             } else {
-                dprintf(proxy_log_fd, "\n--- proxy: %s --socket %s --host 127.0.0.1 --port %d\n",
+                dprintf(proxy_log_fd, "\n--- proxy: %s --socket %s --host 127.0.0.1 --port %d --reasoning field\n",
                         proxy_binary, socket_path, proxy_port);
                 snprintf(number, sizeof(number), "%d", proxy_port);
-                proxy_args[0] = proxy_binary;
-                proxy_args[1] = "--socket";
-                proxy_args[2] = socket_path;
-                proxy_args[3] = "--host";
-                proxy_args[4] = "127.0.0.1";
-                proxy_args[5] = "--port";
-                proxy_args[6] = number;
-                proxy_args[7] = NULL;
+                admin_proxy_arguments(proxy_args, proxy_binary, socket_path, number);
                 proxy_pid = admin_spawn(proxy_binary, proxy_args, proxy_log_fd, paths, &settings);
                 close(proxy_log_fd);
                 proxy_log_fd = -1;

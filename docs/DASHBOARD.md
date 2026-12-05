@@ -185,14 +185,16 @@ Starting:
    otherwise looks for it relative to the directory it runs in; a value you set yourself is kept);
 4. waits up to 20 s until the socket answers the native `hello` and `ready`, and reports the socket, the process ID and the
    log, `<ANANKE_HOME>/logs/NAME.gateway.log` (private, appended to, and cut back to its last 512 KiB when it passes 4 MiB);
-5. with an OpenAI proxy (the default), starts `moirai-proxy --socket <the gateway's socket> --host H --port P` the same way
+5. with an OpenAI proxy (the default), starts `moirai-proxy --socket <the gateway's socket> --host H --port P --reasoning field` the same way
    (detached, the same environment, its log `NAME.proxy.log`) and waits up to 10 s for its `/health`.
 
 **The proxy beside the gateway.** The proxy (moirai/README.md, "OpenAI proxy") is what Chatbox and other OpenAI clients
 should talk to: it keeps each chat in a conversation of the gateway, so a long chat is compacted and not refused and
 going back to a chat is quick. The proxy is on by default, on port 8888; the port is saved per installation (`[proxy] port` in its settings; `0` is the
 saved choice of none): the window's **Start the OpenAI proxy beside the gateway** switch and port, `w` in the terminal, `proxy NAME PORT|off` on the
-command line. `start` uses the saved port; `--proxy-port N` overrides it for one start and `--no-proxy` leaves it out. A
+command line. Dashboard starts use `--reasoning field`, so Qwen's reasoning boundary is carried in `reasoning_content`
+instead of exposing a literal `</think>` in the visible answer. `start` uses the saved port; `--proxy-port N` overrides
+it for one start and `--no-proxy` leaves it out. A
 proxy that was **asked for** on the command line is refused with the gateway when its port is in use or when the proxy is not installed; one that is only
 **saved** (or the default) is reported (`proxy_error`, a warning on the command line, a note in the terminal) and the gateway starts
 without it. The proxy is found by its command line like the gateway (`proxies NAME`; the process tree shows it as
@@ -294,6 +296,11 @@ Settings belong to an installation, named `default` or by its sandbox, and are k
                                         [proxy] port = 8888 (0 turns the proxy off)
 ~/.ananke/settings/<name>.system.txt    the default system prompt
 ```
+
+A root `make install` one-time-seeds `default.system.txt` from the checkout's
+`AGENTS.md`. It records initialization privately so a later edit or intentional
+clear is preserved by subsequent installs. Root `make upgrade` never changes
+prompt state.
 
 A clone starts with a copy of the default's settings; forgetting a sandbox leaves its settings. Neither gateway reads
 these files. The dashboard hands them over in the environment (`env`, or `run`, which starts a command with it):

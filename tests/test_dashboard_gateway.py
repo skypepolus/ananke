@@ -257,6 +257,8 @@ class ProxyTest(GatewayCase):
         log = Path(info["proxy"]["log"]).read_text()
         self.assertIn("--socket %s" % info["socket"], log, "in front of the gateway's native socket")
         self.assertIn("--port %d" % proxy, log)
+        self.assertIn("--reasoning field", log,
+                      "OpenAI clients get reasoning as a field instead of a literal </think> tag")
         self.assertEqual(Path(info["proxy"]["log"]).name, "default.proxy.log")
         self.assertEqual([item["pid"] for item in api.proxies("default", self.home)], [info["proxy"]["pid"]])
         result = self.stop(info)

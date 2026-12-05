@@ -226,6 +226,20 @@ static void test_start_collects_quota_before_gateway_validation(void) {
     assert(system(admin_format("rm -rf %s", home)) == 0);
 }
 
+static void test_proxy_arguments_separate_reasoning(void) {
+    char *arguments[10];
+    char binary[] = "/suite/.moirai/bin/moirai-proxy";
+    char socket[] = "/suite/.moirai/run/moirai.sock";
+    char port[] = "8888";
+    admin_proxy_arguments(arguments, binary, socket, port);
+    assert(!strcmp(arguments[0], binary));
+    assert(!strcmp(arguments[1], "--socket") && !strcmp(arguments[2], socket));
+    assert(!strcmp(arguments[3], "--host") && !strcmp(arguments[4], "127.0.0.1"));
+    assert(!strcmp(arguments[5], "--port") && !strcmp(arguments[6], port));
+    assert(!strcmp(arguments[7], "--reasoning") && !strcmp(arguments[8], "field"));
+    assert(arguments[9] == NULL);
+}
+
 static void test_json_and_configuration(void) {
     const char *source =
         "{\"default_model\":\"alpha\",\"models\":{\"alpha\":{},"
@@ -372,6 +386,7 @@ int main(void) {
     test_native_sandbox_registration();
     test_native_disk_collection();
     test_start_collects_quota_before_gateway_validation();
+    test_proxy_arguments_separate_reasoning();
     test_json_and_configuration();
     test_command_socket_parsing();
     test_spawn_preserves_template_and_mcp_settings();

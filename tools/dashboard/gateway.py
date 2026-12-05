@@ -211,7 +211,8 @@ def start_proxy(name, moirai_root, environment, sock, host, port, wait=10.0):
     /health (or `wait` seconds). Returns {"pid", "host", "port", "url", "log", "ready"}."""
     binary = proxy_program(moirai_root)
     descriptor, log = _open_log(name, proxy_log_path(name))
-    arguments = [str(binary), "--socket", sock, "--host", host, "--port", str(port)]
+    arguments = [str(binary), "--socket", sock, "--host", host, "--port", str(port),
+                 "--reasoning", "field"]
     try:
         os.write(descriptor, ("\n--- %s: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), " ".join(arguments))).encode("utf-8"))
         process = subprocess.Popen(arguments, env=environment, stdin=subprocess.DEVNULL, stdout=descriptor,

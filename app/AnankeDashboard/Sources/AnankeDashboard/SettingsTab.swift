@@ -51,7 +51,6 @@ struct SettingsTab: View {
                 Button("Revert") { draft = saved }.disabled(draft == saved)
                 Button("Save") {
                     model.savePrompt(draft)
-                    saved = draft
                 }
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(draft == saved || bytes > settings.maxPromptBytes)

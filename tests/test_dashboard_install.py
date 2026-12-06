@@ -317,11 +317,12 @@ class CommandTest(unittest.TestCase):
 class CliInstallTest(HomeCase):
     def run_cli(self, *args, stdin=None):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+        with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err), \
+                mock.patch("sys.stdin", io.StringIO(stdin or "")):
             if stdin is None:
                 code = cli.main(list(args))
             else:
-                with mock.patch("sys.stdin", io.StringIO(stdin)), mock.patch("builtins.input", return_value=stdin):
+                with mock.patch("builtins.input", return_value=stdin):
                     code = cli.main(list(args))
         return code, out.getvalue(), err.getvalue()
 

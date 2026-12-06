@@ -200,7 +200,7 @@ def restore_archive(name, session_id, home=None):
 
 
 def set_tool_display(name, on, home=None):
-    """Switches the realtime tool-call display on or off for an installation."""
+    """Switches the realtime reasoning/tool-call display on or off for an installation."""
     _paths(name, home)
     return settings.set_display(name, on)
 

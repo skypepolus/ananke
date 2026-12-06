@@ -167,7 +167,7 @@ def apply_to_config(name, config):
 
 
 def set_display(name, tool_calls):
-    """Switches the realtime tool-call display (the dashboard's own option, not a gateway's) on or off."""
+    """Switches the realtime model-activity display (the dashboard's own option, not a gateway's) on or off."""
     data = _data(name)
     data["display"] = {"tool_calls": bool(tool_calls)}
     _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))

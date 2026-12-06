@@ -8,7 +8,8 @@ settings, l import an export into a new sandbox, p edit the default system promp
 on or off, x show how to run a gateway by hand, u start a gateway for the selected installation (detached; it keeps running
 when the dashboard quits) and h stop it, s conversations (e edits the system prompt of one that no
 gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of the OpenAI proxy that u starts beside the gateway (8888 unless set; off for none; h stops both), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
-t show or hide the realtime tool calls of the selected installation's gateway (followed through its native socket), n the models that can be installed (i installs one after
+t show or hide the realtime reasoning and tool calls of the selected installation's gateway (followed through its native
+socket), n the models that can be installed (i installs one after
 you accept its license, k cancels), q quit.
 """
 from __future__ import annotations
@@ -84,7 +85,7 @@ class State:
         self.sync_feed()
 
     def sync_feed(self):
-        """Keeps one connection to the selected installation's gateway while its tool-call display is on."""
+        """Keeps one connection to the gateway while its live activity display is on."""
         entry = self.current()
         wanted = None
         if entry is not None and (entry.get("settings") or {}).get("tool_calls") and entry["state"] in (
@@ -284,7 +285,7 @@ def _settings_line(entry):
         else "not chosen (the configuration file decides)"
     idle = info.get("idle_suspend_seconds") or 0
     quota = info.get("disk_quota_gib") or 0
-    return "   system prompt: %s    built-in MCP: %s    tool calls: %s    idle suspend: %s    disk quota: %s    proxy: %s" % (
+    return "   system prompt: %s    built-in MCP: %s    live activity: %s    idle suspend: %s    disk quota: %s    proxy: %s" % (
         "set" if info.get("prompt") else "none", chosen, "shown" if info.get("tool_calls") else "hidden",
         "%d s" % idle if idle else "off", "%g GiB" % quota if quota else "none",
         "port %d" % info["proxy_port"] if info.get("proxy_port") else "none")
@@ -373,7 +374,7 @@ def _render_main(state, width, height):
         if (entry.get("settings") or {}).get("tool_calls"):
             lines.append(("", ""))
             events, status = state.feed.snapshot() if state.feed is not None else ([], state.feed_note or "off")
-            lines.append((_fit("   tool calls (%s)" % status, width), "dim"))
+            lines.append((_fit("   model activity (%s)" % status, width), "dim"))
             for compaction in (state.feed.compacting() if state.feed is not None else []):
                 lines.append((_fit("     " + tools.format_compaction(compaction), width), "warn"))
             room = max(3, height - len(lines) - 4)
@@ -382,9 +383,9 @@ def _render_main(state, width, height):
                 lines.append((_fit(text, width), "warn" if event.get("type") == "tool_result" and not event.get("ok")
                               else ""))
             if not events:
-                lines.append(("     nothing yet: the display shows calls made while it is open", "dim"))
+                lines.append(("     nothing yet: the display shows activity received while it is open", "dim"))
     return _footer(state, width, height, lines,
-                   (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t tools n models",
+                   (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t activity n models",
                     " u start h stop w proxy z idle suspend b disk quota v approvals x run r auto i rate g refresh q quit"))
 
 
@@ -544,7 +545,7 @@ def _act(state, screen, key):
         elif key == ord("t") and entry is not None:
             on = not (entry.get("settings") or {}).get("tool_calls")
             api.set_tool_display(entry["name"], on, state.home)
-            state.message = "tool-call display %s for %s" % ("on" if on else "off", entry["name"])
+            state.message = "live model activity %s for %s" % ("on" if on else "off", entry["name"])
             state.read_scan()
             state.sync_feed()
         elif key == ord("z") and entry is not None:

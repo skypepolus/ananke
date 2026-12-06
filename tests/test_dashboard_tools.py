@@ -21,6 +21,8 @@ from test_dashboard import HomeCase  # noqa: E402
 CALL = {"type": "tool_call", "sequence": 1, "time": "2026-11-29T13:40:02-06:00", "call": 3, "conversation": "A" * 16,
         "model": "granite", "tool": "local/echo", "arguments": '{"text":"hi"}', "truncated": False}
 RESULT = dict(CALL, type="tool_result", sequence=2, ok=True, seconds=0.1234, result='{"isError":false}')
+REASONING = {"type": "reasoning", "sequence": 3, "time": "2026-11-29T13:40:03-06:00",
+             "conversation": "A" * 16, "model": "qwen", "text": "Plan it.\nThen read the file."}
 ASKED = {"id": "00000000000000A1", "conversation": "A" * 16, "tool": "run_command", "summary": "run: make test",
          "detail": "--- a\n+++ b", "can_suspend": True, "state": "pending", "by": ""}
 
@@ -115,7 +117,10 @@ class FormatTest(unittest.TestCase):
         self.assertEqual(tools.format_event(CALL), '13:40:02 > #3 local/echo {"text":"hi"}')
         self.assertEqual(tools.format_event(RESULT), '13:40:02 ok   #3 local/echo 0.12s {"isError":false}')
         self.assertIn("FAIL", tools.format_event(dict(RESULT, ok=False)))
+        self.assertEqual(tools.format_event(REASONING),
+                         "13:40:03 ~ reasoning [AAAA] Plan it. Then read the file.")
         self.assertTrue(tools.is_tool_event(CALL))
+        self.assertTrue(tools.is_tool_event(REASONING))
         self.assertFalse(tools.is_tool_event({"type": "wakeup"}))
 
     def test_the_proxy_port_comes_from_the_command_or_the_configuration(self):
@@ -485,17 +490,17 @@ class TuiToolsTest(HomeCase):
                                                "tokens": 120, "seconds": 41.2}]
         text = "\n".join(t for t, _ in tui.render(state, 110, 30))
         self.assertIn("compacting ABCDEF01: summarizing, part 2 of 5 (120 pieces), 41 s", text)
-        self.assertIn("tool calls (connected)", text)
+        self.assertIn("model activity (connected)", text)
         self.assertIn("> #3 local/echo", text)
         self.assertIn("FAIL", text)
-        self.assertIn("tool calls: shown", text)
+        self.assertIn("live activity: shown", text)
         state.feed = None
         state.feed_note = "no gateway is running against default"
-        self.assertIn("tool calls (no gateway is running against default)",
+        self.assertIn("model activity (no gateway is running against default)",
                       "\n".join(t for t, _ in tui.render(state, 110, 30)))
         state.scan["installations"][0]["settings"]["tool_calls"] = False
-        self.assertNotIn("tool calls (", "\n".join(t for t, _ in tui.render(state, 110, 30)))
-        self.assertIn("t tools", tui.render(state, 100, 30)[-2][0])
+        self.assertNotIn("model activity (", "\n".join(t for t, _ in tui.render(state, 110, 30)))
+        self.assertIn("t activity", tui.render(state, 100, 30)[-2][0])
 
     def test_the_feed_follows_the_gateway_and_the_option(self):
         state = self.state()

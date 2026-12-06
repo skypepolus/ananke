@@ -134,7 +134,7 @@ struct DetailView: View {
                     Text("Overview").tag("overview")
                     Text("Settings").tag("settings")
                     Text("Conversations").tag("conversations")
-                    Text("Tool calls").tag("tools")
+                    Text("Activity").tag("tools")
                     Text("Models").tag("models")
                 }
                 .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 620)

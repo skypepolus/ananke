@@ -50,6 +50,18 @@ final class BackendTests: XCTestCase {
         XCTAssertNil(backend.script)
     }
 
+    func testLiveReasoningEventCanBeDisplayed() throws {
+        let data = Data("""
+        {"type":"reasoning","sequence":7,"time":"2026-12-05T22:50:00-06:00",
+         "conversation":"ABCDEF0123456789","model":"qwen3.8-27b-q4_k_m","text":"Plan carefully."}
+        """.utf8)
+        let event = try JSONDecoder().decode(ToolEvent.self, from: data)
+        XCTAssertTrue(event.isReasoning)
+        XCTAssertFalse(event.failed)
+        XCTAssertTrue(event.line.contains("reasoning [6789]"))
+        XCTAssertTrue(event.line.contains("Plan carefully."))
+    }
+
     func testNativeRoutingPreservesSandboxAndCompleteStatus() {
         let backend = Backend(python: "/usr/bin/python3", script: "/tmp/dashboard", admin: "/tmp/admin")
         XCTAssertTrue(backend.usesAdmin(["status", "--json"]))

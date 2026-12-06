@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The tool calls of the installation's running gateway as they happen; nothing is connected until the option is on.
+/// The model reasoning and tool calls of the running gateway as they happen; nothing is connected until the option is on.
 struct ToolsTab: View {
     @EnvironmentObject var model: DashboardModel
     var installation: Installation
@@ -41,16 +41,16 @@ struct ToolsTab: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Toggle(isOn: Binding(get: { model.settings?.toolCalls ?? false }, set: { model.setToolDisplay($0) })) {
-                    Text("Show tool calls in real time").font(.title3.bold())
+                    Text("Show live model activity").font(.title3.bold())
                 }
                 .disabled(model.settings == nil || !installation.isLive)
                 Spacer()
                 Text(model.toolStatus).font(.caption).foregroundStyle(.secondary)
                 Button("Clear") { model.toolEvents = [] }.disabled(model.toolEvents.isEmpty)
             }
-            Text("Connects to the gateway running against this installation and lists each MCP tool call and history " +
-                 "search as it starts and ends. Only calls made while this is open are shown; the full record is in the " +
-                 "conversation.")
+            Text("Connects to the gateway and shows bounded chunks of model reasoning plus each MCP tool call and history " +
+                 "search as they happen. Only activity received while this is open is shown. Reasoning may be sensitive " +
+                 "or speculative; do not treat it as the final answer.")
                 .font(.callout).foregroundStyle(.secondary)
             if !model.approvals.isEmpty { approvalsBox }
             if !installation.isLive {
@@ -68,8 +68,8 @@ struct ToolsTab: View {
                             ForEach(model.toolEvents) { event in
                                 Text(event.line)
                                     .font(.caption.monospaced())
-                                    .foregroundStyle(event.failed ? Color.red : Color.primary)
-                                    .lineLimit(3)
+                                    .foregroundStyle(event.failed ? Color.red : event.isReasoning ? Color.secondary : Color.primary)
+                                    .lineLimit(event.isReasoning ? 8 : 3)
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .id(event.id)

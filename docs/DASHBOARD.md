@@ -4,8 +4,8 @@ A terminal and a native macOS window over one core (`tools/dashboard/`). They sh
 (`~/.moirae`, `~/.moirai`) and the sandboxes registered under `~/.ananke/`, and manage the sandboxes.
 
 All three phases are built: the registry, attach and detach, cloning, process-tree memory (phase 1); the default
-system prompt, the system prompt of idle conversations and the built-in MCP selection (phase 2); realtime tool calls
-and streaming installation of model weights (phase 3).
+system prompt, the system prompt of idle conversations and the built-in MCP selection (phase 2); realtime model
+activity and streaming installation of model weights (phase 3).
 
 ## Running
 
@@ -35,7 +35,7 @@ the bundle is.
 
 Terminal keys: up/down (or `k`/`j`) select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 10 s), `g` refresh
 now, `c` clone, `a` attach, `d` detach, `f` forget, `o` export, `l` import, `p` default prompt, `m` built-in
-MCP, `s` conversations, `t` tool-call display, `n` list models, uppercase `I` install, `u` start a gateway, `h`
+MCP, `s` conversations, `t` live-activity display, `n` list models, uppercase `I` install, `u` start a gateway, `h`
 stop it, `w` proxy setting, `z` idle suspend, `b` disk quota, `v` approvals, `x` cancel an active install, and `q`
 cancel an active install and quit.
 
@@ -69,11 +69,11 @@ window use those forms for supported flows.
 | `gateway-models NAME [--json]` | the models a gateway on the installation could serve |
 | `sessions NAME [--json] [--limit N]` | the newest conversations and which can be edited |
 | `session-prompt NAME ID get\|set\|clear [--file F \| --text T]` | the system prompt of one conversation |
-| `display NAME on\|off` | the realtime tool-call display option |
+| `display NAME on\|off` | the realtime model-activity display option |
 | `idle-suspend NAME SECONDS\|off` | stop a Qwen model that has waited this long for its client's tool results when memory is short (see "Starting a gateway") |
 | `disk NAME [--quota GIB\|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]` | the disk quota of an installation: show what it keeps, set the quota, bring it under the quota, list or restore archived conversations (see "Disk quota") |
 | `gateways NAME [--json]` | the gateways running against an installation, with their sockets (`{pid, socket, target}`) |
-| `tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]` | follow a gateway's tool calls as they happen |
+| `tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]` | follow a gateway's reasoning and tool calls as they happen |
 | `approvals --socket PATH [--approve ID \| --deny ID \| --suspend ID] [--json]` | list pending tool-approval questions, or answer one |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
 | `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
@@ -327,15 +327,16 @@ In the terminal: `p` edits the default prompt in `$VISUAL` or `$EDITOR` (`vi` ot
 server, `s` opens the conversation list (`e` edits one, `q` returns), `x` shows the `run` command. In the window the
 Settings and Conversations tabs do the same, with a field for the prompt and a copy button for the environment.
 
-## Realtime tool calls (phase 3)
+## Realtime model activity (phase 3)
 
-Both gateways publish a `tool_call` and a `tool_result` event, on their native socket (`events.subscribe`), for every MCP tool call and
-history search of a model (moirai/README.md, "Tool calls"). The display is an option, kept per installation in
+Both gateways publish bounded `reasoning` chunks while a model thinks, plus a `tool_call` and a `tool_result` event for
+every MCP tool call and history search (moirai/README.md, "Tool calls"). The display is an option, kept per installation in
 `~/.ananke/settings/<name>.toml` (`[display] tool_calls = true`, which `display NAME on` sets and neither gateway
 reads). While it is on and a gateway runs against the installation, the dashboard holds one connection to that
-gateway's stream and lists the calls (through its native socket; the questions of
-"approvals" travel the same way): the terminal under the processes (`t` switches it), the window in its Tool calls
-tab. With it off nothing connects. `tools NAME` does the same on a command line and `gateways NAME` shows how the
+gateway's native `events.subscribe` stream and lists reasoning and calls (the questions of "approvals" travel the same
+way): the terminal under the processes (`t` switches it), the window in its Activity tab. Reasoning is shown as
+speculative intermediate output, not as the final answer. With the display off nothing connects. `tools NAME` does the
+same on a command line and `gateways NAME` shows how the
 gateway is found: its explicit `--socket PATH`, or `<MOIRAI_PATH>/run/moirai.sock` when the option is omitted, else the
 `socket` of its configuration, else the default. `--url` of `tools` and `approvals` takes `unix:SOCKET`.
 
@@ -360,9 +361,9 @@ A client that runs the model's tools (`moirai-chat --workspace`) can ask the gat
 run (`--approvals gateway` or `both`; moirai/README.md, "Approvals from the dashboard"). The dashboard shows what is
 waiting, with the command or the diff, and answers:
 
-- the window: the **Tools** tab has a "Waiting for your answer" box above the calls, with **Approve**, **Approve and stop
+- the window: the **Activity** tab has a "Waiting for your answer" box above the feed, with **Approve**, **Approve and stop
   the model meanwhile** (for a command) and **Deny**. It is fed by the same connection as the tool-call display, so
-  switch **Show tool calls in real time** on;
+  switch **Show live model activity** on;
 - the terminal: `v` opens the questions of the selected installation's gateway; `y` approves, `n` denies and `s` approves
   and stops the model meanwhile;
 - the command line: `approvals NAME` lists them (with the detail), and `--approve ID`, `--deny ID` or `--suspend ID`

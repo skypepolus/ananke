@@ -177,15 +177,16 @@ struct GatewayInfo: Codable, Hashable {
     var target: String?    // what to follow it through: `unix:SOCKET`
 }
 
-/// A `tool_call` or `tool_result` event of a gateway (its native `events.subscribe`).
+/// A live `reasoning`, `tool_call` or `tool_result` event of a gateway (its native `events.subscribe`).
 struct ToolEvent: Codable, Identifiable, Hashable {
     var type: String
     var sequence: Int
     var time: String
-    var call: Int
+    var call: Int?
     var conversation: String
     var model: String
-    var tool: String
+    var tool: String?
+    var text: String?
     var arguments: String?
     var ok: Bool?
     var seconds: Double?
@@ -195,12 +196,19 @@ struct ToolEvent: Codable, Identifiable, Hashable {
     /// The line the terminal shows: the clock time, the call's number, the tool and what it was given or answered.
     var line: String {
         let clock = time.count >= 19 ? String(time.dropFirst(11).prefix(8)) : time
-        if type == "tool_call" { return "\(clock) > #\(call) \(tool) \(arguments ?? "")" }
-        return String(format: "%@ %@ #%d %@ %.2fs %@", clock, (ok ?? false) ? "ok  " : "FAIL", call, tool, seconds ?? 0,
-                      result ?? "")
+        if type == "reasoning" {
+            let suffix = conversation.count >= 4 ? String(conversation.suffix(4)) : conversation
+            return "\(clock)  reasoning [\(suffix)]\n\(text ?? "")"
+        }
+        let number = call ?? 0
+        let name = tool ?? ""
+        if type == "tool_call" { return "\(clock) > #\(number) \(name) \(arguments ?? "")" }
+        return String(format: "%@ %@ #%d %@ %.2fs %@", clock, (ok ?? false) ? "ok  " : "FAIL", number, name,
+                      seconds ?? 0, result ?? "")
     }
 
     var failed: Bool { type == "tool_result" && !(ok ?? false) }
+    var isReasoning: Bool { type == "reasoning" }
 }
 
 /// A question a client asked the gateway: may this tool call run? (`ananke_dash.py approvals NAME --json`)

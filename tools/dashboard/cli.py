@@ -265,7 +265,7 @@ def _approvals(args):
 
 
 def _follow_tools(args):
-    """Prints a gateway's tool calls as they arrive, until interrupted (or --count events)."""
+    """Prints a gateway's model activity as it arrives, until interrupted (or --count events)."""
     from . import tools
     url = args.url
     if not url:
@@ -438,7 +438,7 @@ def main(argv=None):
     session_prompt.add_argument("id")
     session_prompt.add_argument("action", choices=("get", "set", "clear"))
     _text_source(session_prompt)
-    display = sub.add_parser("display", help="switch the realtime tool-call display on or off")
+    display = sub.add_parser("display", help="switch the realtime model-activity display on or off")
     display.add_argument("name")
     display.add_argument("state", choices=("on", "off"))
     idle = sub.add_parser("idle-suspend", help="stop a Qwen model that waits this long for its client's tool results, "
@@ -457,7 +457,7 @@ def main(argv=None):
     running = sub.add_parser("gateways", help="the gateways running against an installation")
     running.add_argument("name")
     running.add_argument("--json", action="store_true")
-    follow = sub.add_parser("tools", help="follow the tool calls of a running gateway as they happen")
+    follow = sub.add_parser("tools", help="follow reasoning and tool calls of a running gateway as they happen")
     follow.add_argument("name")
     follow.add_argument("--url", help="the gateway's socket, unix:PATH (default: the first gateway running against the "
                         "installation)")
@@ -617,8 +617,8 @@ def main(argv=None):
                 print("system prompt %s; the next turn replays the conversation" % ("changed" if changed else
                                                                                    "unchanged"))
         elif args.command == "display":
-            print("tool-call display %s for %s" % ("on" if api.set_tool_display(args.name, args.state == "on") else "off",
-                                                    args.name))
+            print("live model activity %s for %s" %
+                  ("on" if api.set_tool_display(args.name, args.state == "on") else "off", args.name))
         elif args.command == "idle-suspend":
             seconds = 0 if args.seconds == "off" else int(args.seconds)
             seconds = api.set_idle_suspend(args.name, seconds)

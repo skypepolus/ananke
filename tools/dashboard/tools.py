@@ -1,8 +1,8 @@
-"""Following the tool calls a gateway publishes (its native `events.subscribe`), for the terminal and the window.
+"""Following the reasoning and tool calls a gateway publishes (its native `events.subscribe`).
 
-A gateway publishes `tool_call` and `tool_result` events while it runs a model's MCP tool calls and history searches
-(moirai/README.md, "Tool calls"). Nothing is recorded: what is shown is what arrives while the dashboard is
-connected, and only when the user has switched the display on (`settings.set_display`).
+A gateway publishes bounded `reasoning` chunks and `tool_call` / `tool_result` events while it runs a model.
+Nothing is recorded: what is shown is what arrives while the dashboard is connected, and only when the user has switched
+the display on (`settings.set_display`).
 """
 from __future__ import annotations
 
@@ -145,7 +145,8 @@ def _target(target):
 
 
 def is_tool_event(event):
-    return event.get("type") in ("tool_call", "tool_result", "approval_request", "approval_decided")
+    return event.get("type") in (
+        "reasoning", "tool_call", "tool_result", "approval_request", "approval_decided")
 
 
 def _native_call(base, request):
@@ -239,7 +240,7 @@ def format_compaction(event):
 
 
 def format_event(event):
-    """One line for an event: the time, the call's number, the tool and what it was given or answered."""
+    """One compact line for live model activity."""
     clock = str(event.get("time", ""))[11:19]
     number = event.get("call", "?")
     tool = event.get("tool", "?")
@@ -248,6 +249,10 @@ def format_event(event):
     if event.get("type") == "approval_decided":
         return "%s ? answered %s: %s%s" % (clock, event.get("approval", "?"), event.get("state", "?"),
                                           " by " + event["by"] if event.get("by") else "")
+    if event.get("type") == "reasoning":
+        text = " ".join(str(event.get("text", "")).split())
+        return "%s ~ reasoning [%s] %s" % (
+            clock, str(event.get("conversation", "?"))[-4:], text)
     if event.get("type") == "tool_call":
         return "%s > #%s %s %s" % (clock, number, tool, event.get("arguments", ""))
     status = "ok  " if event.get("ok") else "FAIL"
@@ -280,7 +285,7 @@ def _abort(exchange):
 
 
 class ToolFeed(threading.Thread):
-    """A background reader of one gateway's tool-call events; reconnects until stopped."""
+    """A background reader of one gateway's live model events; reconnects until stopped."""
 
     def __init__(self, target, keep=KEEP):
         super().__init__(name="ananke-tool-feed", daemon=True)

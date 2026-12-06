@@ -464,11 +464,11 @@ final class DashboardModel: ObservableObject {
         }
     }
 
-    // ---- realtime tool calls ----
+    // ---- realtime model activity ----
 
     func setToolDisplay(_ on: Bool) {
         guard let name = selection else { return }
-        change(["display", name, on ? "on" : "off"], done: "tool-call display \(on ? "on" : "off") for \(name)") { [weak self] in
+        change(["display", name, on ? "on" : "off"], done: "live model activity \(on ? "on" : "off") for \(name)") { [weak self] in
             self?.loadDetail()
             self?.refresh(full: true)
         }
@@ -537,7 +537,7 @@ final class DashboardModel: ObservableObject {
         }
     }
 
-    /// One event of a gateway, as JSON: an approval is kept apart, a tool call or result is shown.
+    /// One event of a gateway, as JSON: an approval is kept apart, model activity is shown.
     private func handle(_ payload: Data) {
         if let asked = try? JSONDecoder().decode(ApprovalEvent.self, from: payload),
            asked.type == "approval_request" || asked.type == "approval_decided" {
@@ -545,7 +545,7 @@ final class DashboardModel: ObservableObject {
             return
         }
         guard let event = try? JSONDecoder().decode(ToolEvent.self, from: payload),
-              event.type == "tool_call" || event.type == "tool_result" else { return }
+              event.type == "reasoning" || event.type == "tool_call" || event.type == "tool_result" else { return }
         toolEvents.append(event)
         if toolEvents.count > 300 { toolEvents.removeFirst(toolEvents.count - 300) }
     }

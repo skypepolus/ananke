@@ -14,7 +14,7 @@ struct ExportSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Export \(name)").font(.title2.bold())
-            Text("Writes the conversations and settings (default system prompt, built-in MCP choice, tool-call display) " +
+            Text("Writes the conversations and settings (default system prompt, built-in MCP choice, live-activity display) " +
                  "to a folder or one archive that Import can take up on this or another Mac. Weights, programs and " +
                  "engine sessions are not included. A conversation a gateway has open is skipped.")
                 .font(.callout).foregroundStyle(.secondary)

@@ -149,7 +149,7 @@ static int refresh_dashboard(Dashboard *state) {
     const char *const status_args[] = {"status", "--json", NULL};
     char *status = run_admin(state, status_args, state->message, sizeof state->message);
     if (!status) return 0;
-    JVal *snapshot = json_parse(status, strlen(status));
+    JVal *snapshot = json_parse_str(status);
     const JVal *installations = json_get(snapshot, "installations");
     if (installations && installations->type == J_ARR && installations->count &&
         state->selected >= installations->count) state->selected = installations->count - 1;
@@ -169,12 +169,12 @@ static int refresh_dashboard(Dashboard *state) {
         snprintf(state->message, sizeof state->message, "native admin returned invalid status JSON");
         return 0;
     }
-    JVal *names = json_parse(status, strlen(status));
+    JVal *names = json_parse_str(status);
     const char *installation = selected_name(names, state->selected);
     const char *const settings_args[] = {"settings", installation, "--json", NULL};
     char *settings = run_admin(state, settings_args, state->message, sizeof state->message);
     if (!settings) { free(status); json_free(names); return 0; }
-    JVal *info = json_parse(settings, strlen(settings));
+    JVal *info = json_parse_str(settings);
     const JVal *proxy = json_get(info, "proxy_port");
     const JVal *idle = json_get(info, "idle_suspend_seconds");
     valid = info && info->type == J_OBJ && proxy && proxy->type == J_NUM && idle && idle->type == J_NUM;
@@ -200,7 +200,7 @@ static const char *member_string(const JVal *value, const char *name) {
 }
 
 static int dashboard_name(const Dashboard *state, char name[65]) {
-    JVal *snapshot = state->status ? json_parse(state->status, strlen(state->status)) : NULL;
+    JVal *snapshot = state->status ? json_parse_str(state->status) : NULL;
     const char *value = selected_name(snapshot, state->selected);
     int valid = value && strlen(value) < 65 && *value;
     if (valid) snprintf(name, 65, "%s", value);
@@ -214,7 +214,7 @@ static int refresh_conversations(Dashboard *state) {
     const char *const args[] = {"sessions", name, "--json", "--limit", "200", NULL};
     char *reply = run_admin(state, args, state->message, sizeof state->message);
     if (!reply) return 0;
-    JVal *value = json_parse(reply, strlen(reply));
+    JVal *value = json_parse_str(reply);
     if (!value || value->type != J_ARR) {
         json_free(value);
         free(reply);
@@ -260,13 +260,13 @@ static void line(int row, int width, const char *text) {
 static void draw(const Dashboard *state) {
     int rows, columns;
     char text[1024];
-    JVal *status = state->status ? json_parse(state->status, strlen(state->status)) : NULL;
-    JVal *settings = state->settings ? json_parse(state->settings, strlen(state->settings)) : NULL;
+    JVal *status = state->status ? json_parse_str(state->status) : NULL;
+    JVal *settings = state->settings ? json_parse_str(state->settings) : NULL;
     getmaxyx(stdscr, rows, columns);
     erase();
     if (rows < 6 || columns < 2) { refresh(); goto done; }
     if (state->conversations_view && state->conversations) {
-        JVal *list = json_parse(state->conversations, strlen(state->conversations));
+        JVal *list = json_parse_str(state->conversations);
         attron(A_REVERSE);
         line(0, columns - 1, " Native conversations ");
         attroff(A_REVERSE);
@@ -460,7 +460,7 @@ static void list_models(Dashboard *state) {
     const char *const args[] = {"models", name, "--json", NULL};
     char *reply = run_admin(state, args, state->message, sizeof state->message);
     if (!reply) return;
-    JVal *models = json_parse(reply, strlen(reply));
+    JVal *models = json_parse_str(reply);
     if (!models || models->type != J_ARR) {
         free(reply); json_free(models);
         snprintf(state->message, sizeof state->message, "invalid model catalog");
@@ -493,7 +493,7 @@ static void list_models(Dashboard *state) {
 }
 
 static void update_install_progress(Dashboard *state, const char *line) {
-    JVal *value = json_parse(line, strlen(line));
+    JVal *value = json_parse_str(line);
     const JVal *overall = json_get(value, "overall");
     const char *phase = json_str(json_get(value, "phase_name"));
     const char *label = json_str(json_get(value, "label"));
@@ -593,7 +593,7 @@ static void command_action(Dashboard *state, const char *const *command, const c
     char *output = run_admin(state, command, state->message, sizeof state->message);
     if (output) {
         if (start) {
-            JVal *reply = json_parse(output, strlen(output));
+            JVal *reply = json_parse_str(output);
             const JVal *pid = json_get(reply, "pid");
             const JVal *ready = json_get(reply, "ready");
             const JVal *socket = json_get(reply, "socket");
@@ -630,7 +630,7 @@ static void approvals(Dashboard *state) {
     const char *const args[] = {"gateways", name, "--json", NULL};
     char *output = run_admin(state, args, state->message, sizeof state->message);
     if (!output) return;
-    JVal *gateways = json_parse(output, strlen(output));
+    JVal *gateways = json_parse_str(output);
     free(output);
     if (!gateways || gateways->type != J_ARR) {
         snprintf(state->message, sizeof state->message, "native admin returned invalid gateway JSON");
@@ -865,7 +865,7 @@ static int dashboard_main(Dashboard *state) {
                 if (state->conversation) --state->conversation;
             } else if (key == KEY_DOWN || key == 'j') {
                 ++state->conversation;
-                JVal *list = json_parse(state->conversations, strlen(state->conversations));
+                JVal *list = json_parse_str(state->conversations);
                 if (list && list->type == J_ARR && state->conversation >= list->count)
                     state->conversation = list->count ? list->count - 1 : 0;
                 json_free(list);
@@ -923,7 +923,7 @@ static int dashboard_main(Dashboard *state) {
                 const char *const check[] = {"preflight", name, model, "--precision",
                                             *precision ? precision : "fp16", "--json", NULL};
                 char *preflight = run_admin(state, check, state->message, sizeof state->message);
-                JVal *reply = preflight ? json_parse(preflight, strlen(preflight)) : NULL;
+                JVal *reply = preflight ? json_parse_str(preflight) : NULL;
                 const JVal *problems = json_get(reply, "problems");
                 if (!reply || !problems || problems->type != J_ARR) {
                     free(preflight); json_free(reply);

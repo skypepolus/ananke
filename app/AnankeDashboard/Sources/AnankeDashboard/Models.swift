@@ -185,6 +185,7 @@ struct ToolEvent: Codable, Identifiable, Hashable {
     var call: Int?
     var conversation: String
     var model: String
+    var owner: String?
     var tool: String?
     var text: String?
     var arguments: String?
@@ -198,17 +199,30 @@ struct ToolEvent: Codable, Identifiable, Hashable {
         let clock = time.count >= 19 ? String(time.dropFirst(11).prefix(8)) : time
         if type == "reasoning" {
             let suffix = conversation.count >= 4 ? String(conversation.suffix(4)) : conversation
-            return "\(clock)  reasoning [\(suffix)]\n\(text ?? "")"
+            let label = suffix.isEmpty ? "reasoning" : "reasoning [\(suffix)]"
+            return "\(clock)  \(label)\n\(text ?? "")"
         }
         let number = call ?? 0
         let name = tool ?? ""
-        if type == "tool_call" { return "\(clock) > #\(number) \(name) \(arguments ?? "")" }
+        if type == "tool_call" {
+            let source = owner == "client" ? "client " : ""
+            return "\(clock) > \(source)#\(number) \(name) \(arguments ?? "")"
+        }
         return String(format: "%@ %@ #%d %@ %.2fs %@", clock, (ok ?? false) ? "ok  " : "FAIL", number, name,
                       seconds ?? 0, result ?? "")
     }
 
     var failed: Bool { type == "tool_result" && !(ok ?? false) }
     var isReasoning: Bool { type == "reasoning" }
+
+    mutating func append(_ event: ToolEvent) -> Bool {
+        guard isReasoning, event.isReasoning, conversation == event.conversation, model == event.model else {
+            return false
+        }
+        text = (text ?? "") + (event.text ?? "")
+        sequence = event.sequence
+        return true
+    }
 }
 
 /// A question a client asked the gateway: may this tool call run? (`ananke_dash.py approvals NAME --json`)

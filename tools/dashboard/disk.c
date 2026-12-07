@@ -260,7 +260,7 @@ static int scan_conversations(Scan *scan, const char *root) {
         record = record_path ? read_file(record_path, 8 * 1024 * 1024) : NULL;
         free(record_path);
         if (!record) { free(path); continue; }
-        parsed = json_parse(record, strlen(record));
+        parsed = json_parse_str(record);
         free(record);
         if (!parsed || parsed->type != J_OBJ) { json_free(parsed); free(path); continue; }
         if (grow((void **)&scan->items, &scan->capacity, scan->count, sizeof *scan->items)) {
@@ -541,13 +541,15 @@ static int tar_oct(char *field, size_t size, uint64_t value) {
 
 static int tar_header(char header[512], const char *name, uint64_t bytes, mode_t mode, time_t modified) {
     memset(header, 0, 512);
-    const char *slash = strlen(name) > 100 ? strrchr(name, '/') : NULL;
-    if (strlen(name) <= 100) memcpy(header, name, strlen(name));
+    size_t name_len = strlen(name);
+    const char *slash = name_len > 100 ? strrchr(name, '/') : NULL;
+    if (name_len <= 100) memcpy(header, name, name_len);
     else {
         size_t prefix = slash ? (size_t)(slash - name) : 0;
-        if (!prefix || prefix > 155 || strlen(slash + 1) > 100) return -1;
+        size_t base_len = slash ? strlen(slash + 1) : 0;
+        if (!prefix || prefix > 155 || base_len > 100) return -1;
         memcpy(header + 345, name, prefix);
-        memcpy(header, slash + 1, strlen(slash + 1));
+        memcpy(header, slash + 1, base_len);
     }
     if (tar_oct(header + 100, 8, mode & 0777) || tar_oct(header + 108, 8, 0) ||
         tar_oct(header + 116, 8, 0) || tar_oct(header + 124, 12, bytes) ||
@@ -1040,9 +1042,10 @@ int ananke_dashboard_disk_report_json(const char *home, const char *name,
     DIR *directory = opendir(archive_directory);
     if (directory) {
         struct dirent *entry;
-        while ((entry = readdir(directory)))
-            if (strlen(entry->d_name) > 7 &&
-                !strcmp(entry->d_name + strlen(entry->d_name) - 7, ".tar.gz")) ++archived;
+        while ((entry = readdir(directory))) {
+            size_t dlen = strlen(entry->d_name);
+            if (dlen > 7 && !strcmp(entry->d_name + dlen - 7, ".tar.gz")) ++archived;
+        }
         closedir(directory);
     }
     int length = snprintf(NULL, 0,

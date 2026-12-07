@@ -270,6 +270,9 @@ static void test_command_socket_parsing(void) {
     assert(admin_program_is(configured, "moirai"));
     assert(!admin_program_is(configured, "moirai-proxy"));
     assert(admin_program_is("/h/.moirai/bin/moirai-proxy --port 9000", "moirai-proxy"));
+    assert(!strcmp(admin_process_kind("er-state-worker __moirai-state"), "worker"));
+    assert(!strcmp(admin_process_kind("er-native-client __moirai-client /s"), "worker"));
+    assert(!strcmp(admin_process_kind("er-proxy-client __moirai-proxy-client /s.ipc"), "worker"));
 }
 
 static void test_spawn_preserves_template_and_mcp_settings(void) {
@@ -380,6 +383,46 @@ static void test_process_and_status_shapes(void) {
     assert(!system("rm -rf build/test-admin-status"));
 }
 
+static void test_force_kill_uses_a_detached_process_group(void) {
+    int ready[2], child_fd[2];
+    assert(pipe(ready) == 0 && pipe(child_fd) == 0);
+    pid_t root = fork();
+    assert(root >= 0);
+    if (root == 0) {
+        close(ready[0]);
+        close(child_fd[0]);
+        assert(setpgid(0, 0) == 0);
+        assert(write(ready[1], "r", 1) == 1);
+        close(ready[1]);
+        pid_t child = fork();
+        assert(child >= 0);
+        if (child == 0) {
+            close(child_fd[1]);
+            for (;;) pause();
+        }
+        assert(write(child_fd[1], &child, sizeof child) == (ssize_t)sizeof child);
+        close(child_fd[1]);
+        for (;;) pause();
+    }
+    close(ready[1]);
+    close(child_fd[1]);
+    char marker;
+    pid_t child;
+    assert(read(ready[0], &marker, 1) == 1 && marker == 'r');
+    assert(read(child_fd[0], &child, sizeof child) == (ssize_t)sizeof child);
+    close(ready[0]);
+    close(child_fd[0]);
+    assert(getpgid(root) == root);
+    assert(admin_force_kill(root) == 0);
+    int status;
+    assert(waitpid(root, &status, 0) == root);
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        if (kill(child, 0) < 0 && errno == ESRCH) break;
+        usleep(50000);
+        assert(attempt != 99);
+    }
+}
+
 int main(void) {
     test_numbers_and_names();
     test_native_prompt();
@@ -392,5 +435,6 @@ int main(void) {
     test_spawn_preserves_template_and_mcp_settings();
     test_settings_defaults_and_overrides();
     test_process_and_status_shapes();
+    test_force_kill_uses_a_detached_process_group();
     return 0;
 }

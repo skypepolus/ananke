@@ -163,10 +163,10 @@ static void event(const char *kind, const char *phase, const char *message,
                   const char *label, uint64_t current, uint64_t total) {
     Buf out = {0};
     buf_puts(&out, "{\"event\":");
-    json_put_string(&out, kind, strlen(kind));
-    if (phase) { buf_puts(&out, ",\"phase\":"); json_put_string(&out, phase, strlen(phase)); }
-    if (message) { buf_puts(&out, ",\"message\":"); json_put_string(&out, message, strlen(message)); }
-    if (label) { buf_puts(&out, ",\"label\":"); json_put_string(&out, label, strlen(label)); }
+    json_put_str(&out, kind);
+    if (phase) { buf_puts(&out, ",\"phase\":"); json_put_str(&out, phase); }
+    if (message) { buf_puts(&out, ",\"message\":"); json_put_str(&out, message); }
+    if (label) { buf_puts(&out, ",\"label\":"); json_put_str(&out, label); }
     if (current || total) buf_printf(&out, ",\"current\":%" PRIu64 ",\"total\":%" PRIu64, current, total);
     buf_putc(&out, '}');
     if (progress_json) printf("%s\n", out.p ? out.p : "{}"), fflush(stdout);
@@ -972,7 +972,7 @@ static void emit_plan(const Work *work) {
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (!wanted[i]) continue;
         if (any) buf_putc(&out, ',');
-        json_put_string(&out, names[i], strlen(names[i]));
+        json_put_str(&out, names[i]);
         any = 1;
     }
     buf_puts(&out, "]}");
@@ -1040,9 +1040,9 @@ static int copy_runtime(const Work *work, char *error, size_t error_size) {
 }
 
 static void json_string_pair(Buf *out, const char *key, const char *value) {
-    json_put_string(out, key, strlen(key));
+    json_put_str(out, key);
     buf_putc(out, ':');
-    json_put_string(out, value, strlen(value));
+    json_put_str(out, value);
 }
 
 static int write_manifest(const Work *work, Manifest *manifest, char *error, size_t error_size) {
@@ -1072,11 +1072,11 @@ static int write_manifest(const Work *work, Manifest *manifest, char *error, siz
             wanted = !strcmp(item->name, RUNTIME_FILES[k]);
         if (!wanted) continue;
         if (!first) buf_puts(&out, ", ");
-        json_put_string(&out, item->name, strlen(item->name));
+        json_put_str(&out, item->name);
         buf_puts(&out, ": ");
         if (!recorded && !path_join(source_path, sizeof source_path, work->source, item->name) &&
             !sha_file(source_path, digest)) recorded = digest;
-        if (recorded) json_put_string(&out, recorded, strlen(recorded));
+        if (recorded) json_put_str(&out, recorded);
         else {
             snprintf(error, error_size, "cannot checksum %s for installation manifest", item->name);
             goto done;
@@ -1092,9 +1092,9 @@ static int write_manifest(const Work *work, Manifest *manifest, char *error, siz
             strcmp(item->name + strlen(item->name) - 12, ".safetensors") || !item->sha256)
             continue;
         if (!first) buf_puts(&out, ", ");
-        json_put_string(&out, item->name, strlen(item->name));
+        json_put_str(&out, item->name);
         buf_puts(&out, ": ");
-        json_put_string(&out, item->sha256, strlen(item->sha256));
+        json_put_str(&out, item->sha256);
         first = 0;
     }
     buf_puts(&out, "},\n  \"installed\": {");
@@ -1110,11 +1110,11 @@ static int write_manifest(const Work *work, Manifest *manifest, char *error, siz
             goto done;
         }
         if (!first) buf_puts(&out, ", ");
-        json_put_string(&out, label, strlen(label));
+        json_put_str(&out, label);
         buf_printf(&out, ":{\"path\":");
         json_put_string(&out, path + strlen(work->prefix) + 1, strlen(path) - strlen(work->prefix) - 1);
         buf_printf(&out, ",\"bytes\":%" PRIu64 ",\"sha256\":", (uint64_t)st.st_size);
-        json_put_string(&out, digest, strlen(digest));
+        json_put_str(&out, digest);
         buf_putc(&out, '}');
         first = 0;
     }

@@ -48,9 +48,9 @@ struct ToolsTab: View {
                 Text(model.toolStatus).font(.caption).foregroundStyle(.secondary)
                 Button("Clear") { model.toolEvents = [] }.disabled(model.toolEvents.isEmpty)
             }
-            Text("Connects to the gateway and shows bounded chunks of model reasoning plus each MCP tool call and history " +
-                 "search as they happen. Only activity received while this is open is shown. Reasoning may be sensitive " +
-                 "or speculative; do not treat it as the final answer.")
+            Text("Connects to the gateway and streams bounded reasoning chunks within a fraction of a second, plus MCP, " +
+                 "history and client-owned tool requests as they happen. Only activity received while this is open is " +
+                 "shown. Reasoning may be sensitive or speculative; do not treat it as the final answer.")
                 .font(.callout).foregroundStyle(.secondary)
             if !model.approvals.isEmpty { approvalsBox }
             if !installation.isLive {
@@ -69,20 +69,21 @@ struct ToolsTab: View {
                                 Text(event.line)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(event.failed ? Color.red : event.isReasoning ? Color.secondary : Color.primary)
-                                    .lineLimit(event.isReasoning ? 8 : 3)
+                                    .lineLimit(event.isReasoning ? nil : 3)
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .id(event.id)
                             }
                         }
                     }
-                    .frame(minHeight: 160, maxHeight: 360)
+                    .frame(minHeight: 160, maxHeight: .infinity)
                     .padding(6)
                     .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
-                    .onChange(of: model.toolEvents.count) { _ in
+                    .onChange(of: model.toolEvents.last?.id) { _ in
                         if let last = model.toolEvents.last { proxy.scrollTo(last.id, anchor: .bottom) }
                     }
                 }
+                .frame(maxHeight: .infinity, alignment: .topLeading)
             }
         }
     }

@@ -40,7 +40,7 @@ static const char *string_member(const JVal *value, const char *key) {
 static JVal *read_approvals(const char *socket_path, char *message, size_t size) {
     char *text = ananke_dashboard_approvals(socket_path, NULL, NULL, message, size);
     if (!text) return NULL;
-    JVal *result = json_parse(text, strlen(text));
+    JVal *result = json_parse_str(text);
     free(text);
     if (!result) snprintf(message, size, "cannot parse approval reply");
     return result;

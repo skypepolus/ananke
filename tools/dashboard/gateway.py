@@ -327,6 +327,20 @@ def _alive(pid):
     return True
 
 
+def _force_kill(pid):
+    try:
+        group = os.getpgid(pid)
+    except ProcessLookupError:
+        return
+    try:
+        if group == pid:
+            os.killpg(pid, signal.SIGKILL)
+        else:
+            os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def stop(pids, timeout=30.0, force=False):
     """Stops the gateways `pids` with SIGTERM (which lets a gateway shut its engines down) and waits up to `timeout`
     seconds; with `force`, a gateway still running then is killed. Returns {"stopped": [...], "running": [...]}."""
@@ -345,10 +359,7 @@ def stop(pids, timeout=30.0, force=False):
             time.sleep(0.2)
     if remaining and force:
         for pid in remaining:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            _force_kill(pid)
         time.sleep(0.5)
         remaining = [pid for pid in remaining if _alive(pid)]
     return {"stopped": [pid for pid in pids if pid not in remaining], "running": remaining}

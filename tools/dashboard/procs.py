@@ -19,6 +19,7 @@ ENGINE = re.compile(r"^(\S*/)?\w[\w.-]*_(backend|input_frontend|output_frontend|
 GATEWAY = re.compile(r"^(\S*/)?moirai$")
 PROXY = re.compile(r"^(\S*/)?moirai-proxy$")
 MCP = re.compile(r"^(\S*/)?moirai-(timers|clock|reflection|history)$")
+WORKER = re.compile(r"^(?:\S*/)?er-(?:state|native|proxy)-(?:worker|client)$")
 PYTHON = re.compile(r"^(\S*/)?python[\d.]*$", re.IGNORECASE)
 SESSION_ID = re.compile(r"--session-id\s+([0-9A-Fa-f]{16})")
 
@@ -80,6 +81,8 @@ def kind_of(command):
     if not words:
         return ""
     program = words[0]
+    if WORKER.match(program):
+        return "worker"
     if MCP.match(program):
         return "mcp"
     if ENGINE.match(program):
@@ -129,7 +132,7 @@ def snapshot(installations, measure=True):
                 if match.group(1).upper() in ids:
                     name = installation
         if name is None:
-            environment = _environment(pid) if kind_of(command) in ("gateway", "proxy", "mcp") else {}
+            environment = _environment(pid) if kind_of(command) in ("gateway", "proxy", "mcp", "worker") else {}
             path = environment.get("MOIRAE_PATH")
             if not path and environment.get("MYTH_OF_ER_HOME"):
                 path = environment["MYTH_OF_ER_HOME"].rstrip("/") + "/.moirae"    # the tree it takes without MOIRAE_PATH

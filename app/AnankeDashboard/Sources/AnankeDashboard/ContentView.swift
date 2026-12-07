@@ -127,40 +127,53 @@ struct DetailView: View {
     @State private var tab = "overview"
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                header
-                Picker("", selection: $tab) {
-                    Text("Overview").tag("overview")
-                    Text("Settings").tag("settings")
-                    Text("Conversations").tag("conversations")
-                    Text("Activity").tag("tools")
-                    Text("Models").tag("models")
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 620)
-                switch tab {
-                case "models":
-                    ModelsTab(installation: installation)
-                case "settings":
-                    SettingsTab(installation: installation)
-                case "conversations":
-                    ConversationsTab(installation: installation)
-                case "tools":
-                    ToolsTab(installation: installation)
-                default:
-                    if installation.state == "missing" {
-                        Label("The directory is not reachable. Is its volume mounted?", systemImage: "externaldrive.trianglebadge.exclamationmark")
-                            .foregroundStyle(.orange)
-                    } else if installation.state == "detached" {
-                        Label("Detached: attach it again to use it, or forget it.", systemImage: "eject").foregroundStyle(.secondary)
-                    }
-                    if let moirae = installation.moirae { modelTable(moirae) }
-                    processes
+        Group {
+            if tab == "tools" {
+                detail
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                ScrollView {
+                    detail
                 }
             }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var detail: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            Picker("", selection: $tab) {
+                Text("Overview").tag("overview")
+                Text("Settings").tag("settings")
+                Text("Conversations").tag("conversations")
+                Text("Activity").tag("tools")
+                Text("Models").tag("models")
+            }
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 620)
+            switch tab {
+            case "models":
+                ModelsTab(installation: installation)
+            case "settings":
+                SettingsTab(installation: installation)
+            case "conversations":
+                ConversationsTab(installation: installation)
+            case "tools":
+                ToolsTab(installation: installation)
+            default:
+                if installation.state == "missing" {
+                    Label("The directory is not reachable. Is its volume mounted?",
+                          systemImage: "externaldrive.trianglebadge.exclamationmark")
+                        .foregroundStyle(.orange)
+                } else if installation.state == "detached" {
+                    Label("Detached: attach it again to use it, or forget it.", systemImage: "eject")
+                        .foregroundStyle(.secondary)
+                }
+                if let moirae = installation.moirae { modelTable(moirae) }
+                processes
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     var header: some View {

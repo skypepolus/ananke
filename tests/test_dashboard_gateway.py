@@ -6,6 +6,7 @@ import signal
 import socket
 import stat
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -40,6 +41,13 @@ if os.environ.get("STUB_CRASH"):
     sys.exit(3)
 if os.environ.get("STUB_IGNORE_TERM"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.environ.get("STUB_CHILD_PID"):
+    child = os.fork()
+    if child == 0:
+        while True:
+            signal.pause()
+    with open(os.environ["STUB_CHILD_PID"], "w") as target:
+        target.write(str(child))
 def frames(connection):
     header = connection.recv(4)
     if len(header) < 4:
@@ -233,6 +241,27 @@ class StartStopTest(GatewayCase):
         self.assertEqual(result["running"], [info["pid"]])
         result = gateway.stop([info["pid"]], timeout=1.0, force=True)
         self.assertEqual(result, {"stopped": [info["pid"]], "running": []})
+
+    def test_force_stops_the_gateway_process_group(self):
+        child_file = self.home / "gateway-child.pid"
+        with mock.patch.dict(os.environ, {
+            "STUB_IGNORE_TERM": "1",
+            "STUB_CHILD_PID": str(child_file),
+        }):
+            info = self.start()
+        child = int(child_file.read_text())
+        result = gateway.stop([info["pid"]], timeout=0.5, force=True)
+        self.assertEqual(result, {"stopped": [info["pid"]], "running": []})
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(.05)
+        else:
+            os.kill(child, signal.SIGKILL)
+            self.fail("the gateway's child survived --force")
 
     def test_only_an_attached_sandbox_can_run_one(self):
         make_installation(self.root / "box", ("m",))

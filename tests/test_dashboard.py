@@ -321,6 +321,9 @@ class ProcsTest(unittest.TestCase):
     def test_kind_of(self):
         for command, kind in (("/x/moirai --port 1", "gateway"), ("/usr/bin/python3 -m moirai --config c", "gateway"),
                               ("/Python.app/Contents/MacOS/Python -m moirai", "gateway"),
+                              ("er-state-worker __moirai-state --config c.json", "worker"),
+                              ("er-native-client __moirai-client /s", "worker"),
+                              ("er-proxy-client __moirai-proxy-client /s.ipc", "worker"),
                               ("/usr/bin/python3 tools/history_mcp.py", "mcp"), ("/usr/bin/python3 other.py", ""),
                               ("/bin/zsh", ""), ("", "")):
             self.assertEqual(procs.kind_of(command), kind, command)
@@ -332,20 +335,25 @@ class ProcsTest(unittest.TestCase):
             default = Path(directory) / "default"
             (default / "session" / "BBBBBBBBBBBBBBBB").mkdir(parents=True)
             rows = [(1, 0, 100, "01:00", "/x/moirai --port 1"),
-                    (2, 1, 200, "01:00", "/x/moirae/bin/qwen3.5-27b/qwen_backend --session-id AAAAAAAAAAAAAAAA"),
+                    (2, 7, 200, "01:00", "/x/moirae/bin/qwen3.5-27b/qwen_backend --session-id AAAAAAAAAAAAAAAA"),
                     (3, 1, 300, "01:00", "/usr/bin/python3 tools/history_mcp.py"),
                     (4, 0, 400, "01:00", "/x/moirai --port 2"),
                     (5, 4, 500, "01:00", "/x/moirae/bin/m/qwen_backend --session-id BBBBBBBBBBBBBBBB"),
-                    (6, 0, 1, "01:00", "/bin/zsh")]
-            environments = {1: {"MOIRAE_PATH": str(box / "moirae")}, 3: {"MOIRAE_PATH": str(box / "moirae")}, 4: {}}
+                    (6, 0, 1, "01:00", "/bin/zsh"),
+                    (7, 1, 50, "00:01", "er-state-worker __moirai-state --config c.json")]
+            environments = {1: {"MOIRAE_PATH": str(box / "moirae")},
+                            3: {"MOIRAE_PATH": str(box / "moirae")}, 4: {},
+                            7: {"MOIRAE_PATH": str(box / "moirae")}}
             installations = {"default": {"moirae": default, "moirai": default},
                              "box": {"moirae": box / "moirae", "moirai": box / "moirai"}}
             with mock.patch.object(procs, "_ps", return_value=rows), \
                     mock.patch.object(procs, "_environment", side_effect=lambda pid: environments.get(pid, {})):
                 result = procs.snapshot(installations, measure=False)
-        self.assertEqual((result["box"]["count"], result["box"]["rss"]), (3, 600 * 1024))
+        self.assertEqual((result["box"]["count"], result["box"]["rss"]), (4, 650 * 1024))
         self.assertEqual([r["pid"] for r in result["box"]["roots"]], [1])
-        self.assertEqual(sorted(c["pid"] for c in result["box"]["roots"][0]["children"]), [2, 3])
+        self.assertEqual(sorted(c["pid"] for c in result["box"]["roots"][0]["children"]), [3, 7])
+        self.assertEqual([c["pid"] for c in next(
+            c for c in result["box"]["roots"][0]["children"] if c["pid"] == 7)["children"]], [2])
         self.assertEqual((result["default"]["count"], [r["pid"] for r in result["default"]["roots"]]), (2, [4]))
 
 

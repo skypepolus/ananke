@@ -115,6 +115,8 @@ class FastRetryCase(unittest.TestCase):
 class FormatTest(unittest.TestCase):
     def test_lines(self):
         self.assertEqual(tools.format_event(CALL), '13:40:02 > #3 local/echo {"text":"hi"}')
+        self.assertEqual(tools.format_event(dict(CALL, owner="client")),
+                         '13:40:02 > client #3 local/echo {"text":"hi"}')
         self.assertEqual(tools.format_event(RESULT), '13:40:02 ok   #3 local/echo 0.12s {"isError":false}')
         self.assertIn("FAIL", tools.format_event(dict(RESULT, ok=False)))
         self.assertEqual(tools.format_event(REASONING),

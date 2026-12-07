@@ -190,7 +190,7 @@ final class DashboardModel: ObservableObject {
     }
 
     func stopGateway(_ name: String) {
-        perform(["stop", name], done: "gateway stopped") { [weak self] in self?.loadGatewayLog(name) }
+        perform(["stop", name, "--force"], done: "gateway stopped") { [weak self] in self?.loadGatewayLog(name) }
     }
 
     /// What the installation could serve (nil with `gatewayNote` saying why not: no gateway program, no model).
@@ -546,6 +546,14 @@ final class DashboardModel: ObservableObject {
         }
         guard let event = try? JSONDecoder().decode(ToolEvent.self, from: payload),
               event.type == "reasoning" || event.type == "tool_call" || event.type == "tool_result" else { return }
+        if event.isReasoning, !toolEvents.isEmpty {
+            let index = toolEvents.index(before: toolEvents.endIndex)
+            var previous = toolEvents[index]
+            if previous.append(event) {
+                toolEvents[index] = previous
+                return
+            }
+        }
         toolEvents.append(event)
         if toolEvents.count > 300 { toolEvents.removeFirst(toolEvents.count - 300) }
     }

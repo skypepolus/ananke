@@ -62,6 +62,33 @@ final class BackendTests: XCTestCase {
         XCTAssertTrue(event.line.contains("Plan carefully."))
     }
 
+    func testReasoningChunksAreJoinedIntoOneDisplayLine() throws {
+        var first = try JSONDecoder().decode(ToolEvent.self, from: Data("""
+        {"type":"reasoning","sequence":7,"time":"2026-12-05T22:50:00-06:00",
+         "conversation":"","model":"qwen","text":"Plan "}
+        """.utf8))
+        let second = try JSONDecoder().decode(ToolEvent.self, from: Data("""
+        {"type":"reasoning","sequence":8,"time":"2026-12-05T22:50:01-06:00",
+         "conversation":"","model":"qwen","text":"carefully."}
+        """.utf8))
+        XCTAssertTrue(first.append(second))
+        XCTAssertEqual(first.sequence, 8)
+        XCTAssertEqual(first.text, "Plan carefully.")
+        XCTAssertTrue(first.line.contains("22:50:00  reasoning\nPlan carefully."))
+        XCTAssertFalse(first.line.contains("reasoning []"))
+    }
+
+    func testClientOwnedToolEventIsLabeled() throws {
+        let data = Data("""
+        {"type":"tool_call","sequence":8,"time":"2026-12-05T22:50:01-06:00","call":4,
+         "conversation":"ABCDEF0123456789","model":"qwen","owner":"client","tool":"Read",
+         "arguments":"{}","truncated":false}
+        """.utf8)
+        let event = try JSONDecoder().decode(ToolEvent.self, from: data)
+        XCTAssertEqual(event.owner, "client")
+        XCTAssertTrue(event.line.contains("> client #4 Read"))
+    }
+
     func testNativeRoutingPreservesSandboxAndCompleteStatus() {
         let backend = Backend(python: "/usr/bin/python3", script: "/tmp/dashboard", admin: "/tmp/admin")
         XCTAssertTrue(backend.usesAdmin(["status", "--json"]))

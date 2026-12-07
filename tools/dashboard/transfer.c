@@ -423,7 +423,7 @@ int ananke_dashboard_import(const char *home, const char *name,
                                     char replacement[PATH_MAX + 16];
                                     snprintf(replacement, sizeof replacement,
                                              "\"%s/moirae/session\"", destination);
-                                    identity->items[p] = json_parse(replacement, strlen(replacement));
+                                    identity->items[p] = json_parse_str(replacement);
                                 }
                         }
                 }

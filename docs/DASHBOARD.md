@@ -64,7 +64,7 @@ window use those forms for supported flows.
 | `proxy NAME PORT\|off` | save the port of the OpenAI proxy that `start` starts beside the gateway (see "Starting a gateway") |
 | `proxies NAME [--json]` | the OpenAI proxies running against an installation |
 | `start NAME [--host ADDR] [--model ID] [--config FILE] [--proxy-port N \| --no-proxy] [--json]` | start a detached gateway for the installation, with its settings (see "Starting a gateway") |
-| `stop NAME [--force]` | stop the installation's gateway (SIGTERM, which lets it shut its engines down; `--force` kills one that has not stopped in 30 s) |
+| `stop NAME [--force]` | stop the installation's gateway (SIGTERM, which lets it shut its engines down; `--force` kills its remaining process group after 30 s) |
 | `log NAME [--lines N]` | the end of the log of the gateway the dashboard started |
 | `gateway-models NAME [--json]` | the models a gateway on the installation could serve |
 | `sessions NAME [--json] [--limit N]` | the newest conversations and which can be edited |
@@ -198,7 +198,10 @@ it for one start and `--no-proxy` leaves it out. A
 proxy that was **asked for** on the command line is refused with the gateway when its port is in use or when the proxy is not installed; one that is only
 **saved** (or the default) is reported (`proxy_error`, a warning on the command line, a note in the terminal) and the gateway starts
 without it. The proxy is found by its command line like the gateway (`proxies NAME`; the process tree shows it as
-`proxy`), and `stop`, the window's Stop and `h` stop it first and then the gateway.
+`proxy`), and `stop`, the window's Stop and `h` stop it first and then the gateway. The window uses a force fallback, so a
+gateway that cannot finish model shutdown within 30 seconds has its detached process group killed rather than leaving an
+engine or output frontend orphaned. The process tree identifies the C runtimes' spawned connection/state processes as
+`worker` nodes. The command-line `stop` reports remaining PIDs unless `--force` is supplied.
 
 **Stopping an idle model.** A coding client (`moirai-chat --workspace`) that runs its tools can leave the model waiting a
 long time with its memory held. The setting `[memory] idle_suspend_seconds` (window: Settings tab, Gateway box; terminal:
@@ -329,19 +332,22 @@ Settings and Conversations tabs do the same, with a field for the prompt and a c
 
 ## Realtime model activity (phase 3)
 
-Both gateways publish bounded `reasoning` chunks while a model thinks, plus a `tool_call` and a `tool_result` event for
-every MCP tool call and history search (moirai/README.md, "Tool calls"). The display is an option, kept per installation in
-`~/.ananke/settings/<name>.toml` (`[display] tool_calls = true`, which `display NAME on` sets and neither gateway
-reads). While it is on and a gateway runs against the installation, the dashboard holds one connection to that
-gateway's native `events.subscribe` stream and lists reasoning and calls (the questions of "approvals" travel the same
-way): the terminal under the processes (`t` switches it), the window in its Activity tab. Reasoning is shown as
-speculative intermediate output, not as the final answer. With the display off nothing connects. `tools NAME` does the
-same on a command line and `gateways NAME` shows how the
+Both gateways publish bounded `reasoning` chunks while a model thinks, plus a `tool_call` for client-owned requests and
+a `tool_call`/`tool_result` pair for every MCP tool call and history search (moirai/README.md, "Tool calls and live
+reasoning"). The first reasoning text is published immediately; later text is flushed within 100 ms or at 2,000 bytes.
+The display is an option, kept per installation in `~/.ananke/settings/<name>.toml` (`[display] tool_calls = true`,
+which `display NAME on` sets and neither gateway reads). While it is on and a gateway runs against the installation,
+the dashboard holds one persistent connection to that gateway's native `events.subscribe` stream and lists reasoning
+and calls without polling a conversation file (the questions of "approvals" travel the same way): the terminal under
+the processes (`t` switches it), the window in its Activity tab. Reasoning is shown as speculative intermediate output,
+not as the final answer. With the display off nothing connects. `tools NAME` does the same on a command line and
+`gateways NAME` shows how the
 gateway is found: its explicit `--socket PATH`, or `<MOIRAI_PATH>/run/moirai.sock` when the option is omitted, else the
 `socket` of its configuration, else the default. `--url` of `tools` and `approvals` takes `unix:SOCKET`.
 
-A line is the clock time, the call's number and the tool; the call shows its arguments, the result its outcome
-(`ok` or `FAIL`), the seconds it took and the result's text, each cut to 2,000 bytes:
+A line is the clock time, the call's number and the tool; a client-owned call is labeled `client`. The call shows its
+arguments, and a gateway-run result shows its outcome (`ok` or `FAIL`), the seconds it took and the result's text, each
+cut to 2,000 bytes:
 
 ```text
 13:40:02 > #3 local/echo {"text":"hello"}
@@ -352,8 +358,8 @@ The terminal view also lists the compactions that go on, from the gateway's `com
 (`compacting 4C70BAA1: summarizing, part 2 of 3 (120 pieces), 41 s`); a line goes when the compaction is done or
 fails. The window does not show them yet.
 
-Only the calls made while the display is connected are shown; the full record stays in the conversation. Reaching the
-socket needs the gateway's own user, so there is no token.
+Only activity received while the display is connected is shown. The full model output record stays in the conversation,
+but ephemeral reasoning does not. Reaching the socket needs the gateway's own user, so there is no token.
 
 ## Approvals
 

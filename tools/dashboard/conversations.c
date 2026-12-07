@@ -90,7 +90,7 @@ static char *read_private_json(const char *path) {
 static JVal *read_record(const char *path, char **contents, double *modified) {
     struct stat metadata;
     char *text = read_private_json(path);
-    JVal *value = text ? json_parse(text, strlen(text)) : NULL;
+    JVal *value = text ? json_parse_str(text) : NULL;
     const JVal *messages = json_get(value, "messages");
     if (!value || value->type != J_OBJ || !messages || messages->type != J_ARR ||
         stat(path, &metadata)) {
@@ -341,26 +341,26 @@ char *ananke_dashboard_conversations(const char *moirai, size_t limit,
         system_text[system_length] = '\0';
         if (i) buf_puts(&output, ",");
         buf_puts(&output, "{\"id\":");
-        json_put_string(&output, id_json, strlen(id_json));
+        json_put_str(&output, id_json);
         buf_puts(&output, ",\"title\":");
-        json_put_string(&output, title, strlen(title));
+        json_put_str(&output, title);
         buf_puts(&output, ",\"modified\":");
         char number[64];
         snprintf(number, sizeof number, "%.9f", items[i].modified);
         buf_puts(&output, number);
         buf_puts(&output, ",\"model\":");
-        json_put_string(&output, model ? model : "", strlen(model ? model : ""));
+        json_put_str(&output, model ? model : "");
         buf_puts(&output, ",\"messages\":");
         snprintf(number, sizeof number, "%lu", (unsigned long)json_get(items[i].value, "messages")->count);
         buf_puts(&output, number);
         buf_puts(&output, ",\"active\":");
         buf_puts(&output, items[i].active ? "true" : "false");
         buf_puts(&output, ",\"system\":");
-        json_put_string(&output, system_text, strlen(system_text));
+        json_put_str(&output, system_text);
         buf_puts(&output, ",\"editable\":");
         buf_puts(&output, *reason ? "false" : "true");
         buf_puts(&output, ",\"reason\":");
-        json_put_string(&output, reason, strlen(reason));
+        json_put_str(&output, reason);
         buf_puts(&output, "}");
     }
     buf_puts(&output, "]");
@@ -441,7 +441,7 @@ static int save_record(const char *directory, const char *json) {
 static JVal *system_message(const char *text) {
     Buf json = {0};
     buf_puts(&json, "{\"role\":\"system\",\"content\":");
-    json_put_string(&json, text, strlen(text));
+    json_put_str(&json, text);
     buf_puts(&json, "}");
     JVal *message = json_parse(json.p, json.n);
     buf_free(&json);

@@ -123,6 +123,9 @@ static const char *admin_process_kind(const char *command) {
     slash = strrchr(base, '/');
     const char *program = slash ? slash + 1 : base;
     const char *result = NULL;
+    if (!strcmp(program, "er-state-worker") ||
+        !strcmp(program, "er-native-client") ||
+        !strcmp(program, "er-proxy-client")) result = "worker";
     const char *suffixes[] = {"_backend", "_input_frontend", "_output_frontend",
                               "_session_create", "_shutdown"};
     for (size_t i = 0; i < sizeof suffixes / sizeof suffixes[0] && !result; ++i) {
@@ -144,6 +147,9 @@ static bool admin_managed_program(const char *command) {
     program[length] = '\0';
     const char *base = strrchr(program, '/');
     base = base ? base + 1 : program;
+    if (!strcmp(base, "er-state-worker") ||
+        !strcmp(base, "er-native-client") ||
+        !strcmp(base, "er-proxy-client")) return true;
     const char *suffixes[] = {"_backend", "_input_frontend", "_output_frontend",
                               "_session_create", "_shutdown"};
     for (size_t i = 0; i < sizeof suffixes / sizeof suffixes[0]; ++i)
@@ -1191,7 +1197,7 @@ static void admin_install_state_json(AdminInstallState *state) {
 }
 
 static void admin_install_event(AdminInstallState *state, const char *line) {
-    JVal *value = json_parse(line, strlen(line));
+    JVal *value = json_parse_str(line);
     const char *event = json_str(json_get(value, "event"));
     if (!event) { json_free(value); return; }
     if (!strcmp(event, "plan")) {
@@ -2048,9 +2054,10 @@ static bool admin_socket_request(const char *path, const char *request) {
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
     strcpy(address.sun_path, path);
+    size_t request_len = strlen(request);
     if (connect(descriptor, (struct sockaddr *)&address, sizeof(address)) == 0 &&
         write(descriptor, &length, 4) == 4 &&
-        write(descriptor, request, strlen(request)) == (ssize_t)strlen(request) &&
+        write(descriptor, request, request_len) == (ssize_t)request_len &&
         read(descriptor, header, 4) == 4) {
         memcpy(&answer, header, 4);
         answer = ntohl(answer);
@@ -2274,9 +2281,9 @@ static bool admin_processes_scan(const AdminPaths *paths, AdminProcesses *proces
             }
             free(session_path);
         }
-        environment = (process.gateway || process.proxy || !strcmp(kind, "mcp")) ?
+        environment = (process.gateway || process.proxy || !strcmp(kind, "mcp") || !strcmp(kind, "worker")) ?
                      admin_process_environment((pid_t)pid) : admin_strdup("");
-        if (!environment || ((process.gateway || process.proxy || !strcmp(kind, "mcp")) &&
+        if (!environment || ((process.gateway || process.proxy || !strcmp(kind, "mcp") || !strcmp(kind, "worker")) &&
             !admin_environment_owns(environment, paths))) {
             free(environment);
             free(process.elapsed);
@@ -2925,6 +2932,12 @@ static bool admin_alive_same(pid_t pid, const char *command) {
     return same;
 }
 
+static int admin_force_kill(pid_t pid) {
+    pid_t group = getpgid(pid);
+    if (group == pid) return kill(-pid, SIGKILL);
+    return kill(pid, SIGKILL);
+}
+
 static int admin_stop(const AdminPaths *paths, bool force) {
     AdminProcesses processes = {0};
     pid_t pids[256];
@@ -2961,21 +2974,32 @@ static int admin_stop(const AdminPaths *paths, bool force) {
     }
     if (force) {
         for (index = 0; index < count; ++index)
-            if (admin_alive_same(pids[index], commands[index])) kill(pids[index], SIGKILL);
+            if (admin_alive_same(pids[index], commands[index])) admin_force_kill(pids[index]);
         usleep(500000);
     }
     {
         bool still_running = false;
+        char running[4096] = "";
+        size_t running_n = 0;
         printf("stopped pid");
         for (index = 0; index < count; ++index) {
-            if (admin_alive_same(pids[index], commands[index])) still_running = true;
-            else printf(" %ld", (long)pids[index]);
+            if (admin_alive_same(pids[index], commands[index])) {
+                still_running = true;
+                int written = snprintf(running + running_n, sizeof running - running_n,
+                                       "%s%ld", running_n ? " " : "", (long)pids[index]);
+                if (written > 0 && (size_t)written < sizeof running - running_n)
+                    running_n += (size_t)written;
+            } else printf(" %ld", (long)pids[index]);
         }
         putchar('\n');
         for (index = 0; index < count; ++index) free(commands[index]);
         admin_processes_free(&processes);
         if (still_running) {
-            admin_error("still running after 30 seconds (use --force to kill)");
+            if (force)
+                admin_error("still running after --force: pid %s", running);
+            else
+                admin_error("still running after 30 seconds: pid %s "
+                            "(use --force to kill the gateway and its process group)", running);
             return 1;
         }
     }

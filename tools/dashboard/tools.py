@@ -254,7 +254,8 @@ def format_event(event):
         return "%s ~ reasoning [%s] %s" % (
             clock, str(event.get("conversation", "?"))[-4:], text)
     if event.get("type") == "tool_call":
-        return "%s > #%s %s %s" % (clock, number, tool, event.get("arguments", ""))
+        owner = "client " if event.get("owner") == "client" else ""
+        return "%s > %s#%s %s %s" % (clock, owner, number, tool, event.get("arguments", ""))
     status = "ok  " if event.get("ok") else "FAIL"
     return "%s %s #%s %s %.2fs %s" % (clock, status, number, tool, float(event.get("seconds", 0)),
                                         event.get("result", ""))

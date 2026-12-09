@@ -11,63 +11,55 @@ struct ContentView: View {
     @State private var confirmForceDetach = false
 
     var body: some View {
-        NavigationSplitView {
-            List(model.installations, selection: $model.selection) { installation in
-                SidebarRow(installation: installation, group: model.processes[installation.name],
-                           gateway: model.runningGateway(installation.name))
-                    .tag(installation.name)
+        VStack(spacing: 0) {
+            NavigationSplitView {
+                List(model.installations, selection: $model.selection) { installation in
+                    SidebarRow(installation: installation, group: model.processes[installation.name],
+                               gateway: model.runningGateway(installation.name))
+                        .tag(installation.name)
+                }
+                .navigationSplitViewColumnWidth(min: 240, ideal: 280)
+            } detail: {
+                if let installation = model.selected {
+                    DetailView(installation: installation, group: model.processes[installation.name])
+                } else {
+                    Text("Select an installation").foregroundStyle(.secondary)
+                }
             }
-            .navigationSplitViewColumnWidth(min: 240, ideal: 280)
-        } detail: {
-            if let installation = model.selected {
-                DetailView(installation: installation, group: model.processes[installation.name])
-            } else {
-                Text("Select an installation").foregroundStyle(.secondary)
-            }
-        }
-        .toolbar {
-            ToolbarItemGroup {
-                Toggle(isOn: $model.autoRefresh) { Label("Auto-refresh", systemImage: "arrow.triangle.2.circlepath") }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .toolbar {
+                ToolbarItemGroup {
+                    Toggle(isOn: $model.autoRefresh) {
+                        Label("Auto-refresh", systemImage: "arrow.triangle.2.circlepath")
+                    }
                     .toggleStyle(.button)
-                Picker("Every", selection: $model.interval) {
-                    ForEach([1.0, 2.0, 5.0, 10.0], id: \.self) { Text("\(Int($0)) s").tag($0) }
+                    Picker("Every", selection: $model.interval) {
+                        ForEach([1.0, 2.0, 5.0, 10.0], id: \.self) { Text("\(Int($0)) s").tag($0) }
+                    }
+                    .frame(width: 80)
+                    .disabled(!model.autoRefresh)
+                    Button { model.refresh(full: true) } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                 }
-                .frame(width: 80)
-                .disabled(!model.autoRefresh)
-                Button { model.refresh(full: true) } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-            }
-            ToolbarItemGroup {
-                Button { showClone = true } label: { Label("Clone default", systemImage: "square.on.square") }
-                    .help("Clone the default installation into a sandbox (programs copied, AOT weights linked)")
-                Button { showAttach = true } label: { Label("Attach", systemImage: "externaldrive.badge.plus") }
-                    .help("Attach a sandbox, perhaps on external storage")
-                Button { showExport = true } label: { Label("Export", systemImage: "square.and.arrow.up") }
-                    .help("Write the selected installation's conversations and settings to a folder or archive")
-                    .disabled(!(model.selected?.state == "attached" || model.selected?.isDefault == true))
-                Button { showImport = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
-                    .help("Import an export into a new sandbox")
-                Button {
-                    if let name = model.selection { model.detach(name, force: false) }
-                } label: { Label("Detach", systemImage: "eject") }
-                    .disabled(!(model.selected?.state == "attached"))
-                Button { confirmForget = true } label: { Label("Forget", systemImage: "trash") }
-                    .disabled(model.selected == nil || model.selected?.isDefault == true)
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            HStack {
-                if model.busy { ProgressView().controlSize(.small) }
-                Text(model.message).foregroundStyle(model.isError ? Color.red : Color.secondary).lineLimit(2)
-                Spacer()
-                if model.isError, model.message.contains("running"), let name = model.selection {
-                    Button("Detach anyway") { confirmForceDetach = true }.help("Detach \(name) with its processes running")
-                }
-                if let updated = model.updated {
-                    Text("updated \(updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
+                ToolbarItemGroup {
+                    Button { showClone = true } label: { Label("Clone default", systemImage: "square.on.square") }
+                        .help("Clone the default installation into a sandbox (programs copied, AOT weights linked)")
+                    Button { showAttach = true } label: { Label("Attach", systemImage: "externaldrive.badge.plus") }
+                        .help("Attach a sandbox, perhaps on external storage")
+                    Button { showExport = true } label: { Label("Export", systemImage: "square.and.arrow.up") }
+                        .help("Write the selected installation's conversations and settings to a folder or archive")
+                        .disabled(!(model.selected?.state == "attached" || model.selected?.isDefault == true))
+                    Button { showImport = true } label: { Label("Import", systemImage: "square.and.arrow.down") }
+                        .help("Import an export into a new sandbox")
+                    Button {
+                        if let name = model.selection { model.detach(name, force: false) }
+                    } label: { Label("Detach", systemImage: "eject") }
+                        .disabled(!(model.selected?.state == "attached"))
+                    Button { confirmForget = true } label: { Label("Forget", systemImage: "trash") }
+                        .disabled(model.selected == nil || model.selected?.isDefault == true)
                 }
             }
-            .padding(8)
-            .background(.bar)
+            Divider()
+            statusBar
         }
         .sheet(isPresented: $showClone) { CloneSheet().environmentObject(model) }
         .sheet(isPresented: $showAttach) { AttachSheet().environmentObject(model) }
@@ -83,6 +75,25 @@ struct ContentView: View {
                 if let name = model.selection { model.detach(name, force: true) }
             }
         }
+    }
+
+    private var statusBar: some View {
+        HStack {
+            if model.busy { ProgressView().controlSize(.small) }
+            Text(model.message).foregroundStyle(model.isError ? Color.red : Color.secondary).lineLimit(2)
+            Spacer()
+            if model.isError, model.message.contains("running"), let name = model.selection {
+                Button("Detach anyway") { confirmForceDetach = true }
+                    .help("Detach \(name) with its processes running")
+            }
+            if let updated = model.updated {
+                Text("updated \(updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

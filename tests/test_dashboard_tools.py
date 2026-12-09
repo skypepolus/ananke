@@ -123,6 +123,22 @@ class FormatTest(unittest.TestCase):
                          "13:40:03 ~ reasoning [AAAA] Plan it. Then read the file.")
         self.assertTrue(tools.is_tool_event(CALL))
         self.assertTrue(tools.is_tool_event(REASONING))
+        compaction = {
+            "type": "compaction_progress", "time": "2026-12-01T09:40:00-06:00",
+            "conversation": "A" * 16, "phase": "summarizing", "mode": "runs",
+            "part": 2, "parts": 5, "tokens": 120, "seconds": 41.2,
+        }
+        self.assertTrue(tools.is_tool_event(compaction))
+        self.assertEqual(tools.format_event(compaction),
+                         "09:40:00 compacting AAAAAAAA: summarizing, part 2 of 5 (120 pieces), 41 s")
+        usage = {
+            "type": "context_usage", "time": "2026-12-01T09:40:01-06:00",
+            "conversation": "A" * 16, "model": "qwen", "used_tokens": 131072,
+            "context_tokens": 262144, "percent": 50.0,
+        }
+        self.assertTrue(tools.is_tool_event(usage))
+        self.assertEqual(tools.format_event(usage),
+                         "09:40:01 context AAAA: 50.0% (131072 / 262144 tokens) qwen")
         self.assertFalse(tools.is_tool_event({"type": "wakeup"}))
 
     def test_the_proxy_port_comes_from_the_command_or_the_configuration(self):
@@ -377,6 +393,16 @@ class NativeToolsTest(FastRetryCase):
         self.assertEqual(feed.compacting(), [])
         self.assertEqual(tools.format_compaction(step("reading")), "compacting AAAAAAAA: the new session reads the summary, 3 s")
 
+    def test_the_feed_keeps_the_latest_context_usage(self):
+        feed = tools.ToolFeed("unix:/nowhere.sock")
+        first = {"type": "context_usage", "conversation": "A" * 16,
+                 "used_tokens": 100, "context_tokens": 1000, "percent": 10}
+        second = dict(first, used_tokens=500, percent=50, sequence=2)
+        feed._handle("context_usage", dict(first, sequence=1))
+        feed._handle("context_usage", second)
+        self.assertEqual(feed.latest_context(), second)
+        self.assertEqual(feed.snapshot()[0], [], "context usage is a status, not a tool call")
+
     def test_a_refusal_says_why(self):
         _, target = self.server(refuse={"code": "unsupported", "message": "no events here"})
         feed = tools.ToolFeed(target)
@@ -490,7 +516,12 @@ class TuiToolsTest(HomeCase):
         state.feed.compacting.return_value = [{"type": "compaction_progress", "conversation": "ABCDEF0123456789",
                                                "phase": "summarizing", "mode": "runs", "part": 2, "parts": 5,
                                                "tokens": 120, "seconds": 41.2}]
+        state.feed.latest_context.return_value = {
+            "type": "context_usage", "conversation": "ABCDEF0123456789", "model": "qwen",
+            "used_tokens": 131072, "context_tokens": 262144, "percent": 50.0,
+        }
         text = "\n".join(t for t, _ in tui.render(state, 110, 30))
+        self.assertIn("context 6789: 50.0% (131072 / 262144 tokens) qwen", text)
         self.assertIn("compacting ABCDEF01: summarizing, part 2 of 5 (120 pieces), 41 s", text)
         self.assertIn("model activity (connected)", text)
         self.assertIn("> #3 local/echo", text)

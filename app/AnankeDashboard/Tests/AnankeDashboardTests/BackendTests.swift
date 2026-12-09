@@ -89,6 +89,61 @@ final class BackendTests: XCTestCase {
         XCTAssertTrue(event.line.contains("> client #4 Read"))
     }
 
+    func testCompactionProgressWithoutAModelCanBeDisplayed() throws {
+        let data = Data("""
+        {"type":"compaction_progress","sequence":9,"time":"2026-12-05T22:50:02-06:00",
+         "conversation":"ABCDEF0123456789","phase":"summarizing","mode":"session",
+         "part":1,"parts":1,"tokens":23,"seconds":4.2}
+        """.utf8)
+        let event = try JSONDecoder().decode(ToolEvent.self, from: data)
+        XCTAssertTrue(event.isCompaction)
+        XCTAssertFalse(event.failed)
+        XCTAssertNil(event.model)
+        XCTAssertTrue(event.line.contains("compaction [6789]"))
+        XCTAssertTrue(event.line.contains("23 pieces written"))
+        XCTAssertTrue(event.line.contains("4.2s"))
+    }
+
+    func testCompactionProgressUpdatesOneRow() throws {
+        var first = try JSONDecoder().decode(ToolEvent.self, from: Data("""
+        {"type":"compaction_progress","sequence":10,"time":"2026-12-05T22:50:02-06:00",
+         "conversation":"ABCDEF0123456789","phase":"summarizing","mode":"runs",
+         "part":1,"parts":3,"tokens":0,"seconds":0.0}
+        """.utf8))
+        let update = try JSONDecoder().decode(ToolEvent.self, from: Data("""
+        {"type":"compaction_progress","sequence":11,"time":"2026-12-05T22:50:03-06:00",
+         "conversation":"ABCDEF0123456789","phase":"summarizing","mode":"runs",
+         "part":1,"parts":3,"tokens":42,"seconds":1.1}
+        """.utf8))
+        XCTAssertTrue(first.append(update))
+        XCTAssertEqual(first.sequence, 11)
+        XCTAssertEqual(first.tokens, 42)
+        XCTAssertTrue(first.line.contains("part 1 of 3"))
+        XCTAssertTrue(first.line.contains("42 pieces written"))
+    }
+
+    func testFailedCompactionIsMarkedAsFailed() throws {
+        let event = try JSONDecoder().decode(ToolEvent.self, from: Data("""
+        {"type":"compaction_progress","sequence":12,"time":"2026-12-05T22:50:04-06:00",
+         "conversation":"ABCDEF0123456789","phase":"failed","mode":"session",
+         "part":1,"parts":1,"seconds":8.0}
+        """.utf8))
+        XCTAssertTrue(event.failed)
+        XCTAssertTrue(event.line.contains("failed"))
+    }
+
+    func testContextUsageCarriesTheRealEnginePercentage() throws {
+        let usage = try JSONDecoder().decode(ContextUsage.self, from: Data("""
+        {"type":"context_usage","sequence":13,"time":"2026-12-05T22:50:05-06:00",
+         "conversation":"ABCDEF0123456789","model":"qwen3.8-27b-q4_k_m",
+         "used_tokens":131072,"context_tokens":262144,"percent":50.0}
+        """.utf8))
+        XCTAssertEqual(usage.percent, 50)
+        XCTAssertEqual(usage.usedTokens, 131072)
+        XCTAssertEqual(usage.contextTokens, 262144)
+        XCTAssertEqual(usage.conversationLabel, "conversation [6789]")
+    }
+
     func testNativeRoutingPreservesSandboxAndCompleteStatus() {
         let backend = Backend(python: "/usr/bin/python3", script: "/tmp/dashboard", admin: "/tmp/admin")
         XCTAssertTrue(backend.usesAdmin(["status", "--json"]))

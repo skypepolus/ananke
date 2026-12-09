@@ -1,6 +1,7 @@
-"""Following the reasoning and tool calls a gateway publishes (its native `events.subscribe`).
+"""Following the reasoning, tool calls and compaction progress a gateway publishes.
 
-A gateway publishes bounded `reasoning` chunks and `tool_call` / `tool_result` events while it runs a model.
+A gateway publishes bounded `reasoning` chunks, `tool_call` / `tool_result` events and `compaction_progress`
+while it runs a model.
 Nothing is recorded: what is shown is what arrives while the dashboard is connected, and only when the user has switched
 the display on (`settings.set_display`).
 """
@@ -146,7 +147,8 @@ def _target(target):
 
 def is_tool_event(event):
     return event.get("type") in (
-        "reasoning", "tool_call", "tool_result", "approval_request", "approval_decided")
+        "reasoning", "tool_call", "tool_result", "compaction_progress", "context_usage",
+        "approval_request", "approval_decided")
 
 
 def _native_call(base, request):
@@ -238,10 +240,22 @@ def format_compaction(event):
         what = {"starting": "starting a new session", "reading": "the new session reads the summary"}.get(phase, phase)
     return "compacting %s: %s, %.0f s" % (str(event.get("conversation", "?"))[:8], what, float(event.get("seconds", 0)))
 
+def format_context(event):
+    """One line for the real token usage of the active engine session."""
+    used = int(event.get("used_tokens", 0))
+    total = int(event.get("context_tokens", 0))
+    return "context %s: %.1f%% (%d / %d tokens)%s" % (
+        str(event.get("conversation", "?"))[-4:], float(event.get("percent", 0)),
+        used, total, " " + event["model"] if event.get("model") else "")
+
 
 def format_event(event):
     """One compact line for live model activity."""
     clock = str(event.get("time", ""))[11:19]
+    if event.get("type") == "compaction_progress":
+        return "%s %s" % (clock, format_compaction(event))
+    if event.get("type") == "context_usage":
+        return "%s %s" % (clock, format_context(event))
     number = event.get("call", "?")
     tool = event.get("tool", "?")
     if event.get("type") == "approval_request":
@@ -294,13 +308,17 @@ class ToolFeed(threading.Thread):
         self.events = collections.deque(maxlen=keep)
         self.approvals = {}    # the questions waiting for an answer, by ID
         self.compactions = {}  # the conversations being compacted, by ID: the latest event of each
+        self.context = None    # latest real engine-context usage
         self.status = "connecting"
         self._lock = threading.Lock()
         self._halt = threading.Event()
         self._exchange = None
 
     def _handle(self, name, data):
-        if data.get("type") == "compaction_progress":
+        if data.get("type") == "context_usage":
+            with self._lock:
+                self.context = data
+        elif data.get("type") == "compaction_progress":
             with self._lock:
                 if data.get("phase") in ("done", "failed"):
                     self.compactions.pop(data.get("conversation"), None)
@@ -329,6 +347,10 @@ class ToolFeed(threading.Thread):
         """The compactions that go on, oldest first: each is its latest `compaction_progress` event."""
         with self._lock:
             return list(self.compactions.values())
+
+    def latest_context(self):
+        with self._lock:
+            return self.context
 
     def pending(self):
         """The questions waiting for an answer, oldest first."""

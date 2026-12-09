@@ -375,14 +375,18 @@ def _render_main(state, width, height):
             lines.append(("", ""))
             events, status = state.feed.snapshot() if state.feed is not None else ([], state.feed_note or "off")
             lines.append((_fit("   model activity (%s)" % status, width), "dim"))
-            for compaction in (state.feed.compacting() if state.feed is not None else []):
+            usage = state.feed.latest_context() if state.feed is not None else None
+            if usage:
+                lines.append((_fit("     " + tools.format_context(usage), width), ""))
+            compactions = state.feed.compacting() if state.feed is not None else []
+            for compaction in compactions:
                 lines.append((_fit("     " + tools.format_compaction(compaction), width), "warn"))
             room = max(3, height - len(lines) - 4)
             for event in events[-room:]:
                 text = "     " + tools.format_event(event)
                 lines.append((_fit(text, width), "warn" if event.get("type") == "tool_result" and not event.get("ok")
                               else ""))
-            if not events:
+            if not events and not usage and not compactions:
                 lines.append(("     nothing yet: the display shows activity received while it is open", "dim"))
     return _footer(state, width, height, lines,
                    (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t activity n models",

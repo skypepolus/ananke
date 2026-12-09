@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The model reasoning and tool calls of the running gateway as they happen; nothing is connected until the option is on.
+/// The model reasoning, tool calls and context compaction of the running gateway as they happen.
 struct ToolsTab: View {
     @EnvironmentObject var model: DashboardModel
     var installation: Installation
@@ -46,17 +46,39 @@ struct ToolsTab: View {
                 .disabled(model.settings == nil || !installation.isLive)
                 Spacer()
                 Text(model.toolStatus).font(.caption).foregroundStyle(.secondary)
-                Button("Clear") { model.toolEvents = [] }.disabled(model.toolEvents.isEmpty)
+                Button("Clear") {
+                    model.toolEvents = []
+                    model.contextUsage = nil
+                }
+                .disabled(model.toolEvents.isEmpty && model.contextUsage == nil)
             }
-            Text("Connects to the gateway and streams bounded reasoning chunks within a fraction of a second, plus MCP, " +
+            Text("Connects to the gateway and streams bounded reasoning chunks, context compaction progress, plus MCP, " +
                  "history and client-owned tool requests as they happen. Only activity received while this is open is " +
                  "shown. Reasoning may be sensitive or speculative; do not treat it as the final answer.")
                 .font(.callout).foregroundStyle(.secondary)
+            if let usage = model.contextUsage {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Context · \(usage.conversationLabel)")
+                        Spacer()
+                        Text(String(format: "%.1f%%", usage.percent)).monospacedDigit()
+                    }
+                    .font(.caption.bold())
+                    ProgressView(value: min(max(usage.percent, 0), 100), total: 100)
+                        .tint(usage.percent >= 95 ? .red : usage.percent >= 80 ? .orange : .accentColor)
+                    Text("\(usage.usedTokens.formatted()) / \(usage.contextTokens.formatted()) tokens" +
+                         (usage.model.map { " · \($0)" } ?? ""))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .padding(8)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+            }
             if !model.approvals.isEmpty { approvalsBox }
             if !installation.isLive {
                 Label("Attach the sandbox to follow its gateway.", systemImage: "externaldrive.badge.plus")
                     .foregroundStyle(.secondary)
-            } else if model.settings?.toolCalls == true && model.toolEvents.isEmpty {
+            } else if model.settings?.toolCalls == true &&
+                        model.toolEvents.isEmpty && model.contextUsage == nil {
                 Text("Nothing yet.").foregroundStyle(.secondary)
             }
             // An empty scroll view reports a NaN scroll bar position to the accessibility API, so it is only there
@@ -68,8 +90,10 @@ struct ToolsTab: View {
                             ForEach(model.toolEvents) { event in
                                 Text(event.line)
                                     .font(.caption.monospaced())
-                                    .foregroundStyle(event.failed ? Color.red : event.isReasoning ? Color.secondary : Color.primary)
-                                    .lineLimit(event.isReasoning ? nil : 3)
+                                    .foregroundStyle(event.failed ? Color.red :
+                                                        event.isCompaction ? Color.orange :
+                                                        event.isReasoning ? Color.secondary : Color.primary)
+                                    .lineLimit(event.isReasoning || event.isCompaction ? nil : 3)
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .id(event.id)

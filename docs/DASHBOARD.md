@@ -73,7 +73,7 @@ window use those forms for supported flows.
 | `idle-suspend NAME SECONDS\|off` | stop a Qwen model that has waited this long for its client's tool results when memory is short (see "Starting a gateway") |
 | `disk NAME [--quota GIB\|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]` | the disk quota of an installation: show what it keeps, set the quota, bring it under the quota, list or restore archived conversations (see "Disk quota") |
 | `gateways NAME [--json]` | the gateways running against an installation, with their sockets (`{pid, socket, target}`) |
-| `tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]` | follow a gateway's reasoning and tool calls as they happen |
+| `tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]` | follow a gateway's reasoning, tool calls and compaction progress as they happen |
 | `approvals --socket PATH [--approve ID \| --deny ID \| --suspend ID] [--json]` | list pending tool-approval questions, or answer one |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
 | `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
@@ -332,14 +332,19 @@ Settings and Conversations tabs do the same, with a field for the prompt and a c
 
 ## Realtime model activity (phase 3)
 
-Both gateways publish bounded `reasoning` chunks while a model thinks, plus a `tool_call` for client-owned requests and
-a `tool_call`/`tool_result` pair for every MCP tool call and history search (moirai/README.md, "Tool calls and live
-reasoning"). The first reasoning text is published immediately; later text is flushed within 100 ms or at 2,000 bytes.
+Both gateways publish bounded `reasoning` chunks while a model thinks, plus a `tool_call` for client-owned requests,
+a `tool_call`/`tool_result` pair for every MCP tool call and history search, and `compaction_progress` while a
+managed native conversation is summarized (moirai/README.md, "Conversation compaction"). The first reasoning text is
+published immediately; later text is flushed within 100 ms or at 2,000 bytes.
 The display is an option, kept per installation in `~/.ananke/settings/<name>.toml` (`[display] tool_calls = true`,
 which `display NAME on` sets and neither gateway reads). While it is on and a gateway runs against the installation,
-the dashboard holds one persistent connection to that gateway's native `events.subscribe` stream and lists reasoning
-and calls without polling a conversation file (the questions of "approvals" travel the same way): the terminal under
-the processes (`t` switches it), the window in its Activity tab. Reasoning is shown as speculative intermediate output,
+the dashboard holds one persistent connection to that gateway's native `events.subscribe` stream and lists reasoning,
+calls and compaction without polling a conversation file (the questions of "approvals" travel the same way). After
+each completed managed turn the gateway also publishes `context_usage` from the engine's actual history offsets; the
+Activity tab shows a percentage meter and used/limit token counts: the
+terminal under the processes (`t` switches it), the window in its Activity tab. Repeated compaction updates replace the
+current phase's row; `failed` is red. OpenAI proxy requests currently opt out of compaction, so this display reports
+compactions triggered by native managed clients. Reasoning is shown as speculative intermediate output,
 not as the final answer. With the display off nothing connects. `tools NAME` does the same on a command line and
 `gateways NAME` shows how the
 gateway is found: its explicit `--socket PATH`, or `<MOIRAI_PATH>/run/moirai.sock` when the option is omitted, else the

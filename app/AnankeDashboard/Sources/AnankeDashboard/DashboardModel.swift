@@ -11,6 +11,7 @@ final class DashboardModel: ObservableObject {
     @Published var conversations: [Conversation] = []
     @Published var conversationsError = ""
     @Published var toolEvents: [ToolEvent] = []
+    @Published var contextUsage: ContextUsage?
     @Published var approvals: [Approval] = []    // the questions a client has asked the gateway and nobody has answered
     @Published var toolStatus = "off"
     @Published var gatewayModels: GatewayModels?
@@ -480,6 +481,7 @@ final class DashboardModel: ObservableObject {
         feedKey = ""
         toolStatus = status
         approvals = []
+        contextUsage = nil
     }
 
     /// Answers a client's question: "approve", "deny" or "suspend" (approve, and stop the model while the command runs).
@@ -539,14 +541,20 @@ final class DashboardModel: ObservableObject {
 
     /// One event of a gateway, as JSON: an approval is kept apart, model activity is shown.
     private func handle(_ payload: Data) {
+        if let usage = try? JSONDecoder().decode(ContextUsage.self, from: payload),
+           usage.type == "context_usage" {
+            contextUsage = usage
+            return
+        }
         if let asked = try? JSONDecoder().decode(ApprovalEvent.self, from: payload),
            asked.type == "approval_request" || asked.type == "approval_decided" {
             take(asked)
             return
         }
         guard let event = try? JSONDecoder().decode(ToolEvent.self, from: payload),
-              event.type == "reasoning" || event.type == "tool_call" || event.type == "tool_result" else { return }
-        if event.isReasoning, !toolEvents.isEmpty {
+              event.type == "reasoning" || event.type == "tool_call" ||
+              event.type == "tool_result" || event.isCompaction else { return }
+        if (event.isReasoning || event.isCompaction), !toolEvents.isEmpty {
             let index = toolEvents.index(before: toolEvents.endIndex)
             var previous = toolEvents[index]
             if previous.append(event) {

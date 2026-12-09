@@ -177,14 +177,38 @@ struct GatewayInfo: Codable, Hashable {
     var target: String?    // what to follow it through: `unix:SOCKET`
 }
 
-/// A live `reasoning`, `tool_call` or `tool_result` event of a gateway (its native `events.subscribe`).
+/// The active engine session's real history-token usage, reported by the gateway after a turn.
+struct ContextUsage: Codable, Identifiable, Hashable {
+    var type: String
+    var sequence: Int
+    var time: String
+    var conversation: String
+    var model: String?
+    var usedTokens: Int
+    var contextTokens: Int
+    var percent: Double
+    var id: Int { sequence }
+
+    enum CodingKeys: String, CodingKey {
+        case type, sequence, time, conversation, model, percent
+        case usedTokens = "used_tokens"
+        case contextTokens = "context_tokens"
+    }
+
+    var conversationLabel: String {
+        let suffix = conversation.count >= 4 ? String(conversation.suffix(4)) : conversation
+        return suffix.isEmpty ? "current session" : "conversation [\(suffix)]"
+    }
+}
+
+/// A live reasoning, tool or compaction event of a gateway (its native `events.subscribe`).
 struct ToolEvent: Codable, Identifiable, Hashable {
     var type: String
     var sequence: Int
     var time: String
     var call: Int?
     var conversation: String
-    var model: String
+    var model: String?
     var owner: String?
     var tool: String?
     var text: String?
@@ -192,13 +216,47 @@ struct ToolEvent: Codable, Identifiable, Hashable {
     var ok: Bool?
     var seconds: Double?
     var result: String?
+    var phase: String?
+    var mode: String?
+    var part: Int?
+    var parts: Int?
+    var tokens: Int?
     var id: Int { sequence }
 
     /// The line the terminal shows: the clock time, the call's number, the tool and what it was given or answered.
     var line: String {
         let clock = time.count >= 19 ? String(time.dropFirst(11).prefix(8)) : time
+        let suffix = conversation.count >= 4 ? String(conversation.suffix(4)) : conversation
+        if isCompaction {
+            let label = suffix.isEmpty ? "compaction" : "compaction [\(suffix)]"
+            var detail: String
+            switch phase {
+            case "summarizing":
+                if mode == "runs", let part, let parts, parts > 1 {
+                    detail = "summarizing older messages · part \(part) of \(parts)"
+                } else {
+                    detail = "the model is summarizing the conversation"
+                }
+                if let tokens, tokens > 0 {
+                    detail += " · \(tokens) pieces written"
+                }
+            case "starting":
+                detail = "starting a fresh engine session"
+            case "reading":
+                detail = "reading the summary and recent messages"
+            case "done":
+                detail = "done"
+            case "failed":
+                detail = "failed"
+            default:
+                detail = phase ?? "in progress"
+            }
+            if let seconds {
+                detail += String(format: " · %.1fs", seconds)
+            }
+            return "\(clock)  \(label)\n\(detail)"
+        }
         if type == "reasoning" {
-            let suffix = conversation.count >= 4 ? String(conversation.suffix(4)) : conversation
             let label = suffix.isEmpty ? "reasoning" : "reasoning [\(suffix)]"
             return "\(clock)  \(label)\n\(text ?? "")"
         }
@@ -212,16 +270,27 @@ struct ToolEvent: Codable, Identifiable, Hashable {
                       seconds ?? 0, result ?? "")
     }
 
-    var failed: Bool { type == "tool_result" && !(ok ?? false) }
+    var failed: Bool {
+        (type == "tool_result" && !(ok ?? false)) || (isCompaction && phase == "failed")
+    }
     var isReasoning: Bool { type == "reasoning" }
+    var isCompaction: Bool { type == "compaction_progress" }
 
     mutating func append(_ event: ToolEvent) -> Bool {
-        guard isReasoning, event.isReasoning, conversation == event.conversation, model == event.model else {
-            return false
+        if isReasoning, event.isReasoning, conversation == event.conversation, model == event.model {
+            text = (text ?? "") + (event.text ?? "")
+            sequence = event.sequence
+            return true
         }
-        text = (text ?? "") + (event.text ?? "")
-        sequence = event.sequence
-        return true
+        if isCompaction, event.isCompaction, conversation == event.conversation,
+           phase == event.phase, mode == event.mode, part == event.part {
+            sequence = event.sequence
+            parts = event.parts
+            tokens = event.tokens
+            seconds = event.seconds
+            return true
+        }
+        return false
     }
 }
 

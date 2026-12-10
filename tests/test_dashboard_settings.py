@@ -124,16 +124,15 @@ class SettingsTest(HomeCase):
 
     def test_idle_suspend_is_validated_saved_and_applied_to_qwen_models_only(self):
         self.assertEqual(settings.load("default")["memory"]["idle_suspend_seconds"], settings.DEFAULT_IDLE_SUSPEND,
-                         "on until it is turned off")
+                         "off until it is explicitly enabled")
         for bad in (-1, 1.5, "60", True, settings.MAX_IDLE_SUSPEND + 1):
             with self.assertRaises(settings.SettingsError):
                 settings.set_idle_suspend("default", bad)
         config = {"models": {"qwen3.8-27b-q4_k_m": {"chat_template": "qwen3.8-27b"},
                              "granite": {"chat_template": "granite-4.0-h-small"},
                              "own": {"chat_template": "qwen3.5-27b", "pressure_suspend": {"min_tool_seconds": 20}}}}
-        default = settings.apply_to_config("default", json.loads(json.dumps(config)))    # on, at the default time
-        self.assertEqual(default["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"],
-                         {"client_tool_idle_seconds": settings.DEFAULT_IDLE_SUSPEND})
+        default = settings.apply_to_config("default", json.loads(json.dumps(config)))
+        self.assertNotIn("pressure_suspend", default["models"]["qwen3.8-27b-q4_k_m"])
         self.assertNotIn("pressure_suspend", default["models"]["granite"])
         self.assertEqual(settings.set_idle_suspend("default", 120), 120)
         applied = settings.apply_to_config("default", json.loads(json.dumps(config)))

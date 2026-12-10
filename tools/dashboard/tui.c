@@ -327,10 +327,16 @@ static void draw(const Dashboard *state) {
     if (row < rows - 6) line(row++, columns - 1, text);
     const JVal *processes = json_get(json_get(status, "processes"), member_string(entry, "name"));
     const JVal *process_count = json_get(processes, "count");
-    snprintf(text, sizeof text, " gateway/proxy processes: %.0f   proxy port: %.0f   idle suspend: %.0f s",
-             process_count && process_count->type == J_NUM ? process_count->num : 0,
-             json_get(settings, "proxy_port")->num,
-             json_get(settings, "idle_suspend_seconds")->num);
+    double idle = json_get(settings, "idle_suspend_seconds")->num;
+    if (idle > 0) {
+        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   proxy port: %.0f   idle suspend: %.0f s",
+                 process_count && process_count->type == J_NUM ? process_count->num : 0,
+                 json_get(settings, "proxy_port")->num, idle);
+    } else {
+        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   proxy port: %.0f   idle suspend: off",
+                 process_count && process_count->type == J_NUM ? process_count->num : 0,
+                 json_get(settings, "proxy_port")->num);
+    }
     if (row < rows - 6) line(row++, columns - 1, text);
     if (state->install_pid > 0 && columns >= 24 && rows >= 8) {
         int bar_width = columns - 24;

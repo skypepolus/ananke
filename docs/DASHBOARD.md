@@ -205,8 +205,7 @@ engine or output frontend orphaned. The process tree identifies the C runtimes' 
 
 **Stopping an idle model.** A coding client (`moirai-chat --workspace`) that runs its tools can leave the model waiting a
 long time with its memory held. The setting `[memory] idle_suspend_seconds` (window: Settings tab, Gateway box; terminal:
-`z` cycles off, 60, 120, 300 and 600 s; command line: `idle-suspend NAME SECONDS|off`; **default 60 s**, on until turned
-off) is written into the
+`z` cycles off, 60, 120, 300 and 600 s; command line: `idle-suspend NAME SECONDS|off`; **default off**) is written into the
 configuration the dashboard makes at a start, as `pressure_suspend.client_tool_idle_seconds` of every Qwen model (see
 moirai/README.md): after that many seconds without the client's results, and only while macOS memory is under pressure,
 the gateway stops the model's engine, and the client's next message starts it again, from the checkpoint that the engine

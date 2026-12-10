@@ -574,7 +574,6 @@ static char *admin_trim(char *text) {
 
 static void admin_settings_defaults(AdminSettings *settings) {
     memset(settings, 0, sizeof(*settings));
-    settings->idle = 60;
     settings->proxy_port = 8888;
 }
 

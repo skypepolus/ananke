@@ -331,7 +331,7 @@ static void test_settings_defaults_and_overrides(void) {
     paths.ananke = admin_strdup("build/test-admin-state");
     paths.name = admin_strdup("default");
     assert(admin_settings_load(&paths, &settings));
-    assert(settings.idle == 60 && settings.proxy_port == 8888);
+    assert(settings.idle == 0 && settings.proxy_port == 8888);
     path = admin_format("%s/settings/default.toml", paths.ananke);
     descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     assert(descriptor >= 0);

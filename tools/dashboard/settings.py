@@ -3,7 +3,7 @@
 They live beside the sandbox registry, never in it (the registry reads only `~/.ananke/*.toml`):
 
     ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
-                                            [memory] idle_suspend_seconds = 120   (absent: 60; 0: off)
+                                            [memory] idle_suspend_seconds = 120   (absent or 0: off)
                                             [disk] quota_gib = 200                (absent or 0: no quota; disk.py)
                                             [proxy] port = 8081                   (absent: 8888; 0: no OpenAI proxy beside the gateway)
     ~/.ananke/settings/<name>.system.txt    the default system prompt (absent: none)
@@ -25,10 +25,8 @@ from . import registry, tomlio
 BUILTIN = ("clock", "timers", "reflection")
 MAX_PROMPT_BYTES = 64 * 1024
 MAX_IDLE_SUSPEND = 24 * 60 * 60
-# A Qwen conversation that waits this long for its client's tool results has its engine stopped when memory is short
-# (the gateway checks the pressure itself). A resume is cheap now that the engine keeps a checkpoint of its state and
-# its KV cache (moirae/README.md), so it is on unless the person turns it off.
-DEFAULT_IDLE_SUSPEND = 60
+# Idle-model suspension is opt-in: a newly initialized installation leaves it off.
+DEFAULT_IDLE_SUSPEND = 0
 DEFAULT_PROXY_PORT = 8888
 MAX_QUOTA_GIB = 1_000_000
 DEFAULT = "default"
@@ -80,7 +78,7 @@ def _data(name):
 def load(name):
     """{"managed": bool, "builtin_mcp": {server: bool}, "display": {"tool_calls": bool}, "memory":
     {"idle_suspend_seconds": int}, "disk": {"quota_gib": number}, "proxy": {"port": int}}; `managed` is whether the MCP
-    selection was ever saved. The idle suspend is DEFAULT_IDLE_SUSPEND seconds until it is set; 0 is off. The proxy port
+    selection was ever saved. Idle suspend is off until explicitly set; 0 is off. The proxy port
     is DEFAULT_PROXY_PORT until it is set; 0 is none."""
     selection = {server: False for server in BUILTIN}
     managed = False

@@ -342,8 +342,8 @@ calls and compaction without polling a conversation file (the questions of "appr
 each completed managed turn the gateway also publishes `context_usage` from the engine's actual history offsets; the
 Activity tab shows a percentage meter and used/limit token counts: the
 terminal under the processes (`t` switches it), the window in its Activity tab. Repeated compaction updates replace the
-current phase's row; `failed` is red. OpenAI proxy requests currently opt out of compaction, so this display reports
-compactions triggered by native managed clients. Reasoning is shown as speculative intermediate output,
+current phase's row; `failed` is red. It reports compactions from native managed clients and from OpenAI proxy
+turns alike. Reasoning is shown as speculative intermediate output,
 not as the final answer. With the display off nothing connects. `tools NAME` does the same on a command line and
 `gateways NAME` shows how the
 gateway is found: its explicit `--socket PATH`, or `<MOIRAI_PATH>/run/moirai.sock` when the option is omitted, else the

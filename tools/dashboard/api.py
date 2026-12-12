@@ -333,8 +333,9 @@ def start_gateway(name, model=None, config=None, home=None, proxy_port=None, hos
     paths, environment = _gateway_paths(name, home)
     running = gateways(name, home)
     if running:
-        raise gateway.GatewayError("a gateway already runs against %s (pid %d, socket %s); stop it first" % (
-            name, running[0]["pid"], running[0]["socket"]))
+        raise gateway.GatewayError("a gateway already runs against %s (pid %d, socket %s); stop it first "
+                                  "(ananke-admin stop %s, with --force if it is wedged)" % (
+            name, running[0]["pid"], running[0]["socket"], name))
     collected = None
     if settings.quota_bytes(name):    # over the quota, the least recently used go before a gateway starts
         try:

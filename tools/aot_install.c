@@ -41,6 +41,15 @@ static const char *RUNTIME_FILES[] = {
     "merges.txt", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json",
     "video_preprocessor_config.json", "vocab.json"
 };
+static const char *GRANITE_NATIVE_MODEL = "granite-4.2-30b-512k-q4_k_m";
+static const char *GRANITE_ASSET_MODEL = "granite-4.2-30b";
+static const char *GRANITE_REPOSITORY = "ibm-granite/granite-4.2-30b";
+static const char *GRANITE_REVISION = "9e668ce1c538387ef24d3644e9b0606647762636";
+static const char *GRANITE_RUNTIME_FILES[] = {
+    "README.md", "config.json", "generation_config.json", "chat_template.jinja",
+    "merges.txt", "tokenizer.json", "tokenizer_config.json",
+    "special_tokens_map.json", "vocab.json"
+};
 static volatile sig_atomic_t cancelled;
 static int progress_json;
 static double last_progress;
@@ -95,6 +104,16 @@ typedef struct {
     char temporary_fp16_marker[MAX_PATH];
     int want_fp16, want_q4, keep_fp16, make_fp16, make_q4, make_vision, make_vocabulary, force;
 } Work;
+
+typedef struct {
+    char prefix[MAX_PATH];
+    char family[MAX_PATH];
+    char temporary_fp16[MAX_PATH];
+    char q4[MAX_PATH];
+    char vocabulary[MAX_PATH];
+    char source[MAX_PATH];
+    int make_q4, make_vocabulary, force;
+} GraniteWork;
 
 static double monotonic_seconds(void) {
     struct timespec time;
@@ -486,14 +505,16 @@ static RemoteFile *manifest_get(Manifest *manifest, const char *name) {
     return NULL;
 }
 
-static int manifest_load(Remote *remote, Manifest *manifest, char *error, size_t error_size) {
+static int manifest_load_for(Remote *remote, Manifest *manifest, const char *repository,
+                             const char *revision, const char *model,
+                             char *error, size_t error_size) {
     char api[MAX_URL], *text = NULL;
     size_t length;
     JVal *root = NULL;
     const JVal *sha, *siblings;
     if (snprintf(api, sizeof api,
                  "https://huggingface.co/api/models/%s/revision/%s?blobs=true",
-                 REPOSITORY, REVISION) >= (int)sizeof api ||
+                 repository, revision) >= (int)sizeof api ||
         memory_get(remote, api, &text, &length, error, error_size) ||
         !(root = json_parse(text, length))) {
         free(text);
@@ -502,9 +523,9 @@ static int manifest_load(Remote *remote, Manifest *manifest, char *error, size_t
     }
     sha = json_get(root, "sha");
     siblings = json_get(root, "siblings");
-    if (!sha || sha->type != J_STR || strcmp(sha->str, REVISION) ||
+    if (!sha || sha->type != J_STR || strcmp(sha->str, revision) ||
         !siblings || siblings->type != J_ARR) {
-        snprintf(error, error_size, "Hugging Face revision changed while resolving %s", MODEL);
+        snprintf(error, error_size, "Hugging Face revision changed while resolving %s", model);
         goto fail;
     }
     manifest->items = calloc(siblings->count, sizeof *manifest->items);
@@ -541,6 +562,11 @@ fail:
     json_free(root);
     manifest_free(manifest);
     return -1;
+}
+
+static int manifest_load(Remote *remote, Manifest *manifest, char *error, size_t error_size) {
+    return manifest_load_for(remote, manifest, REPOSITORY, REVISION, MODEL,
+                             error, error_size);
 }
 
 static int regular_file(const char *path) {
@@ -722,6 +748,93 @@ static int work_init(Work *work, const char *prefix, int fp16, int q4, int force
     return 0;
 }
 
+static int granite_manifest_complete(const GraniteWork *work) {
+    char path[MAX_PATH], digest[65];
+    static const char *required[] = {"config.json", "tokenizer.json"};
+    if (snprintf(path, sizeof path, "%s/models/%s/aot-manifest.json",
+                 work->prefix, GRANITE_ASSET_MODEL) >= (int)sizeof path)
+        return 0;
+    JVal *root = read_manifest(path);
+    int complete = root && manifest_matches(
+        root, GRANITE_REPOSITORY, GRANITE_REVISION);
+    const JVal *precision = root ? json_get(root, "precision") : NULL;
+    const JVal *aot_hash = root ? json_get(root, "aot_sha256") : NULL;
+    const JVal *vocab_hash = root ? json_get(root, "vocabulary_sha256") : NULL;
+    const JVal *hashes = root ? json_get(root, "source_sha256") : NULL;
+    complete = complete && precision && precision->type == J_STR &&
+               !strcmp(precision->str, "q4_k_m") &&
+               qwen_asset_valid(work->q4, 0) &&
+               qwen_asset_valid(work->vocabulary, 1);
+    if (complete && (!aot_hash || aot_hash->type != J_STR ||
+                     sha_file(work->q4, digest) || strcmp(aot_hash->str, digest)))
+        complete = 0;
+    if (complete && vocab_hash) {
+        if (vocab_hash->type != J_STR || sha_file(work->vocabulary, digest) ||
+            strcmp(vocab_hash->str, digest)) complete = 0;
+    }
+    for (size_t i = 0; complete && i < sizeof(required) / sizeof(required[0]); i++) {
+        const JVal *hash = json_get(hashes, required[i]);
+        if (!hash || hash->type != J_STR ||
+            snprintf(path, sizeof path, "%s/models/%s/%s",
+                     work->prefix, GRANITE_ASSET_MODEL, required[i]) >= (int)sizeof path ||
+            sha_file(path, digest) || strcmp(hash->str, digest)) complete = 0;
+    }
+    json_free(root);
+    return complete;
+}
+
+static int granite_work_init(GraniteWork *work, const char *prefix, int force,
+                             char *error, size_t error_size) {
+    char manifest_path[MAX_PATH];
+    JVal *manifest;
+    int manifest_ok;
+    memset(work, 0, sizeof *work);
+    if (!prefix[0] || prefix[0] != '/' ||
+        snprintf(work->prefix, sizeof work->prefix, "%s", prefix) >= (int)sizeof work->prefix ||
+        snprintf(work->family, sizeof work->family,
+                 "%s/bin/granite-4.2/30b", prefix) >= (int)sizeof work->family ||
+        snprintf(work->temporary_fp16, sizeof work->temporary_fp16,
+                 "%s/.q4-fp16.aot", work->family) >= (int)sizeof work->temporary_fp16 ||
+        snprintf(work->q4, sizeof work->q4,
+                 "%s/q4_k_m/qwen_weights_aot.bin", work->family) >= (int)sizeof work->q4 ||
+        snprintf(work->vocabulary, sizeof work->vocabulary,
+                 "%s/qwen_vocab_aot.bin", work->family) >= (int)sizeof work->vocabulary ||
+        snprintf(work->source, sizeof work->source,
+                 "%s/.aot-downloads/%s", prefix, GRANITE_NATIVE_MODEL) >=
+                 (int)sizeof work->source) {
+        snprintf(error, error_size, "Granite install path is too long or not absolute");
+        return -1;
+    }
+    if (make_directory(prefix, 0755)) return -1;
+    if (snprintf(manifest_path, sizeof manifest_path,
+                 "%s/models/%s/aot-manifest.json", prefix, GRANITE_ASSET_MODEL) >=
+            (int)sizeof manifest_path)
+        return -1;
+    manifest = read_manifest(manifest_path);
+    manifest_ok = manifest &&
+                  manifest_matches(manifest, GRANITE_REPOSITORY, GRANITE_REVISION);
+    int q4_ok = manifest_ok && qwen_asset_valid(work->q4, 0);
+    int vocabulary_ok = manifest_ok && qwen_asset_valid(work->vocabulary, 1);
+    if (manifest_ok) {
+        const JVal *hash = json_get(manifest, "aot_sha256");
+        const JVal *vocab_hash = json_get(manifest, "vocabulary_sha256");
+        char digest[65];
+        if (!hash || hash->type != J_STR ||
+            !q4_ok || sha_file(work->q4, digest) ||
+            strcmp(hash->str, digest)) q4_ok = 0;
+        if (vocab_hash && (vocab_hash->type != J_STR ||
+                           !vocabulary_ok ||
+                           sha_file(work->vocabulary, digest) ||
+                           strcmp(vocab_hash->str, digest)))
+            vocabulary_ok = 0;
+    }
+    json_free(manifest);
+    work->force = force;
+    work->make_q4 = force || !q4_ok;
+    work->make_vocabulary = force || !vocabulary_ok;
+    return 0;
+}
+
 static void converter_progress(void *opaque, const char *tensor, size_t done, size_t total) {
     char label[512];
     (void)opaque;
@@ -755,6 +868,36 @@ static int atomic_conversion(int (*convert)(const char *, const char *, const Qw
         snprintf(error, error_size, "cannot finish %s", destination);
         unlink(temporary);
         return -1;
+    }
+    return 0;
+}
+
+static int atomic_granite_conversion(const char *input, const char *destination,
+                                     const Qwen35Source *source,
+                                     char *error, size_t error_size) {
+    char parent[MAX_PATH], temporary[MAX_PATH];
+    if (parent_directory(destination, parent, sizeof parent) || make_directory(parent, 0755) ||
+        snprintf(temporary, sizeof temporary, "%s.tmp", destination) >= (int)sizeof temporary)
+        return -1;
+    unlink(temporary);
+    if (granite42_convert(input, temporary, source, converter_progress, NULL,
+                          error, error_size)) {
+        unlink(temporary);
+        return -1;
+    }
+    if (!qwen_asset_valid(temporary, 0)) {
+        unlink(temporary);
+        return snprintf(error, error_size, "invalid converted Granite AOT output"), -1;
+    }
+    if (cancelled || chmod(temporary, 0644)) {
+        snprintf(error, error_size, "%s", cancelled ?
+                 "installation cancelled" : "cannot set output permissions");
+        unlink(temporary);
+        return -1;
+    }
+    if (rename(temporary, destination)) {
+        unlink(temporary);
+        return snprintf(error, error_size, "cannot finish %s", destination), -1;
     }
     return 0;
 }
@@ -870,6 +1013,40 @@ static int download_metadata(Manifest *manifest, Remote *remote, const Work *wor
             return snprintf(error, error_size, "cannot prepare metadata download"), -1;
         if (download_file(remote, RUNTIME_FILES[i], required->size, required->sha256,
                           destination, error, error_size)) return -1;
+    }
+    return 0;
+}
+
+static int download_granite_metadata(Manifest *manifest, Remote *remote,
+                                     const GraniteWork *work,
+                                     char *error, size_t error_size) {
+    const char *index = "model.safetensors.index.json";
+    if (make_directory(work->source, 0700))
+        return snprintf(error, error_size, "cannot create %s", work->source), -1;
+    RemoteFile *required = manifest_get(manifest, index);
+    char destination[MAX_PATH];
+    if (!required) return snprintf(error, error_size, "model does not publish %s", index), -1;
+    if (path_join(destination, sizeof destination, work->source, index) ||
+        download_file(remote, index, required->size, required->sha256,
+                      destination, error, error_size)) return -1;
+    for (size_t i = 0; i < sizeof(GRANITE_RUNTIME_FILES) /
+                            sizeof(GRANITE_RUNTIME_FILES[0]); i++) {
+        char parent[MAX_PATH];
+        required = manifest_get(manifest, GRANITE_RUNTIME_FILES[i]);
+        if (!required) {
+            if (!strcmp(GRANITE_RUNTIME_FILES[i], "config.json") ||
+                !strcmp(GRANITE_RUNTIME_FILES[i], "tokenizer.json"))
+                return snprintf(error, error_size, "model does not publish %s",
+                                GRANITE_RUNTIME_FILES[i]), -1;
+            continue;
+        }
+        if (path_join(destination, sizeof destination, work->source,
+                      GRANITE_RUNTIME_FILES[i]) ||
+            parent_directory(destination, parent, sizeof parent) ||
+            make_directory(parent, 0700))
+            return snprintf(error, error_size, "cannot prepare metadata download"), -1;
+        if (download_file(remote, GRANITE_RUNTIME_FILES[i], required->size,
+                          required->sha256, destination, error, error_size)) return -1;
     }
     return 0;
 }
@@ -1039,6 +1216,30 @@ static int copy_runtime(const Work *work, char *error, size_t error_size) {
     return 0;
 }
 
+static int copy_granite_runtime(const GraniteWork *work, char *error, size_t error_size) {
+    char model_dir[MAX_PATH], source[MAX_PATH], destination[MAX_PATH], parent[MAX_PATH];
+    if (snprintf(model_dir, sizeof model_dir, "%s/models/%s",
+                 work->prefix, GRANITE_ASSET_MODEL) >= (int)sizeof model_dir ||
+        make_directory(model_dir, 0755))
+        return snprintf(error, error_size,
+                        "cannot create Granite model metadata directory"), -1;
+    for (size_t i = 0; i < sizeof(GRANITE_RUNTIME_FILES) /
+                            sizeof(GRANITE_RUNTIME_FILES[0]); i++) {
+        if (path_join(source, sizeof source, work->source,
+                      GRANITE_RUNTIME_FILES[i]) ||
+            path_join(destination, sizeof destination, model_dir,
+                      GRANITE_RUNTIME_FILES[i]))
+            return -1;
+        if (!regular_file(source)) continue;
+        if (parent_directory(destination, parent, sizeof parent) ||
+            make_directory(parent, 0755) ||
+            copy_file(source, destination))
+            return snprintf(error, error_size, "cannot install %s",
+                            GRANITE_RUNTIME_FILES[i]), -1;
+    }
+    return 0;
+}
+
 static void json_string_pair(Buf *out, const char *key, const char *value) {
     json_put_str(out, key);
     buf_putc(out, ':');
@@ -1138,6 +1339,124 @@ done:
         unlink(temporary);
         if (!error[0]) snprintf(error, error_size, "%s", cancelled ?
                                 "installation cancelled" : "cannot write installation manifest");
+    }
+    buf_free(&out);
+    return result;
+}
+
+static int write_granite_manifest(const GraniteWork *work, Manifest *manifest,
+                                 char *error, size_t error_size) {
+    Buf out = {0};
+    char directory[MAX_PATH], destination[MAX_PATH], temporary[MAX_PATH];
+    char aot_hash[65], vocab_hash[65];
+    FILE *file = NULL;
+    struct stat q4_stat, vocab_stat;
+    int result = -1, first = 1;
+    if (snprintf(directory, sizeof directory, "%s/models/%s",
+                 work->prefix, GRANITE_ASSET_MODEL) >= (int)sizeof directory ||
+        make_directory(directory, 0755) ||
+        snprintf(destination, sizeof destination, "%s/aot-manifest.json",
+                 directory) >= (int)sizeof destination ||
+        snprintf(temporary, sizeof temporary, "%s.tmp",
+                 destination) >= (int)sizeof temporary ||
+        stat(work->q4, &q4_stat) || stat(work->vocabulary, &vocab_stat) ||
+        sha_file(work->q4, aot_hash) || sha_file(work->vocabulary, vocab_hash))
+        return snprintf(error, error_size, "cannot prepare Granite manifest"), -1;
+    buf_puts(&out, "{\n  ");
+    json_string_pair(&out, "repo_id", GRANITE_REPOSITORY); buf_puts(&out, ",\n  ");
+    json_string_pair(&out, "revision", GRANITE_REVISION); buf_puts(&out, ",\n  ");
+    json_string_pair(&out, "license", LICENSE_ID);
+    buf_puts(&out, ",\n  \"license_accepted\": true,\n  ");
+    json_string_pair(&out, "installer", "ananke-aot-install");
+    buf_puts(&out, ",\n  ");
+    json_string_pair(&out, "precision", "q4_k_m");
+    buf_puts(&out, ",\n  ");
+    json_string_pair(&out, "aot_sha256", aot_hash);
+    buf_puts(&out, ",\n  ");
+    json_string_pair(&out, "vocabulary_sha256", vocab_hash);
+    buf_puts(&out, ",\n  \"streamed_weights\": true,\n  \"source_sha256\": {");
+    for (size_t i = 0; i < manifest->count; i++) {
+        RemoteFile *item = &manifest->items[i];
+        char source_path[MAX_PATH], digest[65];
+        const char *recorded = item->sha256;
+        int wanted = !strcmp(item->name, "model.safetensors.index.json");
+        for (size_t k = 0; !wanted && k < sizeof(GRANITE_RUNTIME_FILES) /
+                                           sizeof(GRANITE_RUNTIME_FILES[0]); k++)
+            wanted = !strcmp(item->name, GRANITE_RUNTIME_FILES[k]);
+        if (!wanted) continue;
+        if (!first) buf_puts(&out, ", ");
+        json_put_str(&out, item->name);
+        buf_puts(&out, ": ");
+        if (!recorded &&
+            !path_join(source_path, sizeof source_path, work->source, item->name) &&
+            !sha_file(source_path, digest)) recorded = digest;
+        if (!recorded) {
+            snprintf(error, error_size, "cannot checksum %s for Granite manifest",
+                     item->name);
+            goto done;
+        }
+        json_put_str(&out, recorded);
+        first = 0;
+    }
+    buf_puts(&out, "},\n  \"reported_streamed_sha256\": {");
+    first = 1;
+    for (size_t i = 0; i < manifest->count; i++) {
+        RemoteFile *item = &manifest->items[i];
+        size_t length = strlen(item->name);
+        if (length < 12 ||
+            strcmp(item->name + length - 12, ".safetensors") ||
+            !item->sha256) continue;
+        if (!first) buf_puts(&out, ", ");
+        json_put_str(&out, item->name);
+        buf_puts(&out, ": ");
+        json_put_str(&out, item->sha256);
+        first = 0;
+    }
+    buf_puts(&out, "},\n  \"installed\":{\"q4_k_m\":{\"path\":");
+    char relative_q4[MAX_PATH], relative_vocab[MAX_PATH];
+    size_t prefix_length = strlen(work->prefix);
+    if (strncmp(work->q4, work->prefix, prefix_length) ||
+        work->q4[prefix_length] != '/' ||
+        snprintf(relative_q4, sizeof relative_q4, "%s",
+                 work->q4 + prefix_length + 1) >= (int)sizeof relative_q4 ||
+        strncmp(work->vocabulary, work->prefix, prefix_length) ||
+        work->vocabulary[prefix_length] != '/' ||
+        snprintf(relative_vocab, sizeof relative_vocab, "%s",
+                 work->vocabulary + prefix_length + 1) >= (int)sizeof relative_vocab) {
+        snprintf(error, error_size, "Granite output paths are outside the install prefix");
+        goto done;
+    }
+    json_put_str(&out, relative_q4);
+    buf_printf(&out, ",\"bytes\":%" PRIu64 ",\"sha256\":",
+               (uint64_t)q4_stat.st_size);
+    json_put_str(&out, aot_hash);
+    buf_puts(&out, "},\"vocabulary\":{\"path\":");
+    json_put_str(&out, relative_vocab);
+    buf_printf(&out, ",\"bytes\":%" PRIu64 ",\"sha256\":",
+               (uint64_t)vocab_stat.st_size);
+    json_put_str(&out, vocab_hash);
+    buf_puts(&out, "}}\n}\n");
+    JVal *valid = json_parse(out.p, out.n);
+    if (!valid) {
+        snprintf(error, error_size, "generated Granite manifest is invalid");
+        goto done;
+    }
+    json_free(valid);
+    file = fopen(temporary, "wb");
+    if (!file || fwrite(out.p, 1, out.n, file) != out.n ||
+        fflush(file) || fsync(fileno(file))) goto done;
+    if (fclose(file)) { file = NULL; goto done; }
+    file = NULL;
+    if (cancelled || chmod(temporary, 0644) || rename(temporary, destination))
+        goto done;
+    result = 0;
+done:
+    if (file) fclose(file);
+    if (result) {
+        unlink(temporary);
+        if (!error[0]) snprintf(error, error_size, "%s",
+                                cancelled ? "installation cancelled" :
+                                            "cannot write Granite manifest");
     }
     buf_free(&out);
     return result;
@@ -1328,6 +1647,150 @@ done:
     return result;
 }
 
+static int granite_disk_preflight(const GraniteWork *work, char *error, size_t error_size) {
+    uint64_t needed = 0, available = free_bytes(work->prefix);
+    if (work->make_q4) {
+        needed += UINT64_C(58554646528);
+        needed += UINT64_C(17717919744);
+    }
+    if (work->make_q4 || work->make_vocabulary) needed += DISK_MARGIN;
+    if (needed > available) {
+        return snprintf(error, error_size,
+                        "this install needs about %.1f GiB of free disk under %s "
+                        "and %.1f GiB is available",
+                        (double)needed / (1024.0 * 1024.0 * 1024.0),
+                        work->prefix,
+                        (double)available / (1024.0 * 1024.0 * 1024.0)), -1;
+    }
+    return 0;
+}
+
+static void emit_granite_plan(const GraniteWork *work) {
+    Buf out = {0};
+    const char *phases[4] = {"metadata", "vocabulary", "weights", "quantize"};
+    int wanted[4] = {1, work->make_vocabulary, work->make_q4, work->make_q4};
+    int any = 0;
+    buf_puts(&out, "{\"event\":\"plan\",\"model\":");
+    json_put_string(&out, GRANITE_NATIVE_MODEL, strlen(GRANITE_NATIVE_MODEL));
+    buf_printf(&out, ",\"revision\":\"%s\",\"precisions\":[\"q4_k_m\"],\"phases\":[",
+               GRANITE_REVISION);
+    for (size_t i = 0; i < sizeof(phases) / sizeof(phases[0]); i++) {
+        if (!wanted[i]) continue;
+        if (any) buf_putc(&out, ',');
+        json_put_str(&out, phases[i]);
+        any = 1;
+    }
+    buf_puts(&out, "]}");
+    if (progress_json) printf("%s\n", out.p), fflush(stdout);
+    buf_free(&out);
+}
+
+static void cleanup_granite_source(const GraniteWork *work) {
+    char path[MAX_PATH], part[MAX_PATH];
+    for (size_t i = 0; i < sizeof(GRANITE_RUNTIME_FILES) /
+                            sizeof(GRANITE_RUNTIME_FILES[0]); i++) {
+        if (!path_join(path, sizeof path, work->source, GRANITE_RUNTIME_FILES[i])) {
+            unlink(path);
+            snprintf(part, sizeof part, "%s.part", path);
+            unlink(part);
+        }
+    }
+    if (!path_join(path, sizeof path, work->source,
+                   "model.safetensors.index.json")) {
+        unlink(path);
+        snprintf(part, sizeof part, "%s.part", path);
+        unlink(part);
+    }
+    rmdir(work->source);
+    if (snprintf(path, sizeof path, "%s/.aot-downloads", work->prefix) <
+        (int)sizeof path) rmdir(path);
+}
+
+static int install_granite(GraniteWork *work, const char *explicit_quantizer,
+                           char *error, size_t error_size) {
+    Manifest manifest = {0};
+    Remote remote = {0};
+    Qwen35Source source;
+    Work quantizer_work = {0};
+    char quantizer[MAX_PATH], index_path[MAX_PATH], tokenizer_path[MAX_PATH];
+    int result = -1;
+    if (!work->make_q4 && !work->make_vocabulary &&
+        granite_manifest_complete(work)) {
+        phase("finish", "granite-4.2-30b-512k-q4_k_m is already installed");
+        return 0;
+    }
+    if (cancelled) return snprintf(error, error_size, "installation cancelled"), -1;
+    if (work->make_q4) {
+        snprintf(quantizer_work.prefix, sizeof quantizer_work.prefix,
+                 "%s", work->prefix);
+        if (find_quantizer(&quantizer_work, explicit_quantizer, quantizer,
+                           sizeof quantizer, error, error_size)) return -1;
+    }
+    if (granite_disk_preflight(work, error, error_size) ||
+        invalidate_manifest(work->prefix, GRANITE_ASSET_MODEL,
+                            error, error_size)) return -1;
+    emit_granite_plan(work);
+    snprintf(remote.base, sizeof remote.base,
+             "https://huggingface.co/%s/resolve/%s",
+             GRANITE_REPOSITORY, GRANITE_REVISION);
+    if (getenv("HF_TOKEN"))
+        snprintf(remote.token, sizeof remote.token, "%s", getenv("HF_TOKEN"));
+    remote.curl = curl_easy_init();
+    if (!remote.curl)
+        return snprintf(error, error_size, "cannot initialize HTTPS"), -1;
+    source.context = &remote;
+    source.read_range = remote_read;
+    phase("metadata", "Downloading Granite 4.2 30B metadata");
+    if (manifest_load_for(&remote, &manifest, GRANITE_REPOSITORY,
+                          GRANITE_REVISION, GRANITE_ASSET_MODEL,
+                          error, error_size) ||
+        download_granite_metadata(&manifest, &remote, work,
+                                  error, error_size) ||
+        path_join(index_path, sizeof index_path, work->source,
+                  "model.safetensors.index.json") ||
+        validate_shards(&manifest, index_path, error, error_size) ||
+        cancelled) goto done;
+    if (work->make_vocabulary) {
+        phase("vocabulary", "Converting the Granite vocabulary");
+        if (path_join(tokenizer_path, sizeof tokenizer_path,
+                      work->source, "tokenizer.json") ||
+            atomic_vocabulary(tokenizer_path, work->vocabulary,
+                              error, error_size)) goto done;
+    }
+    if (work->make_q4) {
+        char parent[MAX_PATH];
+        phase("weights", "Streaming Granite 4.2 30B FP16 weights");
+        unlink(work->temporary_fp16);
+        if (parent_directory(work->temporary_fp16, parent, sizeof parent) ||
+            make_directory(parent, 0755)) {
+            snprintf(error, error_size, "cannot prepare temporary Granite weights");
+            goto done;
+        }
+        if (atomic_granite_conversion(work->source, work->temporary_fp16,
+                                      &source, error, error_size)) goto done;
+        phase("quantize", "Making the Granite Q4_K_M weights");
+        if (atomic_quantize(quantizer, work->temporary_fp16, work->q4,
+                            error, error_size)) goto done;
+        if (unlink(work->temporary_fp16) && errno != ENOENT) {
+            snprintf(error, error_size, "cannot remove temporary Granite FP16 weights");
+            goto done;
+        }
+    }
+    if (cancelled || copy_granite_runtime(work, error, error_size) ||
+        cancelled || write_granite_manifest(work, &manifest,
+                                            error, error_size)) goto done;
+    phase("finish", "Installed granite-4.2-30b-512k-q4_k_m");
+    result = 0;
+done:
+    unlink(work->temporary_fp16);
+    if (cancelled && !error[0])
+        snprintf(error, error_size, "installation cancelled");
+    curl_easy_cleanup(remote.curl);
+    manifest_free(&manifest);
+    if (!result) cleanup_granite_source(work);
+    return result;
+}
+
 static int install_model(Work *work, const char *explicit_quantizer, char *error, size_t error_size) {
     Manifest manifest = {0};
     Remote remote = {0};
@@ -1429,6 +1892,9 @@ static void usage(FILE *file) {
     fprintf(file,
             "usage: ananke-aot-install qwen3.8-27b [--prefix PATH] [--accept-license apache-2.0]\n"
             "       [--precision fp16|q4_k_m]... [--quantizer PATH] [--force] [--progress-json]\n"
+            "       ananke-aot-install granite-4.2-30b-512k-q4_k_m [--prefix PATH]\n"
+            "       --accept-license apache-2.0 [--precision q4_k_m] [--quantizer PATH]\n"
+            "       [--force] [--progress-json]\n"
             "       ananke-aot-install all-MiniLM-L6-v2 [--prefix PATH] --accept-license apache-2.0 [--force] [--progress-json]\n");
 }
 
@@ -1436,9 +1902,13 @@ int main(int argc, char **argv) {
     const char *prefix = NULL, *quantizer = NULL, *accepted = NULL;
     int fp16 = 0, q4 = 0, force = 0;
     Work work;
+    GraniteWork granite;
     int lock_fd = -1;
     char error[2048] = {0};
-    if (argc < 2 || (strcmp(argv[1], MODEL) && strcmp(argv[1], "all-MiniLM-L6-v2"))) {
+    int is_granite = argc >= 2 && !strcmp(argv[1], GRANITE_NATIVE_MODEL);
+    if (argc < 2 || (strcmp(argv[1], MODEL) &&
+                     strcmp(argv[1], "all-MiniLM-L6-v2") &&
+                     !is_granite)) {
         usage(stderr);
         return 2;
     }
@@ -1447,7 +1917,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--accept-license") && i + 1 < argc) accepted = argv[++i];
         else if (!strcmp(argv[i], "--precision") && i + 1 < argc) {
             if (!strcmp(argv[1], "all-MiniLM-L6-v2") && !strcmp(argv[i + 1], "fp32")) { i++; }
-            else if (!strcmp(argv[++i], "fp16")) fp16 = 1;
+            else if (is_granite && !strcmp(argv[++i], "q4_k_m")) q4 = 1;
+            else if (is_granite) {
+                snprintf(error, sizeof error,
+                         "granite-4.2-30b-512k-q4_k_m comes in q4_k_m");
+                goto fail;
+            } else if (!strcmp(argv[++i], "fp16")) fp16 = 1;
             else if (!strcmp(argv[i], "q4_k_m")) q4 = 1;
             else { snprintf(error, sizeof error, "qwen3.8-27b comes in fp16 and q4_k_m"); goto fail; }
         } else if (!strcmp(argv[i], "--quantizer") && i + 1 < argc) quantizer = argv[++i];
@@ -1455,7 +1930,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--progress-json")) progress_json = 1;
         else { snprintf(error, sizeof error, "unknown argument: %s", argv[i]); goto fail; }
     }
-    if (!fp16 && !q4) fp16 = 1;
+    if (!fp16 && !q4) {
+        if (is_granite) q4 = 1;
+        else fp16 = 1;
+    }
     if (!strcmp(argv[1], "all-MiniLM-L6-v2")) {
         if (!accepted || strcmp(accepted, "apache-2.0")) {
             snprintf(error, sizeof error,
@@ -1468,7 +1946,9 @@ int main(int argc, char **argv) {
             goto fail;
         }
     } else if (!accepted || strcmp(accepted, LICENSE_ID)) {
-        snprintf(error, sizeof error, "license apache-2.0 not accepted for qwen3.8-27b; use --accept-license apache-2.0");
+        snprintf(error, sizeof error,
+                 "license apache-2.0 not accepted for %s; use --accept-license apache-2.0",
+                 argv[1]);
         goto fail;
     }
     if (strcmp(argv[1], "all-MiniLM-L6-v2")) {
@@ -1484,11 +1964,19 @@ int main(int argc, char **argv) {
     }
     signal(SIGTERM, terminated);
     signal(SIGINT, terminated);
-    lock_fd = lock_install(prefix, argv[1], error, sizeof error);
+    lock_fd = lock_install(prefix,
+                           is_granite ? GRANITE_ASSET_MODEL : argv[1],
+                           error, sizeof error);
     if (lock_fd < 0) goto fail;
-    if (strcmp(argv[1], "all-MiniLM-L6-v2") &&
+    if (strcmp(argv[1], "all-MiniLM-L6-v2") && !is_granite &&
         work_init(&work, prefix, fp16, q4, force, error, sizeof error)) {
         if (!error[0]) snprintf(error, sizeof error, "cannot prepare Qwen installation paths");
+        goto fail;
+    }
+    if (is_granite &&
+        granite_work_init(&granite, prefix, force, error, sizeof error)) {
+        if (!error[0]) snprintf(error, sizeof error,
+                                "cannot prepare Granite installation paths");
         goto fail;
     }
     if (!strcmp(argv[1], "all-MiniLM-L6-v2")) {
@@ -1503,6 +1991,8 @@ int main(int argc, char **argv) {
             goto fail;
         }
         if (install_minilm(prefix, force, error, sizeof error)) goto fail;
+    } else if (is_granite) {
+        if (install_granite(&granite, quantizer, error, sizeof error)) goto fail;
     } else if (install_model(&work, quantizer, error, sizeof error)) goto fail;
     event("done", NULL, NULL, NULL, 0, 0);
     close(lock_fd);

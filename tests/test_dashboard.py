@@ -89,6 +89,34 @@ class RegistryTest(HomeCase):
         self.assertEqual(registry.sandboxes(), [])
         self.assertTrue(path.is_dir())
 
+    def test_native_gateway_models_skip_spacing_between_discovery_entries(self):
+        moirae, moirai = make_installation(self.root / "default")
+        gateway = moirai / "bin" / "moirai"
+        gateway.write_text(
+            "#!/bin/sh\n"
+            "cat <<'JSON'\n"
+            "{\n"
+            "  \"default_model\": \"alpha-q4_k_m\",\n"
+            "  \"models\": {\n"
+            "    \"alpha-q4_k_m\": {\"chat_template\": \"alpha\"},\n"
+            "    \"beta-fp16\": {\"chat_template\": \"beta\"}\n"
+            "  }\n"
+            "}\n"
+            "JSON\n")
+        gateway.chmod(0o755)
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        environment = dict(
+            os.environ, MYTH_OF_ER_HOME=str(self.root),
+            ANANKE_HOME=str(self.root / "home"),
+            MOIRAE_PATH=str(moirae), MOIRAI_PATH=str(moirai))
+        completed = subprocess.run(
+            [admin, "gateway-models", "default", "--json"],
+            env=environment, capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(completed.stdout), {
+            "default": "alpha-q4_k_m",
+            "models": ["alpha-q4_k_m", "beta-fp16"],
+        })
+
     def test_native_clone_matches_structure_and_registration(self):
         make_installation(self.root / "default")
         settings.set_prompt("default", "Inherited")

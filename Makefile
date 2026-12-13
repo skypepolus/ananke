@@ -25,6 +25,7 @@ test: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) build/min
 	$(PYTHON) tests/test_aot_install_qwen35.py
 	$(PYTHON) tests/test_aot_install_native.py
 	$(PYTHON) tests/test_qwen35_native_converter.py
+	$(PYTHON) tests/test_granite_native_converter.py
 	$(PYTHON) tests/test_dashboard.py
 	$(PYTHON) tests/test_dashboard_settings.py
 	$(PYTHON) tests/test_dashboard_tools.py
@@ -80,6 +81,7 @@ test-tui: build/test_dashboard_tui
 	./build/test_dashboard_tui
 
 $(QWEN35): tools/qwen35_cli.c tools/qwen35_install.c tools/qwen35_vocab.c \
+		include/qwen35_tokenizer_static.inc include/granite42_tokenizer_static.inc \
 		../moirai/src/json.c ../moirai/src/buf.c | build
 	$(CC) $(CFLAGS) -Iinclude -I../moirai/src tools/qwen35_cli.c tools/qwen35_install.c \
 		tools/qwen35_vocab.c ../moirai/src/json.c ../moirai/src/buf.c -o $@
@@ -88,6 +90,7 @@ qwen35: $(QWEN35)
 
 $(AOT_INSTALL): tools/aot_install.c tools/qwen35_install.c tools/qwen35_vocab.c \
 		tools/minilm_install.c include/qwen35_install.h \
+		include/qwen35_tokenizer_static.inc include/granite42_tokenizer_static.inc \
 		../moirai/src/json.c ../moirai/src/buf.c | build
 	$(CC) $(CFLAGS) -Iinclude -I../moirai/src tools/aot_install.c tools/qwen35_install.c \
 		tools/qwen35_vocab.c tools/minilm_install.c ../moirai/src/json.c ../moirai/src/buf.c \

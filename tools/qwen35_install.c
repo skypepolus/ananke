@@ -98,6 +98,15 @@ typedef struct {
     int positions;
 } VisionDimensions;
 
+typedef struct {
+    int layers;
+    int hidden;
+    int mlp;
+    int vocab;
+    int heads;
+    int kv_heads;
+} GraniteDimensions;
+
 static void set_error(char *error, size_t size, const char *message) {
     if (error && size) {
         snprintf(error, size, "%s", message);
@@ -231,6 +240,56 @@ static int parse_dimensions(JVal *config, Dimensions *dims, char *error, size_t 
         set_error(error, error_size, "config.json has incompatible Qwen head counts");
         return -1;
     }
+    return 0;
+}
+
+static int parse_granite_dimensions(JVal *config, GraniteDimensions *dims, int strict,
+                                    char *error, size_t error_size) {
+    const JVal *architectures = field(config, "architectures", J_ARR);
+    const JVal *value;
+    const char *model_type = string_value(config, "model_type");
+    memset(dims, 0, sizeof *dims);
+    if (!architectures || architectures->count != 1 ||
+        architectures->items[0]->type != J_STR ||
+        strcmp(architectures->items[0]->str, "GraniteForCausalLM") ||
+        !model_type || strcmp(model_type, "granite") ||
+        integer_value(config, "num_hidden_layers", &dims->layers) ||
+        integer_value(config, "hidden_size", &dims->hidden) ||
+        integer_value(config, "intermediate_size", &dims->mlp) ||
+        integer_value(config, "vocab_size", &dims->vocab) ||
+        integer_value(config, "num_attention_heads", &dims->heads) ||
+        integer_value(config, "num_key_value_heads", &dims->kv_heads) ||
+        dims->layers <= 0 || dims->hidden <= 0 || dims->mlp <= 0 ||
+        dims->vocab <= 0 || dims->heads <= 0 || dims->kv_heads <= 0 ||
+        dims->heads % dims->kv_heads || dims->hidden % dims->heads) {
+        set_error(error, error_size, "invalid Granite 4.2 configuration dimensions");
+        return -1;
+    }
+    if (!strict) return 0;
+    int unsupported = dims->layers != 64 || dims->hidden != 4096 ||
+                      dims->mlp != 32768 || dims->vocab != 100352 ||
+                      dims->heads != 32 || dims->kv_heads != 8;
+#define NUMBER(name, expected) \
+    (!(value = field(config, name, J_NUM)) || value->num != (expected))
+#define FALSE(name) \
+    (!(value = field(config, name, J_BOOL)) || value->boolean)
+    if (unsupported || NUMBER("rms_norm_eps", 1e-5) ||
+        NUMBER("attention_multiplier", 0.0078125) ||
+        NUMBER("embedding_multiplier", 1.0) ||
+        NUMBER("logits_scaling", 1.0) ||
+        NUMBER("residual_multiplier", 1.0) ||
+        NUMBER("rope_theta", 50000000.0) ||
+        FALSE("attention_bias") || FALSE("mlp_bias")) {
+        set_error(error, error_size, "unsupported Granite 4.2 30B configuration");
+        return -1;
+    }
+    value = field(config, "tie_word_embeddings", J_BOOL);
+    if (!value || value->boolean) {
+        set_error(error, error_size, "Granite requires separate output embeddings");
+        return -1;
+    }
+#undef FALSE
+#undef NUMBER
     return 0;
 }
 
@@ -672,6 +731,69 @@ static int build_text_targets(const Dimensions *dims, Checkpoint *checkpoint,
     return 0;
 }
 
+static int build_granite_targets(const GraniteDimensions *dims, Checkpoint *checkpoint,
+                                 Target **targets, size_t *count) {
+#define GADD(name, source, f32, ...) \
+    do { uint64_t shape[] = {__VA_ARGS__}; \
+         if (add_target(targets, count, name, source, f32, PRODUCE_COPY, shape, \
+                        sizeof(shape) / sizeof(shape[0]), \
+                        checkpoint->error, checkpoint->error_size)) return -1; \
+    } while (0)
+    char name[256], source[256];
+    GADD("token_embd.weight", "model.embed_tokens.weight", 0,
+         (uint64_t)dims->vocab, (uint64_t)dims->hidden);
+    GADD("output_norm.weight", "model.norm.weight", 1, (uint64_t)dims->hidden);
+    GADD("output.weight", "lm_head.weight", 0,
+         (uint64_t)dims->vocab, (uint64_t)dims->hidden);
+    int query_width = dims->hidden;
+    int kv_width = dims->kv_heads * (dims->hidden / dims->heads);
+    for (int layer = 0; layer < dims->layers; layer++) {
+        snprintf(name, sizeof name, "blk.%d.attn_norm.weight", layer);
+        snprintf(source, sizeof source, "model.layers.%d.input_layernorm.weight", layer);
+        GADD(name, source, 1, (uint64_t)dims->hidden);
+        snprintf(name, sizeof name, "blk.%d.ffn_norm.weight", layer);
+        snprintf(source, sizeof source, "model.layers.%d.post_attention_layernorm.weight", layer);
+        GADD(name, source, 1, (uint64_t)dims->hidden);
+        const struct {
+            const char *target;
+            const char *source;
+            int rows;
+            int columns;
+        } matrices[] = {
+            {"attn_q.weight", "self_attn.q_proj.weight", query_width, dims->hidden},
+            {"attn_k.weight", "self_attn.k_proj.weight", kv_width, dims->hidden},
+            {"attn_v.weight", "self_attn.v_proj.weight", kv_width, dims->hidden},
+            {"attn_output.weight", "self_attn.o_proj.weight", dims->hidden, query_width},
+            {"ffn_gate.weight", "mlp.gate_proj.weight", dims->mlp, dims->hidden},
+            {"ffn_up.weight", "mlp.up_proj.weight", dims->mlp, dims->hidden},
+            {"ffn_down.weight", "mlp.down_proj.weight", dims->hidden, dims->mlp},
+        };
+        for (size_t i = 0; i < sizeof matrices / sizeof matrices[0]; i++) {
+            snprintf(name, sizeof name, "blk.%d.%s", layer, matrices[i].target);
+            snprintf(source, sizeof source, "model.layers.%d.%s", layer, matrices[i].source);
+            GADD(name, source, 0, (uint64_t)matrices[i].rows,
+                 (uint64_t)matrices[i].columns);
+        }
+    }
+#undef GADD
+    qsort(*targets, *count, sizeof **targets, target_compare);
+    if (checkpoint->tensor_count != *count) {
+        return failf(checkpoint->error, checkpoint->error_size,
+                     "Granite checkpoint tensor count differs from the dense engine contract: %s",
+                     "unexpected or missing tensors");
+    }
+    for (size_t i = 0; i < *count; i++) {
+        Tensor *tensor = find_tensor(checkpoint, (*targets)[i].source);
+        if (!tensor || strcmp(tensor->dtype, "BF16") ||
+            !shape_equals(tensor, (*targets)[i].shape, (*targets)[i].dimensions)) {
+            return failf(checkpoint->error, checkpoint->error_size,
+                         "missing, non-BF16, or wrong-shaped Granite tensor %s",
+                         (*targets)[i].source);
+        }
+    }
+    return 0;
+}
+
 static int build_vision_targets(const VisionDimensions *dims, Checkpoint *checkpoint,
                                 Target **targets, size_t *count) {
 #define VADD(target, source, f32, ...) \
@@ -874,4 +996,90 @@ done:
     checkpoint_free(&checkpoint);
     json_free(config);
     return result;
+}
+
+static int granite42_convert_mode(const char *input_dir, const char *output,
+                                  const Qwen35Source *source, int strict,
+                                  Qwen35Progress progress, void *progress_context,
+                                  char *error, size_t error_size) {
+    Checkpoint checkpoint = {0};
+    GraniteDimensions dims = {0};
+    Dimensions write_dims = {0};
+    Target *targets = NULL;
+    size_t count = 0;
+    char config_path[4096];
+    JVal *config = NULL;
+    FILE *file = NULL;
+    uint64_t offset, position = 0;
+    int result = -1;
+    checkpoint.error = error;
+    checkpoint.error_size = error_size;
+    snprintf(config_path, sizeof config_path, "%s/config.json", input_dir);
+    config = read_json(config_path, error, error_size);
+    if (!config || parse_granite_dimensions(config, &dims, strict, error, error_size) ||
+        checkpoint_load(&checkpoint, input_dir, source) ||
+        build_granite_targets(&dims, &checkpoint, &targets, &count)) goto done;
+    offset = align_value(AOT_HEADER_SIZE + count * AOT_ENTRY_SIZE);
+    for (size_t i = 0; i < count; i++) {
+        targets[i].offset = offset;
+        targets[i].size = targets[i].values * (targets[i].f32 ? 4u : 2u);
+        offset = align_value(offset + targets[i].size);
+    }
+    file = fopen(output, "wb");
+    if (!file) {
+        failf(error, error_size, "cannot create %s", output);
+        goto done;
+    }
+    unsigned char header[AOT_HEADER_SIZE] = {0};
+    memcpy(header, "AOTW", 4);
+    put_u32(header + 4, 1);
+    put_u32(header + 8, (uint32_t)count);
+    put_u64(header + 16, offset);
+    if (write_all(file, header, sizeof header)) goto write_fail;
+    for (size_t i = 0; i < count; i++) {
+        unsigned char entry[AOT_ENTRY_SIZE] = {0};
+        memcpy(entry, targets[i].name, strlen(targets[i].name));
+        put_u32(entry + 40, targets[i].f32 ? GGML_TYPE_F32 : GGML_TYPE_F16);
+        put_u64(entry + 48, targets[i].offset);
+        put_u64(entry + 56, targets[i].size);
+        if (write_all(file, entry, sizeof entry)) goto write_fail;
+    }
+    position = (uint64_t)ftello(file);
+    for (size_t i = 0; i < count; i++) {
+        Tensor *tensor = find_tensor(&checkpoint, targets[i].source);
+        if (write_zeroes(file, targets[i].offset - position) ||
+            write_values(&checkpoint, file, &targets[i], tensor, &write_dims)) goto done;
+        position = (uint64_t)ftello(file);
+        if (progress) progress(progress_context, targets[i].name, i + 1, count);
+    }
+    if (write_zeroes(file, offset - position)) goto write_fail;
+    if (fflush(file) || fsync(fileno(file))) goto write_fail;
+    result = 0;
+    goto done;
+write_fail:
+    set_error(error, error_size, "cannot write converted Granite AOT file");
+done:
+    if (file && fclose(file) && !result) {
+        set_error(error, error_size, "cannot close converted Granite AOT file");
+        result = -1;
+    }
+    if (result) unlink(output);
+    free(targets);
+    checkpoint_free(&checkpoint);
+    json_free(config);
+    return result;
+}
+
+int granite42_convert(const char *input_dir, const char *output, const Qwen35Source *source,
+                      Qwen35Progress progress, void *progress_context,
+                      char *error, size_t error_size) {
+    return granite42_convert_mode(input_dir, output, source, 1, progress,
+                                  progress_context, error, error_size);
+}
+
+int granite42_convert_test(const char *input_dir, const char *output,
+                           Qwen35Progress progress, void *progress_context,
+                           char *error, size_t error_size) {
+    return granite42_convert_mode(input_dir, output, NULL, 0, progress,
+                                  progress_context, error, error_size);
 }

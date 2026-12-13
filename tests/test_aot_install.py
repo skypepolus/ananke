@@ -178,11 +178,42 @@ class AotInstallTests(unittest.TestCase):
         self.assertEqual(spec["license"], "apache-2.0")
         self.assertEqual(spec["converter_model"], "codestral-mamba")
 
+    def test_granite_30b_installer_uses_the_shared_engine_layout(self):
+        spec = INSTALLER.SHARDED_MODELS["granite-4.2-30b"]
+        self.assertEqual(spec["revision"],
+                         "9e668ce1c538387ef24d3644e9b0606647762636")
+        self.assertEqual(spec["converter_kind"], "granite")
+        self.assertIn("q4_k_m", spec["precisions"])
+        profile = INSTALLER.SHARDED_MODELS[
+            "granite-4.2-30b-512k-q4_k_m"]
+        self.assertEqual(profile["asset_model"], "granite-4.2-30b")
+        self.assertEqual(profile["precisions"], ("q4_k_m",))
+
     def test_install_requires_exact_license(self):
         with tempfile.TemporaryDirectory() as name:
             with self.assertRaisesRegex(ValueError, "license apache-2.0 not accepted"):
                 INSTALLER.install(
                     "all-MiniLM-L6-v2", Path(name), set())
+
+    def test_complete_granite_q4_install_needs_no_network_or_quantizer(self):
+        spec = INSTALLER.SHARDED_MODELS["granite-4.2-30b"]
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory)
+            weights = (prefix / spec["output_dir"] / "q4_k_m" /
+                       spec["weights_file"])
+            weights.parent.mkdir(parents=True)
+            weights.write_bytes(b"aot")
+            vocabulary = prefix / spec["output_dir"] / "qwen_vocab_aot.bin"
+            vocabulary.write_bytes(b"vocab")
+            model_dir = prefix / "models" / "granite-4.2-30b"
+            model_dir.mkdir(parents=True)
+            (model_dir / "aot-manifest.json").write_text("{}")
+            with mock.patch.object(INSTALLER, "_hub_manifest") as manifest, \
+                    mock.patch.object(INSTALLER, "find_quantizer") as quantizer:
+                INSTALLER.install_sharded(
+                    "granite-4.2-30b", prefix, {"apache-2.0"}, "q4_k_m")
+            manifest.assert_not_called()
+            quantizer.assert_not_called()
 
     def test_sharded_manifest_requires_pinned_lfs_hashes(self):
         spec = INSTALLER.SHARDED_MODELS["mamba-codestral-7b"]
@@ -243,6 +274,63 @@ class AotInstallTests(unittest.TestCase):
                                           return_value=converter):
                     INSTALLER.install_sharded(name, Path(directory), {license_id})
                 converter.convert.assert_called_once()
+
+    def test_sharded_granite_q4_streams_and_quantizes_in_the_engine_directory(self):
+        name, license_id = "granite-4.2-30b", "apache-2.0"
+        spec = INSTALLER.SHARDED_MODELS[name]
+        metadata = {"sha": spec["revision"], "cardData": {"license": license_id}}
+        files = {
+            "model.safetensors.index.json": {"sha256": "index", "size": 20},
+            "shard.safetensors": {"sha256": "s" * 64, "size": 100},
+        }
+        for relative in spec["runtime_files"]:
+            files.setdefault(relative, {"sha256": None, "size": 10})
+        converter = mock.Mock()
+        converter.base = mock.Mock()
+        converter.base.EXPECTED_CONFIG = {}
+        converter.SIZES = {"30b": {"num_hidden_layers": 64}}
+
+        def convert(_source, output, *args, **kwargs):
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"aot")
+
+        converter.base.convert.side_effect = convert
+
+        def download(_url, destination, _expected):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.name == "model.safetensors.index.json":
+                destination.write_text(
+                    '{"weight_map":{"tensor":"shard.safetensors"}}')
+            else:
+                destination.write_bytes(b"metadata")
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(INSTALLER, "_hub_manifest",
+                                  return_value=(metadata, files)), \
+                mock.patch.object(INSTALLER, "_download",
+                                  side_effect=download), \
+                mock.patch.object(INSTALLER, "_converter",
+                                  return_value=converter), \
+                mock.patch.object(INSTALLER, "_run_vocab_converter",
+                                  side_effect=lambda _source, output:
+                                  Path(output).write_bytes(b"vocab")), \
+                mock.patch.object(INSTALLER, "find_quantizer",
+                                  return_value="/tmp/moirae_quantize"), \
+                mock.patch.object(INSTALLER, "_run_quantizer",
+                                  side_effect=lambda _quantizer, _source, output:
+                                  Path(output).write_bytes(b"q4")) as quantizer, \
+                mock.patch.object(INSTALLER, "_free_bytes",
+                                  return_value=100 * 1024 ** 3):
+            INSTALLER.install_sharded(
+                name, Path(directory), {license_id}, "q4_k_m")
+            output = (Path(directory) / "bin" / "granite-4.2" / "30b" /
+                      "q4_k_m" / "qwen_weights_aot.bin")
+            self.assertTrue(output.is_file())
+            self.assertTrue((Path(directory) / "bin" / "granite-4.2" / "30b" /
+                             "qwen_vocab_aot.bin").is_file())
+            converter.base.convert.assert_called_once()
+            self.assertEqual(converter.base.PRECISION, "fp16")
+            quantizer.assert_called_once()
 
     def test_sharded_installer_refuses_an_install_the_disk_cannot_hold_before_streaming(self):
         name, license_id = "deepseek-v2-lite-chat", "deepseek-v2-model-license"

@@ -124,8 +124,9 @@ stream   = SOH { STX text ETX } EOT
 - Bytes outside a message are ignored, so messages may be separated by
   newlines.
 - `text` is UTF-8 with no unescaped framing byte and no NUL. Its length is limited by the model:
-  about four bytes of text for each token of its context window, from 16 KB to 1 MB (RWKV-7 takes
-  64 KB, Mamba-Codestral and Granite 4.2 512 KB). The limit applies to the text of one message
+  about four bytes of text for each token of its context window, from 16 KB to 4 MiB (RWKV-7 takes
+  64 KiB, Mamba-Codestral and ordinary Granite 4.2 512 KiB, and Granite 4.2 30B Extended 4 MiB).
+  The limit applies to the text of one message
   and to any one segment of it; with `--raw` a message may hold several segments, and the whole
   prompt must fit the context window in tokens. Text over the limit gets CAN.
 

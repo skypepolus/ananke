@@ -30,6 +30,18 @@ final class BackendTests: XCTestCase {
         XCTAssertEqual(result.lock.withLock { result.status }, 0)
         XCTAssertEqual(result.lock.withLock { result.state?.finished }, true)
         XCTAssertEqual(process.executableURL?.path, admin.path)
+
+        let graniteExpectation = XCTestExpectation(description: "Granite install finished")
+        let graniteProcess = try backend.install(
+            ["default", "granite-4.2-30b-512k-q4_k_m",
+             "--accept-license", "apache-2.0"],
+            onState: { _ in },
+            finish: { code, _ in
+                XCTAssertEqual(code, 0)
+                graniteExpectation.fulfill()
+            })
+        await fulfillment(of: [graniteExpectation], timeout: 5)
+        XCTAssertEqual(graniteProcess.executableURL?.path, admin.path)
     }
 
     func testNativeCatalogRoutingUsesAdmin() async throws {

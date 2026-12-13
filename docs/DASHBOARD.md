@@ -78,7 +78,7 @@ window use those forms for supported flows.
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
 | `preflight NAME MODEL [--precision P]... [--force] [--json]` | whether the disk and memory can take an install, before it starts (exit status 1 when the disk cannot, in text form) |
 | `install NAME MODEL [--precision P]... [--accept-license ID] [--quantizer PATH] [--force] [--json]` | stream a model's weights into `NAME` |
-| `ananke-admin install NAME MODEL [--precision P]... --accept-license ID [--quantizer PATH] [--force] --json` | native job management for Qwen3.8 and MiniLM: streams normalized progress and forwards cancellation |
+| `ananke-admin install NAME MODEL [--precision P]... --accept-license ID [--quantizer PATH] [--force] --json` | native job management for Qwen3.8, Granite 30B Extended Q4, and MiniLM: streams normalized progress and forwards cancellation |
 | `ananke-admin clone NAME PATH` | native clone of the default installation |
 | `ananke-admin export NAME DEST [--archive]` | native conversation/settings export |
 | `ananke-admin inspect SOURCE --json` | inspect a folder or safe `.tar.gz` export |
@@ -126,7 +126,7 @@ inventory, sandbox operations, settings, gateway/proxy start/stop, logs and gate
 Attach/detach/forget and settings mutations route to the native admin in the
 Swift window. Tool events, conversation listing and approval list/answer use
 the gateway's Unix socket.
-For Qwen3.8 and MiniLM, the native admin starts and observes
+For Qwen3.8, Granite 4.2 30B Extended Q4, and MiniLM, the native admin starts and observes
 `ananke-aot-install` when it is present and executable. The native TUI and
 installed Swift window use this path directly. The legacy Python dashboard
 falls back to Python for unsupported model families.
@@ -150,7 +150,8 @@ itself when invoked by path, or on `PATH` when invoked by name. `ANANKE_ADMIN`
 overrides the admin and selects the approval view beside that binary (or on
 `PATH` for a bare name). Its `--home` selects an absolute suite home (not the registry
 directory). It lists sandboxes and their inventory, including attached, detached
-and missing states. The native TUI shows the Qwen3.8/MiniLM catalog and runs
+and missing states. The native TUI shows the Qwen3.8, Granite 4.2 30B
+Extended Q4, and MiniLM catalog and runs
 native preflight checks before an install. Its process count covers gateways
 and proxies, not engine processes. Starting runs the native
 quota collector first, removes eligible caches, creates verified session
@@ -393,6 +394,7 @@ downloaded in full before conversion:
 | Model | Precisions | Written to |
 | --- | --- | --- |
 | `qwen3.8-27b`, `qwen3.5-27b` | `fp16`, `q4_k_m` | `bin/<model>/fp16/`, `bin/<model>/q4_k_m/`, the vision tower and the vocabulary beside them: what the engines read |
+| `granite-4.2-30b` | `fp16`, `q8_0`, `q4_k_m` | `bin/granite-4.2/30b/<precision>/qwen_weights_aot.bin`, plus the shared vocabulary; used by ordinary and 512K profiles |
 | the sharded models (Codestral, Granite-H, DeepSeek, Kanana, RWKV-7) | `fp16`, `q8_0` | `weights/<model>-<precision>.aot` and `models/<model>/` |
 | MiniLM, TinyRoBERTa | (fixed) | `weights/<model>.aot` and `models/<model>/` |
 

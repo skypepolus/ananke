@@ -123,6 +123,60 @@ SHARDED_MODELS = {
             "tokenizer_config.json", "special_tokens_map.json",
         ),
     },
+    "granite-4.2-30b": {
+        "repo_id": "ibm-granite/granite-4.2-30b",
+        "revision": "9e668ce1c538387ef24d3644e9b0606647762636",
+        "license": "apache-2.0",
+        "converter": ROOT / "granite_export/convert_safetensors_aot.py",
+        "converter_kind": "granite",
+        "converter_size": "30b",
+        "output_dir": "bin/granite-4.2/30b",
+        "weights_file": "qwen_weights_aot.bin",
+        "vocabulary": True,
+        "precisions": ("fp16", "q8_0", "q4_k_m"),
+        "download_bytes": 58553607904,
+        "sizes": {
+            "fp16": 58554646528,
+            "q8_0": 31108169728,
+            "q4_k_m": 17717919744,
+        },
+        "run_reserve": {
+            "fp16": 36 * 1024 ** 3,
+            "q8_0": 36 * 1024 ** 3,
+            "q4_k_m": 70 * 1024 ** 3,
+        },
+        "runtime_files": (
+            "README.md", "config.json", "generation_config.json", "chat_template.jinja",
+            "merges.txt", "tokenizer.json", "tokenizer_config.json",
+            "special_tokens_map.json", "vocab.json",
+        ),
+    },
+    "granite-4.2-30b-512k-q4_k_m": {
+        "repo_id": "ibm-granite/granite-4.2-30b",
+        "revision": "9e668ce1c538387ef24d3644e9b0606647762636",
+        "license": "apache-2.0",
+        "converter": ROOT / "granite_export/convert_safetensors_aot.py",
+        "converter_kind": "granite",
+        "converter_size": "30b",
+        "output_dir": "bin/granite-4.2/30b",
+        "weights_file": "qwen_weights_aot.bin",
+        "asset_model": "granite-4.2-30b",
+        "vocabulary": True,
+        "precisions": ("q4_k_m",),
+        "download_bytes": 58553607904,
+        "sizes": {
+            "fp16": 58554646528,
+            "q4_k_m": 17717919744,
+        },
+        "run_reserve": {
+            "q4_k_m": 70 * 1024 ** 3,
+        },
+        "runtime_files": (
+            "README.md", "config.json", "generation_config.json",
+            "chat_template.jinja", "merges.txt", "tokenizer.json",
+            "tokenizer_config.json", "special_tokens_map.json", "vocab.json",
+        ),
+    },
     "rwkv7-1.5b-20260805": {
         "repo_id": "RWKV/RWKV7-1.5B-20260805",
         "revision": "bfb3a69a63e6681f729651c357f13ce0c774ea9c",
@@ -473,11 +527,34 @@ def install(name, prefix, accepted_licenses):
     print("Installed %s AOT weights and runtime metadata under %s" % (name, prefix))
 
 
-def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
+def install_sharded(name, prefix, accepted_licenses, precision="fp16",
+                    quantizer=None, force=False):
     spec = SHARDED_MODELS[name]
     if spec["license"] not in accepted_licenses:
         raise ValueError("license %s not accepted for %s; use --accept-license %s" % (
             spec["license"], name, spec["license"]))
+    precisions = spec.get("precisions", ("fp16", "q8_0"))
+    if precision not in precisions:
+        raise ValueError("%s comes in %s" % (name, ", ".join(precisions)))
+    prefix = prefix.expanduser()
+    output = (prefix / spec["output_dir"] / precision / spec["weights_file"]
+              if spec.get("output_dir") else
+              prefix / "weights" / (name + "-" + precision + ".aot"))
+    asset_model = spec.get("asset_model", name)
+    manifest = prefix / "models" / asset_model / "aot-manifest.json"
+    vocabulary = (prefix / spec["output_dir"] / "qwen_vocab_aot.bin"
+                  if spec.get("vocabulary") else None)
+    if (not force and output.is_file() and manifest.is_file()
+            and (vocabulary is None or vocabulary.is_file())):
+        _phase("finish", "%s %s is already installed" % (name, precision))
+        print("Kept installed %s %s weights under %s" %
+              (name, precision, prefix), file=sys.stderr)
+        return
+    if precision == "q4_k_m":
+        quantizer = find_quantizer(prefix, quantizer)
+        if quantizer is None:
+            raise ValueError("Q4_K_M needs moirae_quantize: run `make moirae_quantize` in moirae, then give "
+                             "--quantizer moirae/build/moirae_quantize (or set MOIRAE_QUANTIZE)")
     metadata, files = _hub_manifest(spec)
     repository_license = metadata.get("cardData", {}).get("license")
     if (repository_license not in (None, spec["license"], "other")
@@ -487,7 +564,6 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
     index = files.get(index_name)
     if index is None and spec.get("converter_kind") != "rwkv7":
         raise ValueError("model does not publish %s" % index_name)
-    prefix = prefix.expanduser()
     source_dir = prefix / ".aot-downloads" / name
     source_dir.mkdir(parents=True, exist_ok=True)
     small_files = ([index_name] if index is not None else [])
@@ -528,49 +604,74 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
         source_hashes[shard_name] = pinned_hash
     # The output is about as large as the checkpoint (half of that for Q8_0); nothing is stored but the output.
     source_total = sum(files[shard_name]["size"] for shard_name in shard_names)
-    needed = int(source_total * (0.6 if precision == "q8_0" else 1.0)) + DISK_MARGIN
+    if "sizes" in spec:
+        if precision == "q4_k_m":
+            needed = spec["sizes"]["fp16"] + spec["sizes"]["q4_k_m"] + DISK_MARGIN
+        else:
+            needed = spec["sizes"][precision] + DISK_MARGIN
+    else:
+        needed = int(source_total * (0.6 if precision == "q8_0" else 1.0)) + DISK_MARGIN
     free = _free_bytes(prefix)
     if free < needed:
         raise ValueError("this install needs about %s of free disk under %s and %s is available" % (
             gib(needed), prefix, gib(free)))
     converter = _converter(spec["converter"])
-    output = prefix / "weights" / (name + "-" + precision + ".aot")
     output.parent.mkdir(parents=True, exist_ok=True)
     provider = HubShardProvider(spec, files)
     print("Streaming %s over %d verified shards" % (name, len(shard_names)), file=sys.stderr)
     fd, temporary = tempfile.mkstemp(prefix=".%s-" % output.name, dir=output.parent)
     os.close(fd)
     temporary = Path(temporary)
+    intermediate = None
     try:
         progress = lambda tensor, done, count: _progress(
             "tensor %d/%d %s" % (done, count, tensor), done, count)
         kind = spec.get("converter_kind", "granite-h")
+        conversion_output = temporary
+        if precision == "q4_k_m":
+            handle, intermediate = tempfile.mkstemp(
+                prefix=".fp16-", dir=temporary.parent)
+            os.close(handle)
+            intermediate = Path(intermediate)
+            conversion_output = intermediate
         if kind == "granite-h":
-            converter.convert(source_dir, temporary, 64, precision,
+            converter.convert(source_dir, conversion_output, 64, precision,
                               spec["converter_model"], provider=provider, progress=progress)
         elif kind in ("deepseek-v2", "kanana"):
-            converter.convert(source_dir, temporary, 64, precision,
+            converter.convert(source_dir, conversion_output, 64, precision,
                               provider=provider, progress=progress)
         elif kind == "qwen":
-            converter.PRECISION = precision
-            converter.convert(source_dir, temporary, 64 * 1024 * 1024,
+            converter.PRECISION = "fp16" if precision == "q4_k_m" else precision
+            converter.convert(source_dir, conversion_output, 64 * 1024 * 1024,
                               provider=provider, progress=progress)
+        elif kind == "granite":
+            converter.base.EXPECTED_CONFIG.update(
+                converter.SIZES[spec["converter_size"]])
+            converter.base.PRECISION = (
+                "fp16" if precision == "q4_k_m" else precision)
+            converter.base.convert(
+                source_dir, conversion_output, 64 * 1024 * 1024,
+                provider=provider, progress=progress)
         elif kind == "rwkv7":
             converter.convert(
-                source_dir, temporary, 64, precision,
+                source_dir, conversion_output, 64, precision,
                 spec["files"]["model.safetensors"],
                 provider=provider, progress=progress,
             )
         else:
             raise ValueError("unsupported sharded converter kind: %s" % kind)
+        if intermediate is not None:
+            _run_quantizer(quantizer, intermediate, temporary)
         os.chmod(temporary, 0o600)
         with temporary.open("rb") as completed:
             os.fsync(completed.fileno())
         os.replace(temporary, output)
     finally:
+        if intermediate is not None and intermediate.exists():
+            intermediate.unlink()
         if temporary.exists():
             temporary.unlink()
-    model_dir = prefix / "models" / name
+    model_dir = prefix / "models" / asset_model
     model_dir.mkdir(parents=True, exist_ok=True)
     for relative in spec["runtime_files"]:
         source = source_dir / relative
@@ -584,6 +685,12 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16"):
         )
         if tokenizer_size != tokenizer_output.stat().st_size:
             raise ValueError("RWKV tokenizer converter reported the wrong size")
+    if spec.get("vocabulary"):
+        vocabulary = prefix / spec["output_dir"] / "qwen_vocab_aot.bin"
+        _stream_convert(
+            lambda output, **_: _run_vocab_converter(
+                source_dir / "tokenizer.json", output),
+            vocabulary)
     _atomic_json({
         "repo_id": spec["repo_id"], "revision": spec["revision"],
         "license": spec["license"], "license_accepted": True,
@@ -673,6 +780,25 @@ def qwen35_run_memory(spec, precision):
     return spec["sizes"][precision] + QWEN35_RUN_RESERVE
 
 
+def dense_sharded_work(spec, model, precisions, prefix, force=False):
+    """Files and peak disk space for a sharded model installed into the engine's bin layout."""
+    needed = 0
+    files = []
+    manifest = Path(prefix) / "models" / spec.get("asset_model", model) / "aot-manifest.json"
+    for precision in dict.fromkeys(precisions):
+        output = Path(prefix) / spec["output_dir"] / precision / spec["weights_file"]
+        files.append(output)
+        vocabulary = Path(prefix) / spec["output_dir"] / "qwen_vocab_aot.bin"
+        complete = (output.is_file() and manifest.is_file()
+                    and (not spec.get("vocabulary") or vocabulary.is_file()))
+        if force or not complete:
+            if precision == "q4_k_m":
+                needed += spec["sizes"]["fp16"] + spec["sizes"]["q4_k_m"]
+            else:
+                needed += spec["sizes"][precision]
+    return files, needed + (DISK_MARGIN if needed else 0)
+
+
 def preflight(model, precisions, prefix, force=False):
     """What this machine can take, before anything is downloaded.
 
@@ -687,6 +813,30 @@ def preflight(model, precisions, prefix, force=False):
     result = {"disk": {"free": free, "needed": None, "ok": True, "path": str(prefix)},
               "memory": {"physical": physical, "runs": {}}, "problems": [], "warnings": []}
     if model not in QWEN35_MODELS:
+        spec = SHARDED_MODELS.get(model)
+        if not spec or "output_dir" not in spec:
+            return result
+        precisions = tuple(dict.fromkeys(precisions or (
+            ("q4_k_m",) if model == "granite-4.2-30b-512k-q4_k_m"
+            else ("fp16",))))
+        _files, needed = dense_sharded_work(spec, model, precisions, prefix, force)
+        result["disk"].update(needed=needed, ok=free >= needed)
+        if not result["disk"]["ok"]:
+            result["problems"].append(
+                "this install needs about %s of free disk under %s and %s is available" %
+                (gib(needed), prefix, gib(free)))
+        for precision in precisions:
+            reserve = spec["run_reserve"]
+            if isinstance(reserve, dict):
+                reserve = reserve[precision]
+            run = spec["sizes"][precision] + reserve
+            fits = physical == 0 or run <= physical
+            result["memory"]["runs"][precision] = {"needed": run, "ok": fits}
+            if not fits:
+                result["warnings"].append(
+                    "%s needs about %s of memory to run (weights and the active engine "
+                    "cache) and this Mac has %s: it can be installed but not run here" %
+                    (precision, gib(run), gib(physical)))
         return result
     spec = QWEN35_MODELS[model]
     precisions = tuple(dict.fromkeys(precisions or ("fp16",)))
@@ -902,11 +1052,19 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.progress_json:
         EVENTS = lambda fields: print(json.dumps(fields), flush=True)
-    precisions = args.precision or ["fp16"]
+    precisions = args.precision or (
+        ["q4_k_m"] if args.model == "granite-4.2-30b-512k-q4_k_m"
+        else ["fp16"])
     if args.model not in QWEN35_MODELS and len(precisions) > 1:
-        parser.error("only the Qwen3.5-architecture models take several --precision values")
-    if args.model not in QWEN35_MODELS and "q4_k_m" in precisions:
-        parser.error("%s has no Q4_K_M installer; use moirae_quantize on its FP16 file" % args.model)
+        parser.error("%s takes one --precision value per install" % args.model)
+    selected_spec = (MODELS.get(args.model) or SHARDED_MODELS.get(args.model)
+                     or QWEN35_MODELS.get(args.model))
+    if (selected_spec is not None and args.model not in QWEN35_MODELS
+            and any(p not in selected_spec.get("precisions", ("fp16", "q8_0"))
+                    for p in precisions)):
+        parser.error("%s comes in %s" % (
+            args.model, ", ".join(selected_spec.get(
+                "precisions", ("fp16", "q8_0")))))
     if args.model in QWEN35_MODELS and any(p not in QWEN35_PRECISIONS for p in precisions):
         parser.error("%s comes in %s" % (args.model, ", ".join(QWEN35_PRECISIONS)))
     selected = MODELS if args.model == "all" else {
@@ -938,7 +1096,8 @@ def main(argv=None):
             elif name in QWEN35_MODELS:
                 install_qwen35(name, args.prefix, accepted, precisions, args.quantizer, args.force)
             else:
-                install_sharded(name, args.prefix, accepted, precisions[0])
+                install_sharded(name, args.prefix, accepted, precisions[0],
+                                args.quantizer, args.force)
     except (OSError, RuntimeError, ValueError) as exc:
         _event(event="error", message=str(exc))
         parser.exit(1, "aot-install: %s\n" % exc)

@@ -264,6 +264,8 @@ def _render_models(state, width, height):
                 sizes["fp16"] / 1024 ** 3, sizes["q4_k_m"] / 1024 ** 3, sizes["vision"] / 1024 ** 3), width), "dim"))
             if not item.get("quantizer"):
                 lines.append((" Q4_K_M needs moirae_quantize (make moirae_quantize in moirae)", "warn"))
+        elif "q4_k_m" in item["precisions"] and not item.get("quantizer"):
+            lines.append((" Q4_K_M needs moirae_quantize (make moirae_quantize in moirae)", "warn"))
     return _footer(state, width, height, lines, " up/down select  i install  k cancel  g refresh  q back")
 
 
@@ -638,9 +640,11 @@ def _install_selected(state, screen):
             if precisions is None:
                 return
         elif item["kind"] == "sharded":
-            answer = _prompt(screen, "precision: fp16 or q8_0 [fp16]:") or "fp16"
-            if answer not in ("fp16", "q8_0"):
-                state.message = "! precision is fp16 or q8_0"
+            answer = _prompt(
+                screen, "precision: %s [%s]:" %
+                (", ".join(item["precisions"]), item["precisions"][0])) or item["precisions"][0]
+            if answer not in item["precisions"]:
+                state.message = "! precision is %s" % ", ".join(item["precisions"])
                 return
             precisions = [answer]
         check = api.install_preflight(entry["name"], item["name"], precisions, False, state.home)

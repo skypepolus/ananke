@@ -14,8 +14,9 @@ struct ModelsTab: View {
                 Spacer()
                 Button { model.loadModels() } label: { Label("Reload", systemImage: "arrow.clockwise") }
             }
-            Text("Weights are streamed from Hugging Face and converted as they arrive, so the 52 GiB checkpoint of a " +
-                 "27B model is never stored. They are written into \(installation.path).")
+            Text("Models are installed from Hugging Face into \(installation.path). Large sharded checkpoints are " +
+                 "converted from range reads without keeping a full local source copy; each row shows that model's " +
+                 "download size.")
                 .font(.callout).foregroundStyle(.secondary)
             if model.installing || model.installState != nil { progress }
             if !model.modelsError.isEmpty {
@@ -81,12 +82,19 @@ struct InstallSheet: View {
     @State private var companions: Set<String> = []
 
     private var choosesPrecision: Bool { entry.kind == "qwen35" }
+    private var missingGraniteQuantizer: Bool {
+        entry.name == "granite-4.2-30b-512k-q4_k_m" &&
+        entry.quantizer == false
+    }
 
     private var precisions: [String] {
         choosesPrecision ? [fp16 ? "fp16" : nil, q4 ? "q4_k_m" : nil].compactMap { $0 } : []
     }
 
     private var diskBytes: Int64 {
+        if entry.name == "granite-4.2-30b-512k-q4_k_m" {
+            return (entry.sizes["fp16"] ?? 0) + (entry.sizes["q4_k_m"] ?? 0)
+        }
         guard choosesPrecision else { return entry.downloadBytes }
         var total = entry.sizes["vision"] ?? 0
         if fp16 || q4 { total += (entry.sizes["fp16"] ?? 0) }          // Q4_K_M is made from the FP16 file
@@ -113,6 +121,12 @@ struct InstallSheet: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            }
+            if missingGraniteQuantizer {
+                Label("Granite 4.2 30B Extended needs moirae_quantize: run "
+                      + "`make moirae_quantize` in moirae.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
             }
             if entry.downloadBytes > 0 {
                 Text("The download is about \(formatBytes(entry.downloadBytes)) and takes as long as the connection needs; " +
@@ -160,7 +174,9 @@ struct InstallSheet: View {
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!accepted || (choosesPrecision && precisions.isEmpty) || !(check?.problems.isEmpty ?? true))
+                .disabled(!accepted || missingGraniteQuantizer ||
+                          (choosesPrecision && precisions.isEmpty) ||
+                          !(check?.problems.isEmpty ?? true))
             }
         }
         .padding().frame(width: 600)

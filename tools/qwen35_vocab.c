@@ -9,6 +9,7 @@
 
 #include "json.h"
 #include "qwen35_tokenizer_static.inc"
+#include "granite42_tokenizer_static.inc"
 
 enum { PAGE_SIZE_BYTES = 16384, VOCAB_HEADER_SIZE = 64 };
 #define EMPTY UINT32_MAX
@@ -253,6 +254,98 @@ typedef struct {
     uint32_t id;
 } DynamicToken;
 
+typedef struct {
+    const unsigned char *stages;
+    size_t stages_size;
+    const unsigned char *program;
+    size_t program_size;
+    const unsigned char *ranges;
+    size_t ranges_size;
+    const unsigned char *decomposition;
+    size_t decomposition_size;
+    const unsigned char *sequence;
+    size_t sequence_size;
+    const unsigned char *classes;
+    size_t classes_size;
+    const unsigned char *compose;
+    size_t compose_size;
+    uint32_t flags;
+    uint32_t stage_count;
+    uint32_t decomposition_count;
+    uint32_t class_count;
+    uint32_t compose_count;
+} TokenizerTables;
+
+static const TokenizerTables QWEN35_TOKENIZER = {
+    .stages = qwen35_tokenizer_stages,
+    .stages_size = sizeof(qwen35_tokenizer_stages),
+    .program = qwen35_tokenizer_program,
+    .program_size = sizeof(qwen35_tokenizer_program),
+    .ranges = qwen35_tokenizer_ranges,
+    .ranges_size = sizeof(qwen35_tokenizer_ranges),
+    .decomposition = qwen35_tokenizer_decomp,
+    .decomposition_size = sizeof(qwen35_tokenizer_decomp),
+    .sequence = qwen35_tokenizer_sequence,
+    .sequence_size = sizeof(qwen35_tokenizer_sequence),
+    .classes = qwen35_tokenizer_classes,
+    .classes_size = sizeof(qwen35_tokenizer_classes),
+    .compose = qwen35_tokenizer_compose,
+    .compose_size = sizeof(qwen35_tokenizer_compose),
+    .flags = qwen35_tokenizer_flags,
+    .stage_count = 1,
+    .decomposition_count = qwen35_tokenizer_decomp_count,
+    .class_count = qwen35_tokenizer_class_count,
+    .compose_count = qwen35_tokenizer_compose_count,
+};
+
+static const TokenizerTables GRANITE42_TOKENIZER = {
+    .stages = granite42_tokenizer_stages,
+    .stages_size = sizeof(granite42_tokenizer_stages),
+    .program = granite42_tokenizer_program,
+    .program_size = sizeof(granite42_tokenizer_program),
+    .ranges = granite42_tokenizer_ranges,
+    .ranges_size = sizeof(granite42_tokenizer_ranges),
+    .flags = granite42_tokenizer_flags,
+    .stage_count = granite42_tokenizer_stage_count,
+};
+
+static int string_field(const JVal *object, const char *name, const char *value) {
+    const JVal *field = json_get(object, name);
+    return field && field->type == J_STR && !strcmp(field->str, value);
+}
+
+static int bool_field(const JVal *object, const char *name, int value) {
+    const JVal *field = json_get(object, name);
+    return field && field->type == J_BOOL && field->boolean == value;
+}
+
+static int null_field(const JVal *object, const char *name) {
+    const JVal *field = json_get(object, name);
+    return field && field->type == J_NULL;
+}
+
+static const TokenizerTables *tokenizer_tables(const JVal *root, const JVal *model) {
+    const JVal *normalizer = json_get(root, "normalizer");
+    const JVal *pre = json_get(root, "pre_tokenizer");
+    if (normalizer && normalizer->type == J_OBJ &&
+        string_field(normalizer, "type", "NFC")) return &QWEN35_TOKENIZER;
+    if (normalizer && normalizer->type == J_NULL && pre && pre->type == J_OBJ &&
+        string_field(pre, "type", "ByteLevel") &&
+        bool_field(pre, "add_prefix_space", 0) &&
+        bool_field(pre, "trim_offsets", 1) &&
+        bool_field(pre, "use_regex", 1) &&
+        string_field(model, "type", "BPE") &&
+        null_field(model, "dropout") && null_field(model, "unk_token") &&
+        string_field(model, "continuing_subword_prefix", "") &&
+        string_field(model, "end_of_word_suffix", "") &&
+        bool_field(model, "fuse_unk", 0) &&
+        bool_field(model, "byte_fallback", 0) &&
+        bool_field(model, "ignore_merges", 0)) {
+        return &GRANITE42_TOKENIZER;
+    }
+    return NULL;
+}
+
 static int collect_added(const JVal *root, DynamicToken **added, size_t *count) {
     const JVal *items = json_get(root, "added_tokens");
     if (!items || items->type != J_ARR) return 0;
@@ -358,8 +451,8 @@ static int merge_bytes(const JVal *model, VocabHash *hash, size_t hash_size,
     if (!*table) return errorf(error, error_size, "%s", "out of memory building BPE merges");
     for (size_t i = 0; i < slots * 4; i++) (*table)[i] = EMPTY;
     for (size_t i = 0; i < merges->count; i++) {
-        const char *left, *right, *text;
-        char *joined;
+        const char *left, *right, *text = "";
+        char *joined = NULL;
         uint32_t a, b, result;
         size_t left_n;
         if (merges->items[i]->type == J_STR) {
@@ -373,6 +466,13 @@ static int merge_bytes(const JVal *model, VocabHash *hash, size_t hash_size,
             joined[left_n] = '\0';
             left = joined;
             right = space + 1;
+        } else if (merges->items[i]->type == J_ARR &&
+                   merges->items[i]->count == 2 &&
+                   merges->items[i]->items[0]->type == J_STR &&
+                   merges->items[i]->items[1]->type == J_STR) {
+            left = merges->items[i]->items[0]->str;
+            right = merges->items[i]->items[1]->str;
+            text = left;
         } else return errorf(error, error_size, "%s", "unsupported BPE merge representation");
         a = hash_get(hash, hash_size, left);
         b = hash_get(hash, hash_size, right);
@@ -416,6 +516,7 @@ int qwen35_convert_vocabulary(const char *tokenizer_path, const char *output,
     char *json = read_all(tokenizer_path, &json_size, error, error_size);
     JVal *root = NULL;
     const JVal *model = NULL, *vocab = NULL;
+    const TokenizerTables *tables = NULL;
     VocabHash *hash = NULL;
     DynamicToken *added = NULL;
     size_t added_count = 0;
@@ -430,19 +531,19 @@ int qwen35_convert_vocabulary(const char *tokenizer_path, const char *output,
         !(model = json_get(root, "model")) || model->type != J_OBJ ||
         !(vocab = json_get(model, "vocab")) || vocab->type != J_OBJ)
         goto invalid;
-    const JVal *normalizer = json_get(root, "normalizer");
-    const JVal *model_type = json_get(model, "type");
-    if (!normalizer || normalizer->type != J_OBJ || !json_get(normalizer, "type") ||
-        strcmp(json_get(normalizer, "type")->str, "NFC") ||
-        !model_type || model_type->type != J_STR || strcmp(model_type->str, "BPE")) {
-        errorf(error, error_size, "%s", "only the pinned Qwen NFC/BPE tokenizer is supported");
+    tables = tokenizer_tables(root, model);
+    if (!tables) {
+        errorf(error, error_size, "%s",
+               "only the pinned Qwen NFC/BPE or Granite 4.2 ByteLevel/BPE tokenizer is supported");
         goto done;
     }
     hash = hash_create(vocab, &hash_size, error, error_size);
     if (!hash || collect_added(root, &added, &added_count) ||
         merge_bytes(model, hash, hash_size, &slot_count, &merges, error, error_size)) goto done;
-    for (size_t i = 0; i < vocab->count; i++)
+    for (size_t i = 0; i < vocab->count; i++) {
+        if (is_added_control(root, vocab->keys[i])) continue;
         if (vocab->items[i]->num + 1 > vocabulary_size) vocabulary_size = (size_t)vocab->items[i]->num + 1;
+    }
     for (size_t i = 0; i < added_count; i++)
         if ((size_t)added[i].id + 1 > vocabulary_size) vocabulary_size = (size_t)added[i].id + 1;
     by_id = calloc(vocabulary_size, sizeof *by_id);
@@ -487,28 +588,28 @@ int qwen35_convert_vocabulary(const char *tokenizer_path, const char *output,
         if (by_id_size[id]) memcpy(pool + at, by_id[id], by_id_size[id]);
         at += by_id_size[id] + 1;
     }
-    tokenizer_size = 64 + sizeof(qwen35_tokenizer_stages) + sizeof(qwen35_tokenizer_program) +
-                     sizeof(qwen35_tokenizer_ranges) + slot_count * 16 + 256 * 4 +
-                     sizeof(qwen35_tokenizer_decomp) + sizeof(qwen35_tokenizer_sequence) +
-                     sizeof(qwen35_tokenizer_classes) + sizeof(qwen35_tokenizer_compose);
+    tokenizer_size = 64 + tables->stages_size + tables->program_size +
+                     tables->ranges_size + slot_count * 16 + 256 * 4 +
+                     tables->decomposition_size + tables->sequence_size +
+                     tables->classes_size + tables->compose_size;
     tokenizer_data = calloc(tokenizer_size, 1);
     if (!tokenizer_data) goto memory;
     uint32_t position = 64;
     uint32_t positions[9];
-    positions[0] = position; memcpy(tokenizer_data + position, qwen35_tokenizer_stages, sizeof(qwen35_tokenizer_stages)); position += sizeof(qwen35_tokenizer_stages);
-    positions[1] = position; memcpy(tokenizer_data + position, qwen35_tokenizer_program, sizeof(qwen35_tokenizer_program)); position += sizeof(qwen35_tokenizer_program);
-    positions[2] = position; memcpy(tokenizer_data + position, qwen35_tokenizer_ranges, sizeof(qwen35_tokenizer_ranges)); position += sizeof(qwen35_tokenizer_ranges);
+    positions[0] = position; memcpy(tokenizer_data + position, tables->stages, tables->stages_size); position += (uint32_t)tables->stages_size;
+    positions[1] = position; memcpy(tokenizer_data + position, tables->program, tables->program_size); position += (uint32_t)tables->program_size;
+    positions[2] = position; memcpy(tokenizer_data + position, tables->ranges, tables->ranges_size); position += (uint32_t)tables->ranges_size;
     positions[3] = position; for (size_t i = 0; i < slot_count * 4; i++) put32(tokenizer_data + position + i * 4, merges[i]); position += (uint32_t)(slot_count * 16);
     positions[4] = position; for (size_t i = 0; i < 256; i++) put32(tokenizer_data + position + i * 4, byte_ids[i]); position += 256 * 4;
-    positions[5] = position; memcpy(tokenizer_data + position, qwen35_tokenizer_decomp, sizeof(qwen35_tokenizer_decomp)); position += sizeof(qwen35_tokenizer_decomp);
-    positions[6] = position; memcpy(tokenizer_data + position, qwen35_tokenizer_sequence, sizeof(qwen35_tokenizer_sequence)); position += sizeof(qwen35_tokenizer_sequence);
-    positions[7] = position; memcpy(tokenizer_data + position, qwen35_tokenizer_classes, sizeof(qwen35_tokenizer_classes)); position += sizeof(qwen35_tokenizer_classes);
-    positions[8] = position; memcpy(tokenizer_data + position, qwen35_tokenizer_compose, sizeof(qwen35_tokenizer_compose));
+    positions[5] = position; if (tables->decomposition_size) memcpy(tokenizer_data + position, tables->decomposition, tables->decomposition_size); position += (uint32_t)tables->decomposition_size;
+    positions[6] = position; if (tables->sequence_size) memcpy(tokenizer_data + position, tables->sequence, tables->sequence_size); position += (uint32_t)tables->sequence_size;
+    positions[7] = position; if (tables->classes_size) memcpy(tokenizer_data + position, tables->classes, tables->classes_size); position += (uint32_t)tables->classes_size;
+    positions[8] = position; if (tables->compose_size) memcpy(tokenizer_data + position, tables->compose, tables->compose_size);
     memcpy(tokenizer_data, "AOTB", 4);
-    uint32_t header[] = {qwen35_tokenizer_flags, 1, (uint32_t)slot_count,
+    uint32_t header[] = {tables->flags, tables->stage_count, (uint32_t)slot_count,
         positions[0], positions[1], positions[2], positions[3], positions[4], positions[5],
-        qwen35_tokenizer_decomp_count, positions[6], positions[7], qwen35_tokenizer_class_count,
-        positions[8], qwen35_tokenizer_compose_count};
+        tables->decomposition_count, positions[6], positions[7], tables->class_count,
+        positions[8], tables->compose_count};
     for (size_t i = 0; i < sizeof(header) / sizeof(header[0]); i++) put32(tokenizer_data + 4 + i * 4, header[i]);
     off_offsets = VOCAB_HEADER_SIZE;
     off_pool = align64(off_offsets + vocabulary_size * 4, 256);
@@ -540,7 +641,7 @@ invalid:
     errorf(error, error_size, "invalid tokenizer JSON in %s", tokenizer_path);
     goto done;
 memory:
-    errorf(error, error_size, "%s", "out of memory converting Qwen vocabulary");
+    errorf(error, error_size, "%s", "out of memory converting vocabulary");
 done:
     if (result) unlink(output);
     for (size_t i = 0; i < vocabulary_size; i++) free(by_id ? by_id[i] : NULL);

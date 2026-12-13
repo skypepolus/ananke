@@ -237,13 +237,15 @@ struct Backend {
                                         from: try await run(["models", name, "--json"]))
     }
 
-    /// Starts `install ... --json`, through the native admin for Qwen3.8/MiniLM and through Python otherwise.
+    /// Starts `install ... --json`, through the native admin for supported native models and Python otherwise.
     /// Interrupting the process cancels the installer and lets it remove partial files.
     func install(_ arguments: [String], onState: @escaping @Sendable (InstallState) -> Void,
                  finish: @escaping @Sendable (Int32, String) -> Void) throws -> Process {
         let process = Process()
         let native = arguments.count > 1 && admin != nil &&
-            (arguments[1] == "qwen3.8-27b" || arguments[1] == "all-MiniLM-L6-v2")
+            (arguments[1] == "qwen3.8-27b" ||
+             arguments[1] == "granite-4.2-30b-512k-q4_k_m" ||
+             arguments[1] == "all-MiniLM-L6-v2")
         if native, let admin {
             process.executableURL = URL(fileURLWithPath: admin)
             process.arguments = ["install"] + arguments + ["--json"]

@@ -11,8 +11,12 @@ from pathlib import Path
 
 
 PROGRAM = Path(__file__).resolve().parents[1] / "build" / "ananke-aot-install"
+ADMIN = PROGRAM.with_name("ananke-admin")
 MINILM_DRIVER = PROGRAM.with_name("minilm-native-test")
 QWEN_REVISION = "37561816e66b5b9153b1b64c10968c18c1e6f4a0"
+GRANITE_MODEL = "granite-4.2-30b-512k-q4_k_m"
+GRANITE_ASSET = "granite-4.2-30b"
+GRANITE_REVISION = "9e668ce1c538387ef24d3644e9b0606647762636"
 
 
 class NativeQwenInstallTests(unittest.TestCase):
@@ -54,6 +58,30 @@ class NativeQwenInstallTests(unittest.TestCase):
             "source_sha256": hashes, "installed": installed,
         }))
 
+    def write_granite_metadata(self, directory):
+        model = Path(directory) / "models" / GRANITE_ASSET
+        model.mkdir(parents=True, exist_ok=True)
+        hashes = {}
+        for name in ("config.json", "tokenizer.json"):
+            (model / name).write_text("{}")
+            hashes[name] = hashlib.sha256((model / name).read_bytes()).hexdigest()
+        family = Path(directory) / "bin" / "granite-4.2" / "30b"
+        q4 = family / "q4_k_m" / "qwen_weights_aot.bin"
+        vocabulary = family / "qwen_vocab_aot.bin"
+        q4.parent.mkdir(parents=True, exist_ok=True)
+        vocabulary.parent.mkdir(parents=True, exist_ok=True)
+        self.write_asset(q4)
+        self.write_asset(vocabulary)
+        (model / "aot-manifest.json").write_text(json.dumps({
+            "repo_id": "ibm-granite/granite-4.2-30b",
+            "revision": GRANITE_REVISION, "license": "apache-2.0",
+            "license_accepted": True, "precision": "q4_k_m",
+            "source_sha256": hashes,
+            "aot_sha256": hashlib.sha256(q4.read_bytes()).hexdigest(),
+            "vocabulary_sha256":
+                hashlib.sha256(vocabulary.read_bytes()).hexdigest(),
+        }))
+
     def test_a_license_must_be_accepted_before_network_access(self):
         with tempfile.TemporaryDirectory() as directory:
             result = self.run_installer(
@@ -81,6 +109,64 @@ class NativeQwenInstallTests(unittest.TestCase):
         events = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual([event["event"] for event in events], ["phase", "done"])
         self.assertEqual(events[0]["phase"], "finish")
+
+    def test_granite_extended_q4_install_is_native_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.write_granite_metadata(directory)
+            result = self.run_installer(
+                GRANITE_MODEL, "--prefix", directory,
+                "--accept-license", "apache-2.0",
+                "--precision", "q4_k_m", "--progress-json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([event["event"] for event in events], ["phase", "done"])
+        self.assertEqual(events[0]["phase"], "finish")
+        self.assertIn("already installed", events[0]["message"])
+
+    def test_admin_installs_granite_through_the_native_installer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            moirae, moirai = root / ".moirae", root / ".moirai"
+            self.write_granite_metadata(moirae)
+            installed = moirai / "bin" / "ananke-aot-install"
+            installed.parent.mkdir(parents=True)
+            installed.write_bytes(PROGRAM.read_bytes())
+            installed.chmod(0o755)
+            result = subprocess.run([
+                str(ADMIN), "install", "default", GRANITE_MODEL,
+                "--accept-license", "apache-2.0", "--json",
+            ], env=dict(os.environ, MYTH_OF_ER_HOME=directory),
+               text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertTrue(events[-1]["finished"])
+        self.assertEqual(events[-1]["error"], "")
+
+    def test_granite_native_install_rejects_other_precisions_before_network(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_installer(
+                GRANITE_MODEL, "--progress-json", "--prefix", directory,
+                "--accept-license", "apache-2.0",
+                "--precision", "fp16")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "comes in q4_k_m",
+            json.loads(result.stdout.splitlines()[-1])["message"])
+
+    def test_corrupt_granite_q4_is_not_treated_as_installed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.write_granite_metadata(directory)
+            q4 = (Path(directory) / "bin" / "granite-4.2" / "30b" /
+                  "q4_k_m" / "qwen_weights_aot.bin")
+            q4.write_bytes(q4.read_bytes()[:-1] + b"y")
+            result = self.run_installer(
+                GRANITE_MODEL, "--progress-json", "--prefix", directory,
+                "--accept-license", "apache-2.0",
+                "--quantizer", str(Path(directory) / "missing"))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            "needs moirae_quantize",
+            json.loads(result.stdout.splitlines()[-1])["message"])
 
     def test_a_missing_quantizer_is_refused_before_network_access(self):
         with tempfile.TemporaryDirectory() as directory:

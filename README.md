@@ -36,11 +36,14 @@ The Python-free `ananke-tui` is
 currently a separate view that lists registered sandboxes and routes supported
 operations by name; see
 [`docs/DASHBOARD.md`](docs/DASHBOARD.md) for its exact limits.
-Qwen3.8 and all-MiniLM-L6-v2 can be installed by `ananke-aot-install` without
+Qwen3.8, the Granite 4.2 30B 512K Q4 profile, and all-MiniLM-L6-v2 can be
+installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
 vocabulary AOT files, and invokes native `moirae_quantize`. For MiniLM it
 downloads the complete pinned checkpoint and converts it to `MINILM01` FP32
-in C. The Swift window and native TUI use `ananke-admin` to list
+in C. Granite uses the same C Safetensors range reader and tokenizer converter
+to create a temporary FP16 AOT, then invokes native `moirae_quantize`.
+The Swift window and native TUI use `ananke-admin` to list
 these supported models, run preflight checks, stream JSON progress, and cancel
 the install process group.
 Other model families retain the Python catalog/installer fallback. The installed
@@ -73,10 +76,21 @@ python3 tools/aot_install.py mamba-codestral-7b \
   --accept-license apache-2.0
 ```
 
+Granite 4.2 30B is also streamed into the engine's shared AOT layout. Q4_K_M is
+converted from a temporary FP16 AOT by `moirae_quantize` and can be used by both
+the ordinary and 512K managed-context profiles without duplicating weights.
+The installed native dashboard uses:
+
+```bash
+~/.moirai/bin/ananke-aot-install granite-4.2-30b-512k-q4_k_m \
+  --prefix ~/.moirae --precision q4_k_m \
+  --accept-license apache-2.0
+```
+
 Use `--precision` values supported by the selected converter and provide the
 model's SPDX license with `--accept-license apache-2.0`. The target currently
-supports pinned `mamba-codestral-7b` and `granite-4.0-h-small` sharded
-checkpoints, plus DeepSeek-V2-Lite, Kanana-2 30B, and
+supports pinned `mamba-codestral-7b`, `granite-4.0-h-small`, and Granite 4.2
+30B sharded checkpoints, plus DeepSeek-V2-Lite, Kanana-2 30B, and
 DeepSeek-R1-Distill-Qwen-32B through their native converter contracts, and
 `rwkv7-1.5b-20260805` through its dedicated `RWKVAOT7` weight and `RWKT`
 tokenizer contracts. Custom

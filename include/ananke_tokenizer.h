@@ -8,15 +8,15 @@
 
 /*
  * The text limit a model build should allow, in bytes: about four bytes of text for each token of
- * its context window (MOIRAE_CONTEXT_LIMIT), from 16 KB to 1 MB, so a prompt that fits the context
+ * its context window (MOIRAE_CONTEXT_LIMIT), from 16 KB to 4 MB, so a prompt that fits the context
  * window fits one call. The library itself has no fixed limit: it takes what its working buffer
  * holds. Define ANANKE_BPE_MAX_TEXT yourself to override.
  */
 #ifndef ANANKE_BPE_MAX_TEXT
 #ifdef MOIRAE_CONTEXT_LIMIT
 #define ANANKE_BPE_MAX_TEXT \
-    ((int)(4 * (MOIRAE_CONTEXT_LIMIT) < 16384 ? 16384 : 4 * (MOIRAE_CONTEXT_LIMIT) > 1048576 \
-           ? 1048576 : 4 * (MOIRAE_CONTEXT_LIMIT)))
+    ((int)(4 * (MOIRAE_CONTEXT_LIMIT) < 16384 ? 16384 : 4 * (MOIRAE_CONTEXT_LIMIT) > 4194304 \
+           ? 4194304 : 4 * (MOIRAE_CONTEXT_LIMIT)))
 #else
 #define ANANKE_BPE_MAX_TEXT 16384
 #endif

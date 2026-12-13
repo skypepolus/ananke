@@ -62,10 +62,21 @@ def catalog(moirae_root, moirai_root=None):
                                       if (family / p / installer.QWEN35_WEIGHTS).is_file()]
                 entry["quantizer"] = installer.find_quantizer(root) is not None
             else:
-                entry["precisions"] = ["fp16", "q8_0"] if kind == "sharded" else ["fp32"]
+                entry["precisions"] = list(spec.get(
+                    "precisions", ("fp16", "q8_0") if kind == "sharded" else ("fp32",)))
                 if kind == "sharded":
-                    entry["installed"] = [p for p in entry["precisions"]
-                                          if (root / "weights" / (name + "-" + p + ".aot")).is_file()]
+                    if spec.get("output_dir"):
+                        entry["sizes"] = dict(spec["sizes"], download=spec["download_bytes"])
+                        entry["quantizer"] = installer.find_quantizer(root) is not None
+                        entry["installed"] = [
+                            p for p in entry["precisions"]
+                            if (root / spec["output_dir"] / p /
+                                spec["weights_file"]).is_file()
+                        ]
+                    else:
+                        entry["installed"] = [p for p in entry["precisions"]
+                                              if (root / "weights" /
+                                                  (name + "-" + p + ".aot")).is_file()]
                 manifest = root / "models" / name / "aot-manifest.json"
                 if manifest.is_file() and not entry["installed"]:
                     try:
@@ -102,8 +113,14 @@ def command(model, prefix, precisions, accept, quantizer=None, force=False, nati
     if accept != license_id:
         raise InstallError("the %s license of %s has not been accepted (it is %s)" % (
             license_id, table[model]["repo_id"], "not given" if not accept else "for %s" % accept))
-    if native_installer is not None and model not in ("qwen3.8-27b", "all-MiniLM-L6-v2"):
-        raise InstallError("the native installer supports only qwen3.8-27b and all-MiniLM-L6-v2")
+    native_models = (
+        "qwen3.8-27b", "granite-4.2-30b-512k-q4_k_m",
+        "all-MiniLM-L6-v2",
+    )
+    if native_installer is not None and model not in native_models:
+        raise InstallError(
+            "the native installer supports only Qwen3.8, the Granite 4.2 30B "
+            "512K Q4 profile, and MiniLM")
     if native_installer is not None and (
             not Path(native_installer).is_file() or not os.access(native_installer, os.X_OK)):
         raise InstallError("native installer is not installed: %s" % native_installer)
@@ -232,7 +249,8 @@ def preflight(moirae_root, model, precisions=None, force=False):
     table = {**installer.MODELS, **installer.SHARDED_MODELS, **installer.QWEN35_MODELS}
     if model not in table:
         raise InstallError("unknown model %s" % model)
-    return installer.preflight(model, precisions or ("fp16",), Path(moirae_root), force)
+    default = ("q4_k_m",) if model == "granite-4.2-30b-512k-q4_k_m" else ("fp16",)
+    return installer.preflight(model, precisions or default, Path(moirae_root), force)
 
 
 def start(model, prefix, precisions, accept, quantizer=None, force=False, native_installer=None):

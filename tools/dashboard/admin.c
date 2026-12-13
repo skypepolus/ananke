@@ -920,8 +920,15 @@ static int admin_gateway_models_json(const AdminPaths *paths) {
     }
     cursor = strchr(cursor, ':');
     cursor = cursor ? admin_skip_space(cursor + 1) : NULL;
-    if (!cursor || *cursor != '{') goto done;
+    if (!cursor || *cursor != '{') {
+        admin_error("model discovery returned an invalid models object");
+        goto done;
+    }
     end = admin_json_value_end(cursor);
+    if (*end == '\0') {
+        admin_error("model discovery returned an incomplete models object");
+        goto done;
+    }
     admin_buffer_string(&output, "{\"default\":");
     admin_buffer_json_string(&output, default_model ? default_model : "");
     admin_buffer_string(&output, ",\"models\":[");
@@ -929,15 +936,27 @@ static int admin_gateway_models_json(const AdminPaths *paths) {
     bool comma = false;
     while (cursor < end && *cursor != '}') {
         const char *key_end = admin_json_string_end(cursor);
-        if (key_end == cursor) goto done;
+        if (key_end == cursor) {
+            admin_error("model discovery returned an invalid model name near byte %zu",
+                        (size_t)(cursor - discovery));
+            goto done;
+        }
         if (comma) admin_buffer_add(&output, ",", 1);
         admin_buffer_add(&output, cursor, (size_t)(key_end - cursor));
         comma = true;
         cursor = admin_skip_space(key_end);
-        if (*cursor != ':') goto done;
+        if (*cursor != ':') {
+            admin_error("model discovery returned an invalid value for model at byte %zu",
+                        (size_t)(key_end - discovery));
+            goto done;
+        }
         cursor = admin_json_value_end(admin_skip_space(cursor + 1));
         cursor = admin_skip_space(cursor);
-        if (*cursor == ',') ++cursor;
+        if (*cursor == ',') cursor = admin_skip_space(cursor + 1);
+    }
+    if (cursor != end && *cursor != '}') {
+        admin_error("model discovery returned an invalid model list");
+        goto done;
     }
     admin_buffer_string(&output, "]}\n");
     fwrite(output.text, 1, output.length, stdout);
@@ -1267,12 +1286,14 @@ static int admin_install(const AdminPaths *paths, const char *model,
         free(installer);
         return 1;
     }
-    if (strcmp(model, "qwen3.8-27b") && strcmp(model, "all-MiniLM-L6-v2")) {
-        admin_error("the native installer supports only qwen3.8-27b and all-MiniLM-L6-v2");
+    if (strcmp(model, "qwen3.8-27b") && strcmp(model, "all-MiniLM-L6-v2") &&
+        strcmp(model, "granite-4.2-30b-512k-q4_k_m")) {
+        admin_error("the native installer supports qwen3.8-27b, "
+                    "granite-4.2-30b-512k-q4_k_m, and all-MiniLM-L6-v2");
         free(installer);
         return 2;
     }
-    const char *license = !strcmp(model, "qwen3.8-27b") ? "apache-2.0" : "apache-2.0";
+    const char *license = "apache-2.0";
     if (!accept || strcmp(accept, license)) {
         admin_error("the %s license of %s has not been accepted", license, model);
         free(installer);
@@ -1378,17 +1399,25 @@ static int admin_install(const AdminPaths *paths, const char *model,
 }
 
 typedef struct {
-    const char *name, *repo, *revision, *license, *family, *kind;
-    uint64_t download, fp16, q4, vision;
+    const char *name, *repo, *revision, *license, *family, *asset_model, *kind;
+    uint64_t download, fp16, q4, vision, reserve;
 } AdminModelCatalog;
 
 static const AdminModelCatalog ADMIN_MODELS[] = {
     {"qwen3.8-27b", "Qwen/Qwen3.8-27B",
      "37561816e66b5b9153b1b64c10968c18c1e6f4a0", "apache-2.0",
-     "qwen3.8-27b", "qwen35", 55586107015ULL, 53801746432ULL, 16250716160ULL, 925433856ULL},
+     "qwen3.8-27b", "qwen3.8-27b", "qwen35",
+     55586107015ULL, 53801746432ULL, 16250716160ULL, 925433856ULL,
+     5ULL * 1024ULL * 1024ULL * 1024ULL},
     {"all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2",
      "1110a243fdf4706b3f48f1d95db1a4f5529b4d41", "apache-2.0",
-     "all-MiniLM-L6-v2", "small", 0, 0, 0, 0}
+     "all-MiniLM-L6-v2", "all-MiniLM-L6-v2", "small",
+     0, 0, 0, 0, 0},
+    {"granite-4.2-30b-512k-q4_k_m", "ibm-granite/granite-4.2-30b",
+     "9e668ce1c538387ef24d3644e9b0606647762636", "apache-2.0",
+     "granite-4.2/30b", "granite-4.2-30b", "granite42",
+     58553607904ULL, 58554646528ULL, 17717919744ULL, 0,
+     70ULL * 1024ULL * 1024ULL * 1024ULL}
 };
 
 static const AdminModelCatalog *admin_catalog_entry(const char *name) {
@@ -1426,19 +1455,24 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
     admin_buffer_string(output, "[");
     for (size_t i = 0; i < sizeof ADMIN_MODELS / sizeof ADMIN_MODELS[0]; ++i) {
         const AdminModelCatalog *item = &ADMIN_MODELS[i];
-        char *fp16 = admin_format("%s/bin/%s/fp16/qwen3_5_weights_aot.bin",
-                                  paths->moirae, item->family);
-        char *q4 = admin_format("%s/bin/%s/q4_k_m/qwen3_5_weights_aot.bin",
-                                paths->moirae, item->family);
+        const char *weights_name = !strcmp(item->kind, "granite42") ?
+            "qwen_weights_aot.bin" : "qwen3_5_weights_aot.bin";
+        char *fp16 = !strcmp(item->kind, "small") ? NULL :
+            admin_format("%s/bin/%s/fp16/%s",
+                         paths->moirae, item->family, weights_name);
+        char *q4 = !strcmp(item->kind, "small") ? NULL :
+            admin_format("%s/bin/%s/q4_k_m/%s",
+                         paths->moirae, item->family, weights_name);
         char *manifest = admin_format("%s/models/%s/aot-manifest.json",
-                                      paths->moirae, item->name);
+                                      paths->moirae, item->asset_model);
         bool has_fp16 = fp16 && admin_file_exists(fp16);
         bool has_q4 = q4 && admin_file_exists(q4);
         if (i) admin_buffer_string(output, ",");
         admin_buffer_string(output, "{\"name\":");
         admin_json_string(output, item->name);
         admin_buffer_string(output, ",\"kind\":");
-        admin_json_string(output, item->kind);
+        admin_json_string(output,
+            !strcmp(item->kind, "granite42") ? "sharded" : item->kind);
         admin_buffer_string(output, ",\"repo_id\":");
         admin_json_string(output, item->repo);
         admin_buffer_string(output, ",\"revision\":");
@@ -1454,10 +1488,13 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
         if (!strcmp(item->kind, "qwen35")) {
             if (has_fp16) admin_buffer_string(output, "\"fp16\""), first = false;
             if (has_q4) { if (!first) admin_buffer_string(output, ","); admin_buffer_string(output, "\"q4_k_m\""); }
+        } else if (!strcmp(item->kind, "granite42")) {
+            if (has_q4) admin_buffer_string(output, "\"q4_k_m\"");
         } else if (manifest && admin_file_exists(manifest)) admin_buffer_string(output, "\"fp32\"");
         admin_buffer_string(output, "],\"precisions\":[");
         admin_buffer_string(output, !strcmp(item->kind, "qwen35") ?
-                            "\"fp16\",\"q4_k_m\"" : "\"fp32\"");
+                            "\"fp16\",\"q4_k_m\"" :
+                            !strcmp(item->kind, "granite42") ? "\"q4_k_m\"" : "\"fp32\"");
         admin_buffer_string(output, "],\"sizes\":");
         if (!strcmp(item->kind, "qwen35")) {
             char number[64];
@@ -1474,8 +1511,20 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
             snprintf(number, sizeof number, "%llu", (unsigned long long)item->download);
             admin_buffer_string(output, number);
             admin_buffer_string(output, "}");
+        } else if (!strcmp(item->kind, "granite42")) {
+            char number[64];
+            admin_buffer_string(output, "{\"fp16\":");
+            snprintf(number, sizeof number, "%llu", (unsigned long long)item->fp16);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"q4_k_m\":");
+            snprintf(number, sizeof number, "%llu", (unsigned long long)item->q4);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"download\":");
+            snprintf(number, sizeof number, "%llu", (unsigned long long)item->download);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, "}");
         } else admin_buffer_string(output, "{}");
-        if (!strcmp(item->kind, "qwen35")) {
+        if (!strcmp(item->kind, "qwen35") || !strcmp(item->kind, "granite42")) {
             char *quantizer = admin_format("%s/bin/moirae_quantize", paths->moirae);
             char *checkout = admin_format("%s/build/moirae_quantize",
                                           paths->suite_home);
@@ -1485,12 +1534,16 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
                 (configured && admin_executable(configured)) ||
                 (quantizer && admin_executable(quantizer)) ||
                 (checkout && admin_executable(checkout)) ? "true" : "false");
-            char *minilm_manifest = admin_format("%s/models/all-MiniLM-L6-v2/aot-manifest.json",
-                                                paths->moirae);
-            admin_buffer_string(output, ",\"companions\":");
-            admin_buffer_string(output, minilm_manifest && admin_file_exists(minilm_manifest) ? "[]" :
-                "[{\"name\":\"all-MiniLM-L6-v2\",\"why\":\"history search for managed conversations\"}]");
-            free(minilm_manifest);
+            if (!strcmp(item->kind, "qwen35")) {
+                char *minilm_manifest = admin_format(
+                    "%s/models/all-MiniLM-L6-v2/aot-manifest.json", paths->moirae);
+                admin_buffer_string(output, ",\"companions\":");
+                admin_buffer_string(output, minilm_manifest &&
+                    admin_file_exists(minilm_manifest) ? "[]" :
+                    "[{\"name\":\"all-MiniLM-L6-v2\","
+                    "\"why\":\"history search for managed conversations\"}]");
+                free(minilm_manifest);
+            }
             free(quantizer);
             free(checkout);
         }
@@ -1567,13 +1620,45 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
         }
         free(vocabulary);
         free(fp16_path); free(q4_path); free(vision);
+    } else if (!strcmp(entry->kind, "granite42")) {
+        bool q4 = false;
+        if (!precision_count) q4 = true;
+        for (size_t i = 0; i < precision_count; ++i) {
+            if (!strcmp(precisions[i], "q4_k_m")) q4 = true;
+            else {
+                admin_error("%s comes in q4_k_m", model);
+                return 2;
+            }
+        }
+        char *q4_path = admin_format(
+            "%s/bin/%s/q4_k_m/qwen_weights_aot.bin",
+            paths->moirae, entry->family);
+        char *vocabulary = admin_format(
+            "%s/bin/%s/qwen_vocab_aot.bin", paths->moirae, entry->family);
+        bool make_q4 = force ||
+                       (q4 && (!q4_path || !admin_file_exists(q4_path)));
+        bool make_vocab = force || !vocabulary || !admin_file_exists(vocabulary);
+        if (make_q4) needed += entry->fp16 + entry->q4;
+        if (make_q4 || make_vocab) needed += 2ULL * 1024ULL * 1024ULL * 1024ULL;
+        disk_ok = free_bytes >= needed;
+        if (!disk_ok) {
+            char text[512];
+            snprintf(text, sizeof text,
+                     "this install needs about %.1f GiB of free disk under %s "
+                     "and %.1f GiB is available",
+                     (double)needed / (1ULL << 30), paths->moirae,
+                     (double)free_bytes / (1ULL << 30));
+            admin_json_string(&problems, text);
+        }
+        free(q4_path);
+        free(vocabulary);
     }
     char number[64];
     admin_buffer_string(&output, "{\"disk\":{\"free\":");
     snprintf(number, sizeof number, "%llu", (unsigned long long)free_bytes);
     admin_buffer_string(&output, number);
     admin_buffer_string(&output, ",\"needed\":");
-    if (!strcmp(entry->kind, "qwen35")) {
+    if (!strcmp(entry->kind, "qwen35") || !strcmp(entry->kind, "granite42")) {
         snprintf(number, sizeof number, "%llu", (unsigned long long)needed);
         admin_buffer_string(&output, number);
     } else admin_buffer_string(&output, "null");
@@ -1586,13 +1671,14 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
     admin_buffer_string(&output, number);
     admin_buffer_string(&output, ",\"runs\":{");
     bool first = true;
-    if (!strcmp(entry->kind, "qwen35")) {
+    if (!strcmp(entry->kind, "qwen35") || !strcmp(entry->kind, "granite42")) {
         size_t count = precision_count ? precision_count : 1;
-        const char *fallback = "fp16";
+        const char *fallback = !strcmp(entry->kind, "granite42") ?
+            "q4_k_m" : "fp16";
         for (size_t i = 0; i < count; ++i) {
             const char *precision = precision_count ? precisions[i] : fallback;
             uint64_t run = (!strcmp(precision, "fp16") ? entry->fp16 :
-                            entry->q4) + 5ULL * 1024ULL * 1024ULL * 1024ULL;
+                            entry->q4) + entry->reserve;
             bool ok = !physical || run <= physical;
             if (!first) admin_buffer_string(&output, ",");
             first = false;
@@ -1606,7 +1692,7 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
             if (!ok) {
                 char text[512];
                 snprintf(text, sizeof text,
-                         "%s needs about %.1f GiB of memory to run (weights and reserve at the default context) "
+                         "%s needs about %.1f GiB of memory to run (weights and active engine reserve) "
                          "and this Mac has %.1f GiB: it can be installed but not run here",
                          precision, (double)run / (1ULL << 30), (double)physical / (1ULL << 30));
                 if (warnings.length) admin_buffer_string(&warnings, ",");

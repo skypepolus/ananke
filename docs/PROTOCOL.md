@@ -93,7 +93,7 @@ On input, bare text outside a segment is also text. The older `RS byte SUB`
 
 The input frontend takes one user turn at a time. It adds the model's chat
 template itself; the client sends only the user's text. Canonical layouts are
-owned in `include/moirae_chat_templates.h` and mirrored in
+owned in `ananke/include/moirae_chat_templates.h` and mirrored in
 `chat_templates.json` for clients such as Moirai.
 
 ### `--prompt`
@@ -229,7 +229,7 @@ of the session directory has to fit the platform's limit (about 104 bytes on mac
 ### Control frame
 
 Every datagram is one 24-byte frame, little-endian, packed
-(`UDSControlFrame` in `include/shm_ipc_protocol.h`):
+(`UDSControlFrame` in `moirae/include/shm_ipc_protocol.h`):
 
 | Offset | Size | Field |
 | ---: | ---: | --- |

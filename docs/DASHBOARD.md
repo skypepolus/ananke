@@ -147,7 +147,7 @@ available; both the window and the current Python TUI use it. Add
 is unavailable, the existing frontend socket implementation remains in use.
 An explicitly configured `ANANKE_ADMIN` must be executable. Rebuild and
 reinstall the admin when upgrading; older binaries do not support this command.
-The C API is declared in `include/ananke_dashboard.h` and built as
+The C API is declared in `ananke/include/ananke_dashboard.h` and built as
 `build/libananke-dashboard.a`. `ananke-tui` uses the native
 admin and approval view without Python for status/inventory of the default
 installation and registered sandboxes, and for their gateway/proxy start/stop,
@@ -456,7 +456,7 @@ the machine before anything is downloaded, and `install` runs the same check and
   installer stops there if the disk cannot take it, before it streams a byte; the window says the size is not known yet.
   A disk shortage is a problem: the window disables Install and the terminal and `install` refuse.
 - *Memory:* the physical memory against what running each chosen precision needs, by the engine's own rule
-  (`include/moirae_memory.h`: mapped weights plus reserved buffers must not exceed it). For Qwen3.8 and Qwen3.5 that is
+  (`moirae/include/moirae_memory.h`: mapped weights plus reserved buffers must not exceed it). For Qwen3.8 and Qwen3.5 that is
   the file plus 5 GiB reserved at a 64K context (about 55 GiB for FP16 and 20 GiB for Q4_K_M; an engine built with a
   larger limit, as one is on a Mac with plenty of memory, reserves 4 GiB more for each doubling, and the check does not
   know the limit of the build). This is a warning, not a stop: the files can be made on one Mac and run on another. It is not

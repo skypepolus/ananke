@@ -72,6 +72,9 @@ typedef struct {
     pid_t parent;
     char *command;
     char *socket;
+    char *model;
+    char *precision;
+    char *default_model;
     char *host;
     int port;
     long rss;
@@ -2249,6 +2252,9 @@ static void admin_processes_free(AdminProcesses *processes) {
     for (index = 0; index < processes->count; ++index) {
         free(processes->items[index].command);
         free(processes->items[index].socket);
+        free(processes->items[index].model);
+        free(processes->items[index].precision);
+        free(processes->items[index].default_model);
         free(processes->items[index].host);
         free(processes->items[index].elapsed);
     }
@@ -2305,12 +2311,53 @@ static bool admin_environment_owns(const char *environment, const AdminPaths *pa
            !strstr(environment, "MOIRAE_PATH=") && !strstr(environment, "MYTH_OF_ER_HOME=");
 }
 
-static bool admin_socket_from_config(const char *path, char **socket_path) {
+static bool admin_gateway_config(const char *path, char **socket_path, char **model) {
     char *contents = admin_read_file(path, 1024 * 1024);
     if (!contents) return false;
-    *socket_path = admin_json_member(contents, "socket");
+    if (socket_path) *socket_path = admin_json_member(contents, "socket");
+    if (model) *model = admin_json_member(contents, "default_model");
     free(contents);
-    return *socket_path != NULL;
+    return (socket_path && *socket_path) || (model && *model);
+}
+
+static bool admin_engine_model(const AdminPaths *paths, const char *command,
+                               char **model, char **precision) {
+    const char *session_id = admin_option(command, "--session-id");
+    if (!session_id || strlen(session_id) != 16) return false;
+    for (size_t i = 0; i < 16; ++i)
+        if (!isxdigit((unsigned char)session_id[i])) return false;
+    char *path = admin_format("%s/session/%s/context.meta", paths->moirae, session_id);
+    if (!path) return false;
+    int descriptor = open(path, O_RDONLY);
+    free(path);
+    if (descriptor < 0) return false;
+    unsigned char metadata[1024];
+    ssize_t got = pread(descriptor, metadata, 16, 0);
+    uint32_t size = 0, version = 0;
+    if (got == 16) {
+        memcpy(&version, metadata + 8, sizeof version);
+        memcpy(&size, metadata + 12, sizeof size);
+    }
+    if (got == 16 && size >= 96 && size <= sizeof metadata)
+        got = pread(descriptor, metadata, size, 0);
+    close(descriptor);
+    if (version != 4 || got != (ssize_t)size || memcmp(metadata, "MOIRAE01", 8))
+        return false;
+    /* The version-4 session metadata ends in model[64] and precision[32]. */
+    char *model_at = (char *)metadata + size - 96;
+    char *precision_at = model_at + 64;
+    if (!memchr(model_at, '\0', 64) ||
+        !memchr(precision_at, '\0', 32) || !model_at[0])
+        return false;
+    *model = admin_strdup(model_at);
+    *precision = admin_strdup(precision_at);
+    if (!*model || !*precision) {
+        free(*model);
+        free(*precision);
+        *model = *precision = NULL;
+        return false;
+    }
+    return true;
 }
 
 static int admin_process_compare(const void *left, const void *right) {
@@ -2378,16 +2425,27 @@ static bool admin_processes_scan(const AdminPaths *paths, AdminProcesses *proces
         process.pid = (pid_t)pid;
         process.command = admin_strdup(start);
         if (process.gateway) {
+            const char *config = admin_option(start, "--config");
+            char *configured_socket = NULL;
+            if (config) {
+                admin_gateway_config(config, &configured_socket, &process.default_model);
+            }
             option = admin_option(start, "--socket");
             if (option && strcmp(option, "--config") != 0)
                 process.socket = admin_strdup(strcmp(option, "default") == 0 ? "" : option);
-            if ((!process.socket || !*process.socket) && (option = admin_option(start, "--config")) != NULL)
-                admin_socket_from_config(option, &process.socket);
+            if (!process.socket || !*process.socket) {
+                free(process.socket);
+                process.socket = configured_socket;
+                configured_socket = NULL;
+            }
+            free(configured_socket);
             if (!process.socket || !*process.socket) {
                 free(process.socket);
                 process.socket = admin_format("%s/run/moirai.sock", paths->moirai);
             }
         } else {
+            if (!strcmp(kind, "engine"))
+                admin_engine_model(paths, start, &process.model, &process.precision);
             option = admin_option(start, "--host");
             process.host = admin_strdup(option ? option : "127.0.0.1");
             option = admin_option(start, "--port");
@@ -2403,6 +2461,9 @@ static bool admin_processes_scan(const AdminPaths *paths, AdminProcesses *proces
         if (!admin_process_push(processes, &process)) {
             free(process.command);
             free(process.socket);
+            free(process.model);
+            free(process.precision);
+            free(process.default_model);
             free(process.host);
             free(process.elapsed);
             pclose(file);
@@ -2440,6 +2501,15 @@ static void admin_json_process_node(AdminBuffer *output, const AdminProcess *pro
     admin_json_string(output, process->elapsed);
     admin_buffer_string(output, ",\"command\":");
     admin_json_string(output, process->command);
+    admin_buffer_string(output, ",\"model\":");
+    if (process->model) admin_json_string(output, process->model);
+    else admin_buffer_string(output, "null");
+    admin_buffer_string(output, ",\"precision\":");
+    if (process->precision) admin_json_string(output, process->precision);
+    else admin_buffer_string(output, "null");
+    admin_buffer_string(output, ",\"default_model\":");
+    if (process->default_model) admin_json_string(output, process->default_model);
+    else admin_buffer_string(output, "null");
     admin_buffer_string(output, ",\"children\":[");
     bool first = true;
     for (size_t i = 0; i < processes->count; ++i) {
@@ -2551,6 +2621,32 @@ static void admin_print_gateways(const AdminProcesses *processes) {
         }
         admin_buffer_string(&output, ",\"socket\":");
         admin_json_string(&output, processes->items[index].socket);
+        const AdminProcess *active = NULL;
+        for (size_t candidate = 0; candidate < processes->count && !active; ++candidate) {
+            if (!processes->items[candidate].model) continue;
+            pid_t ancestor = processes->items[candidate].pid;
+            for (size_t depth = 0; depth < processes->count && ancestor; ++depth) {
+                size_t node = 0;
+                for (; node < processes->count; ++node)
+                    if (processes->items[node].pid == ancestor) break;
+                if (node == processes->count) break;
+                if (ancestor == processes->items[index].pid) {
+                    active = &processes->items[candidate];
+                    break;
+                }
+                ancestor = processes->items[node].parent;
+            }
+        }
+        admin_buffer_string(&output, ",\"model\":");
+        if (active) admin_json_string(&output, active->model);
+        else admin_buffer_string(&output, "null");
+        admin_buffer_string(&output, ",\"precision\":");
+        if (active && active->precision) admin_json_string(&output, active->precision);
+        else admin_buffer_string(&output, "null");
+        admin_buffer_string(&output, ",\"default_model\":");
+        if (processes->items[index].default_model)
+            admin_json_string(&output, processes->items[index].default_model);
+        else admin_buffer_string(&output, "null");
         admin_buffer_string(&output, ",\"target\":");
         {
             char *target = admin_format("unix:%s", processes->items[index].socket);

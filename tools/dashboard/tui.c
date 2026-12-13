@@ -145,6 +145,40 @@ static const char *selected_name(const JVal *snapshot, size_t selected) {
     return member_string(selected_entry(snapshot, selected), "name");
 }
 
+static const char *gateway_model(const JVal *process) {
+    if (process && !strcmp(member_string(process, "kind"), "engine")) {
+        const char *model = member_string(process, "model");
+        if (*model) return model;
+    }
+    const JVal *children = json_get(process, "children");
+    for (size_t i = 0; children && children->type == J_ARR && i < children->count; ++i) {
+        const char *model = gateway_model(children->items[i]);
+        if (*model) return model;
+    }
+    return "";
+}
+
+static const char *gateway_default_model(const JVal *processes) {
+    const JVal *roots = json_get(processes, "roots");
+    for (size_t i = 0; roots && roots->type == J_ARR && i < roots->count; ++i) {
+        const JVal *root = roots->items[i];
+        if (!strcmp(member_string(root, "kind"), "gateway")) {
+            const char *model = member_string(root, "default_model");
+            if (*model) return model;
+        }
+    }
+    return "";
+}
+
+static const char *running_model(const JVal *processes) {
+    const JVal *roots = json_get(processes, "roots");
+    for (size_t i = 0; roots && roots->type == J_ARR && i < roots->count; ++i) {
+        const char *model = gateway_model(roots->items[i]);
+        if (*model) return model;
+    }
+    return "";
+}
+
 static int refresh_dashboard(Dashboard *state) {
     const char *const status_args[] = {"status", "--json", NULL};
     char *status = run_admin(state, status_args, state->message, sizeof state->message);
@@ -327,6 +361,15 @@ static void draw(const Dashboard *state) {
     if (row < rows - 6) line(row++, columns - 1, text);
     const JVal *processes = json_get(json_get(status, "processes"), member_string(entry, "name"));
     const JVal *process_count = json_get(processes, "count");
+    const char *model = running_model(processes);
+    if (*model) {
+        snprintf(text, sizeof text, " loaded model: %s", model);
+        if (row < rows - 6) line(row++, columns - 1, text);
+    } else if (*gateway_default_model(processes)) {
+        snprintf(text, sizeof text, " no model loaded; gateway default: %s",
+                 gateway_default_model(processes));
+        if (row < rows - 6) line(row++, columns - 1, text);
+    }
     double idle = json_get(settings, "idle_suspend_seconds")->num;
     if (idle > 0) {
         snprintf(text, sizeof text, " gateway/proxy processes: %.0f   proxy port: %.0f   idle suspend: %.0f s",

@@ -120,9 +120,12 @@ struct SidebarRow: View {
             }
             Spacer()
             if let gateway {
-                Text("gateway")
+                Text(gateway.model.map { "loaded \($0)" } ?? "gateway idle")
                     .font(.caption.monospacedDigit()).foregroundStyle(.green)
-                    .help("A gateway runs here" + (gateway.socket.map { " on socket \($0)" } ?? ""))
+                    .lineLimit(1).truncationMode(.middle)
+                    .help("Loaded model \(gateway.model ?? "none")" +
+                          (gateway.defaultModel.map { "; gateway default \($0)" } ?? "") +
+                          (gateway.socket.map { "; socket \($0)" } ?? ""))
             }
             if let group, group.count > 0 {
                 Text(formatBytes(group.footprint)).font(.caption.monospacedDigit())

@@ -11,9 +11,13 @@ macOS reports (`footprint`, which counts the graphics memory a process holds) is
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
+import struct
 import subprocess
+from pathlib import Path
 
 ENGINE = re.compile(r"^(\S*/)?\w[\w.-]*_(backend|input_frontend|output_frontend|session_create|shutdown)$")
 GATEWAY = re.compile(r"^(\S*/)?moirai$")
@@ -104,6 +108,49 @@ def kind_of(command):
     return ""
 
 
+def _gateway_model(command):
+    """The default model in a running gateway's --config, or None when it cannot be read."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    for index, word in enumerate(words):
+        if word != "--config" or index + 1 >= len(words):
+            continue
+        try:
+            with open(words[index + 1], encoding="utf-8") as source:
+                model = json.load(source).get("default_model")
+            return model if isinstance(model, str) and model else None
+        except (OSError, ValueError, AttributeError):
+            return None
+    return None
+
+
+def _engine_model(command, moirae_root):
+    """The model and precision recorded by the engine session."""
+    match = SESSION_ID.search(command)
+    if not match:
+        return None, None
+    try:
+        data = (Path(moirae_root) / "session" / match.group(1).upper() /
+                "context.meta").read_bytes()
+    except OSError:
+        return None, None
+    if len(data) < 16 or data[:8] != b"MOIRAE01":
+        return None, None
+    version, size = struct.unpack_from("<II", data, 8)
+    if version != 4 or size > 1024 or size < 96 or len(data) < size:
+        return None, None
+    data = data[:size]
+    # The version-4 session metadata ends in model[64] and precision[32].
+    try:
+        model = data[size - 96:size - 32].split(b"\0", 1)[0].decode("utf-8", "strict")
+        precision = data[size - 32:size].split(b"\0", 1)[0].decode("utf-8", "strict")
+    except UnicodeError:
+        return None, None
+    return (model or None), (precision or None)
+
+
 def _contains(root, path):
     root = os.path.realpath(root)
     path = os.path.realpath(path)
@@ -154,8 +201,15 @@ def snapshot(installations, measure=True):
     def node(pid):
         ppid, rss, etime, command = by_pid[pid]
         info = measured.get(pid, {})
+        kind = kind_of(command)
+        model = precision = None
+        if kind == "engine":
+            model, precision = _engine_model(
+                command, installations[owner[pid]]["moirae"])
         return {"pid": pid, "name": os.path.basename(command.split()[0]) if command else "", "kind": kind_of(command),
                 "rss": rss * 1024, "elapsed": etime, "command": command,
+                "model": model, "precision": precision,
+                "default_model": _gateway_model(command) if kind == "gateway" else None,
                 "footprint": info.get("footprint", rss * 1024), "graphics": info.get("graphics", 0),
                 "measured": pid in measured, "children": [node(c) for c in sorted(children.get(pid, []))]}
 

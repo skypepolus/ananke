@@ -59,8 +59,16 @@ struct ProcessNode: Codable, Identifiable, Hashable {
     var graphics: Int64
     var elapsed: String
     var command: String?
+    var model: String?
+    var precision: String?
+    var defaultModel: String?
     var children: [ProcessNode]
     var id: Int { pid }
+    enum CodingKeys: String, CodingKey {
+        case pid, name, kind, rss, footprint, graphics, elapsed, command
+        case model, precision, children
+        case defaultModel = "default_model"
+    }
     // OutlineGroup wants nil for a leaf.
     var outline: [ProcessNode]? { children.isEmpty ? nil : children }
 }
@@ -139,6 +147,9 @@ func shellQuote(_ text: String) -> String {
 struct RunningGateway: Hashable {
     var pid: Int
     var socket: String?    // the native socket it serves; a gateway has no HTTP address
+    var model: String?     // the engine session currently loaded
+    var precision: String?
+    var defaultModel: String? // selected when a client omits a model
 }
 
 /// An OpenAI proxy the dashboard sees running against an installation.
@@ -175,6 +186,14 @@ struct GatewayInfo: Codable, Hashable {
     var pid: Int
     var socket: String?    // the native socket the gateway serves
     var target: String?    // what to follow it through: `unix:SOCKET`
+    var model: String?
+    var precision: String?
+    var defaultModel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case pid, socket, target, model, precision
+        case defaultModel = "default_model"
+    }
 }
 
 /// The active engine session's real history-token usage, reported by the gateway after a turn.

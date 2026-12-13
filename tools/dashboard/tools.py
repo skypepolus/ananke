@@ -100,6 +100,11 @@ def _socket_of(command, moirai_root):
     return _expand(value)
 
 
+def _model_of(command):
+    """The model selected in the gateway's launch config."""
+    return procs._gateway_model(command)
+
+
 def _expand(path):
     """`~/.moirai` and the like, as the gateway reads them: under the suite home when there is one."""
     from . import suite
@@ -114,9 +119,7 @@ def default_socket(moirai_root):
 
 
 def gateways(name, installation_paths):
-    """The gateways running against installation `name` (its paths: {"moirae", "moirai"}): [{"pid", "socket", "target"}],
-    oldest first. `socket` is the native socket the gateway serves (the default one when its command line and configuration
-    do not say), `target` what to follow and answer through: `unix:SOCKET`."""
+    """The gateways running against installation `name`: pid, socket, target and selected model, oldest first."""
     found = procs.snapshot({name: installation_paths}, measure=False)[name]["roots"]
     result = []
     for node in sorted(_flatten(found), key=lambda n: n["pid"]):
@@ -124,7 +127,16 @@ def gateways(name, installation_paths):
             continue
         path = _socket_of(node["command"], installation_paths.get("moirai", "")) or default_socket(
             installation_paths.get("moirai", ""))
-        result.append({"pid": node["pid"], "socket": path, "target": native.PREFIX + path})
+        active = next((
+            child for child in _flatten([node])
+            if child.get("kind") == "engine" and child.get("model")
+        ), None)
+        result.append({
+            "pid": node["pid"], "socket": path, "target": native.PREFIX + path,
+            "model": active.get("model") if active else None,
+            "precision": active.get("precision") if active else None,
+            "default_model": node.get("default_model") or _model_of(node["command"]),
+        })
     return result
 
 

@@ -441,8 +441,12 @@ class TuiTest(HomeCase):
         state = tui.State(self.root)
         state.scan = api.snapshot(self.root, with_processes=False)
         state.processes = {"box": {"count": 2, "footprint": 3 * 1024 ** 3, "rss": 1024, "roots": [
-            {"pid": 7, "kind": "gateway", "name": "moirai", "footprint": 1024 ** 3, "rss": 1, "children": [
-                {"pid": 8, "kind": "engine", "name": "qwen_backend", "footprint": 2 * 1024 ** 3, "rss": 1, "children": []}]}]}}
+            {"pid": 7, "kind": "gateway", "name": "moirai",
+             "default_model": "granite-4.2-30b-512k-q4_k_m",
+             "footprint": 1024 ** 3, "rss": 1, "children": [
+                {"pid": 8, "kind": "engine", "name": "qwen_backend",
+                 "model": "qwen3.8-27b", "precision": "q4_k_m",
+                 "footprint": 2 * 1024 ** 3, "rss": 1, "children": []}]}]}}
         state.selected = 1
         lines = tui.render(state, 100, 24)
         self.assertEqual(len(lines), 24)
@@ -450,6 +454,7 @@ class TuiTest(HomeCase):
         self.assertEqual([t for t, a in lines if a == "selected"][0].split()[1], "box")
         text = "\n".join(t for t, _ in lines)
         self.assertIn("processes: 2, footprint 3.0 GiB", text)
+        self.assertIn("loaded model: qwen3.8-27b", text)
         self.assertIn("engine", text)
         self.assertIn("q quit", lines[-1][0])
         self.assertEqual(len(tui.render(state, 40, 6)), 6)

@@ -235,8 +235,7 @@ def start_install(name, model, precisions, accept, quantizer=None, force=False, 
 
 
 def gateways(name, home=None):
-    """The gateways running against installation `name`: [{"pid", "socket", "target"}], `target` being `unix:SOCKET`, what
-    their events and questions are followed and answered through."""
+    """The gateways running against installation `name`, including the model selected in the launch config."""
     return tools.gateways(name, _paths(name, home))
 
 

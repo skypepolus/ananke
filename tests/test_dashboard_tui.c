@@ -58,6 +58,19 @@ static void test_install_progress(void) {
     assert(dashboard_input_timeout(&state) == 2000);
 }
 
+static void test_running_model_lookup(void) {
+    JVal *processes = json_parse_str(
+        "{\"roots\":[{\"kind\":\"gateway\",\"model\":null,"
+        "\"default_model\":\"granite-4.2-30b-512k-q4_k_m\","
+        "\"children\":[{\"kind\":\"engine\",\"model\":\"qwen3.8-27b\","
+        "\"precision\":\"q4_k_m\",\"children\":[]}]}]}");
+    assert(processes);
+    assert(!strcmp(running_model(processes), "qwen3.8-27b"));
+    assert(!strcmp(gateway_default_model(processes),
+                   "granite-4.2-30b-512k-q4_k_m"));
+    json_free(processes);
+}
+
 static void test_install_cancellation(void) {
     posix_spawnattr_t attributes;
     pid_t child;
@@ -170,6 +183,7 @@ int main(void) {
     test_admin_commands();
     test_editor_arguments();
     test_install_progress();
+    test_running_model_lookup();
     test_install_cancellation();
     test_terminal(0);
     test_terminal(1);

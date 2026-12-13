@@ -156,6 +156,25 @@ final class BackendTests: XCTestCase {
         XCTAssertEqual(usage.conversationLabel, "conversation [6789]")
     }
 
+    func testProcessNodeCarriesTheRunningGatewayModel() throws {
+        let node = try JSONDecoder().decode(ProcessNode.self, from: Data("""
+        {"pid":42,"name":"moirai","kind":"gateway","rss":1,"footprint":1,"graphics":0,
+         "elapsed":"00:01","command":"/Users/young/.moirai/bin/moirai",
+         "model":null,"precision":null,"default_model":"granite-4.2-30b-512k-q4_k_m",
+         "children":[{"pid":43,"name":"qwen3_5_backend","kind":"engine","rss":1,
+         "footprint":1,"graphics":0,"elapsed":"00:01","command":"qwen3_5_backend --session-id ABC",
+         "model":"qwen3.8-27b","precision":"q4_k_m","default_model":null,"children":[]}]}
+        """.utf8))
+        XCTAssertEqual(node.defaultModel, "granite-4.2-30b-512k-q4_k_m")
+        XCTAssertEqual(node.children[0].model, "qwen3.8-27b")
+        XCTAssertEqual(node.children[0].precision, "q4_k_m")
+        XCTAssertEqual(
+            RunningGateway(pid: node.pid, socket: "/tmp/moirai.sock",
+                           model: node.children[0].model, precision: node.children[0].precision,
+                           defaultModel: node.defaultModel).model,
+            "qwen3.8-27b")
+    }
+
     func testNativeRoutingPreservesSandboxAndCompleteStatus() {
         let backend = Backend(python: "/usr/bin/python3", script: "/tmp/dashboard", admin: "/tmp/admin")
         XCTAssertTrue(backend.usesAdmin(["status", "--json"]))

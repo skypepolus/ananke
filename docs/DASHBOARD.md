@@ -72,7 +72,7 @@ window use those forms for supported flows.
 | `display NAME on\|off` | the realtime model-activity display option |
 | `idle-suspend NAME SECONDS\|off` | stop a Qwen model that has waited this long for its client's tool results when memory is short (see "Starting a gateway") |
 | `disk NAME [--quota GIB\|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]` | the disk quota of an installation: show what it keeps, set the quota, bring it under the quota, list or restore archived conversations (see "Disk quota") |
-| `gateways NAME [--json]` | the gateways running against an installation, with their sockets (`{pid, socket, target}`) |
+| `gateways NAME [--json]` | the gateways running against an installation, with their sockets and launch-config model (`{pid, socket, model, target}`) |
 | `tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]` | follow a gateway's reasoning, tool calls and compaction progress as they happen |
 | `approvals --socket PATH [--approve ID \| --deny ID \| --suspend ID] [--json]` | list pending tool-approval questions, or answer one |
 | `models [NAME] [--json]` | the models that can be installed, and what `NAME` already holds |
@@ -123,6 +123,12 @@ The window (Settings tab, **Gateway** box), the terminal (`u`, `h`) and the comm
 and stop the gateway (`<moirai>/bin/moirai`, which serves a Unix socket and no HTTP) of an installation, and the OpenAI proxy beside it; the default installation or any
 attached sandbox can run one. The installed Swift window uses the native `ananke-admin` binary for status/process
 inventory, sandbox operations, settings, gateway/proxy start/stop, logs and gateway discovery.
+While a gateway is running, both dashboards display the engine model and
+precision actually loaded for its current client session. The gateway's
+launch-config model is shown separately as its default. This matters for
+OpenAI clients that explicitly send a `model` value: an explicit client value
+is honored even when it differs from the gateway default. Process and gateway
+status JSON therefore carry `model`, `precision`, and `default_model`.
 Attach/detach/forget and settings mutations route to the native admin in the
 Swift window. Tool events, conversation listing and approval list/answer use
 the gateway's Unix socket.

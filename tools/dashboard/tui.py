@@ -169,6 +169,26 @@ def _process_lines(node, depth, out, width):
         _process_lines(child, depth + 1, out, width)
 
 
+def _running_model(group):
+    stack = list(group.get("roots", [])) if group else []
+    while stack:
+        node = stack.pop()
+        if node.get("kind") == "engine" and node.get("model"):
+            return node["model"]
+        stack.extend(node.get("children", []))
+    return None
+
+
+def _gateway_default(group):
+    stack = list(group.get("roots", [])) if group else []
+    while stack:
+        node = stack.pop()
+        if node.get("kind") == "gateway" and node.get("default_model"):
+            return node["default_model"]
+        stack.extend(node.get("children", []))
+    return None
+
+
 def render(state, width, height):
     """The screen as [(text, attribute)]; attribute is "", "title", "selected", "dim", "warn" or "ok"."""
     if state.view == "sessions":
@@ -366,6 +386,13 @@ def _render_main(state, width, height):
                               "warn" if model["broken"] else ""))
         processes = state.processes.get(entry["name"])
         lines.append(("", ""))
+        running_model = _running_model(processes)
+        if running_model:
+            lines.append((_fit("   loaded model: %s" % running_model, width), "ok"))
+        else:
+            lines.append((_fit(
+                "   no model loaded; gateway default: %s" %
+                (_gateway_default(processes) or "unknown"), width), "dim"))
         if processes and processes["count"]:
             lines.append((_fit("   processes: %d, footprint %s (rss %s)" % (
                 processes["count"], human(processes["footprint"]), human(processes["rss"])), width), "dim"))

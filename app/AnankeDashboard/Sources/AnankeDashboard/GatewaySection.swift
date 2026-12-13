@@ -119,10 +119,25 @@ struct GatewaySection: View {
     }
 
     @ViewBuilder private func runningRow(_ running: RunningGateway) -> some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline) {
             Circle().fill(.green).frame(width: 9, height: 9)
-            Text("Running" + (running.socket.map { " on socket \($0)" } ?? "") + " (pid \(running.pid))")
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Running").fontWeight(.semibold)
+                if let model = running.model {
+                    Text("Loaded model: \(model)" +
+                         (running.precision.map { " (\($0))" } ?? ""))
+                        .font(.body.monospacedDigit()).textSelection(.enabled)
+                } else {
+                    Text("No model loaded")
+                        .font(.body.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if let defaultModel = running.defaultModel {
+                    Text("Gateway default: \(defaultModel)")
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                Text((running.socket.map { "Socket \($0)" } ?? "Socket unavailable") + " (pid \(running.pid))")
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
             Spacer()
             Button("Stop") { model.stopGateway(installation.name) }
                 .disabled(model.busy)

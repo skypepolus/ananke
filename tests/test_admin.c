@@ -260,6 +260,56 @@ static void test_json_and_configuration(void) {
                  "\"pressure_suspend\":{\"client_tool_idle_seconds\":60}}"));
     assert(strstr(changed, "\"alpha\":{}"));
     free(changed);
+
+    char directory[] = "/tmp/ananke-model-XXXXXX";
+    char path[PATH_MAX];
+    char *socket = NULL, *model = NULL;
+    assert(mkdtemp(directory));
+    write_file(directory, "gateway.json",
+               "{\"socket\":\"/tmp/running.sock\","
+               "\"default_model\":\"granite-4.2-30b-512k-q4_k_m\"}");
+    assert(snprintf(path, sizeof path, "%s/gateway.json", directory) < (int)sizeof path);
+    assert(admin_gateway_config(path, &socket, &model));
+    assert(socket && !strcmp(socket, "/tmp/running.sock"));
+    assert(model && !strcmp(model, "granite-4.2-30b-512k-q4_k_m"));
+    free(socket);
+    free(model);
+    assert(unlink(path) == 0 && rmdir(directory) == 0);
+
+    char engine_home[] = "/tmp/ananke-engine-XXXXXX";
+    char session_root[PATH_MAX], session_path[PATH_MAX], metadata_path[PATH_MAX], command[256];
+    char *engine_model = NULL, *engine_precision = NULL;
+    AdminPaths engine_paths = {.moirae = engine_home};
+    unsigned char metadata[296] = {0};
+    assert(mkdtemp(engine_home));
+    assert(snprintf(session_root, sizeof session_root,
+                    "%s/session", engine_home) < (int)sizeof session_root);
+    assert(snprintf(session_path, sizeof session_path,
+                    "%s/session/0123456789ABCDEF", engine_home) < (int)sizeof session_path);
+    assert(mkdir(session_root, 0700) == 0 && mkdir(session_path, 0700) == 0);
+    memcpy(metadata, "MOIRAE01", 8);
+    uint32_t version = 4, metadata_size = sizeof metadata;
+    memcpy(metadata + 8, &version, sizeof version);
+    memcpy(metadata + 12, &metadata_size, sizeof metadata_size);
+    snprintf((char *)metadata + 200, 64, "qwen3.8-27b");
+    snprintf((char *)metadata + 264, 32, "q4_k_m");
+    assert(snprintf(metadata_path, sizeof metadata_path,
+                    "%s/context.meta", session_path) < (int)sizeof metadata_path);
+    int metadata_fd = open(metadata_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(metadata_fd >= 0);
+    assert(write(metadata_fd, &metadata, sizeof metadata) == (ssize_t)sizeof metadata);
+    assert(close(metadata_fd) == 0);
+    assert(snprintf(command, sizeof command,
+                    "qwen3_5_backend --session-id 0123456789ABCDEF") < (int)sizeof command);
+    assert(admin_engine_model(&engine_paths, command, &engine_model, &engine_precision));
+    assert(!strcmp(engine_model, "qwen3.8-27b"));
+    assert(!strcmp(engine_precision, "q4_k_m"));
+    free(engine_model);
+    free(engine_precision);
+    assert(unlink(metadata_path) == 0);
+    assert(rmdir(session_path) == 0);
+    assert(rmdir(session_root) == 0);
+    assert(rmdir(engine_home) == 0);
 }
 
 static void test_command_socket_parsing(void) {

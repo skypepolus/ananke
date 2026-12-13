@@ -152,18 +152,28 @@ final class DashboardModel: ObservableObject {
     /// The gateway running against `name`, read from the process list of the last refresh.
     func runningGateway(_ name: String) -> RunningGateway? {
         var stack = processes[name]?.roots ?? []
+        var gateway: ProcessNode?
         while let node = stack.popLast() {
-            if node.kind == "gateway" {
-                let words = (node.command ?? "").split(separator: " ").map(String.init)
-                func option(_ flag: String) -> String? {
-                    guard let index = words.firstIndex(of: flag), index + 1 < words.count else { return nil }
-                    return words[index + 1]
-                }
-                return RunningGateway(pid: node.pid, socket: option("--socket"))
-            }
+            if node.kind == "gateway" { gateway = node }
             stack += node.children
         }
-        return nil
+        guard let gateway else { return nil }
+        stack = gateway.children
+        var engines: [ProcessNode] = []
+        while let node = stack.popLast() {
+            if node.kind == "engine" && node.model != nil { engines.append(node) }
+            stack += node.children
+        }
+        let words = (gateway.command ?? "").split(separator: " ").map(String.init)
+        func option(_ flag: String) -> String? {
+            guard let index = words.firstIndex(of: flag), index + 1 < words.count else { return nil }
+            return words[index + 1]
+        }
+        let engine = engines.first
+        return RunningGateway(
+            pid: gateway.pid, socket: option("--socket"),
+            model: engine?.model, precision: engine?.precision,
+            defaultModel: gateway.defaultModel)
     }
 
     /// The OpenAI proxy running against `name`, read from the process list of the last refresh.

@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from dashboard import api, cli, settings, tools, tui  # noqa: E402
+from dashboard import api, cli, procs, settings, tools, tui  # noqa: E402
 from test_dashboard import HomeCase  # noqa: E402
 
 CALL = {"type": "tool_call", "sequence": 1, "time": "2026-11-29T13:40:02-06:00", "call": 3, "conversation": "A" * 16,
@@ -180,15 +180,44 @@ class NativeToolsTest(FastRetryCase):
         def node(pid, kind, command):
             return {"pid": pid, "kind": kind, "command": command, "children": []}
 
+        configured = Path(self.directory.name) / "gateway.json"
+        configured.write_text(json.dumps({
+            "socket": "default",
+            "default_model": "granite-4.2-30b-512k-q4_k_m",
+        }))
+        qwen = node(5, "engine", "qwen3_5_backend --session-id 0123456789ABCDEF")
+        qwen.update(model="qwen3.8-27b", precision="q4_k_m")
+        first = node(4, "gateway",
+                     "/m/.moirai/bin/moirai --config %s --socket /s/g.sock" % configured)
+        first.update(default_model="granite-4.2-30b-512k-q4_k_m", children=[qwen])
         roots = [node(9, "gateway", "/m/.moirai/bin/moirai --config /nowhere.json"),
-                 node(4, "gateway", "/m/.moirai/bin/moirai --config c.json --socket /s/g.sock"),
+                 first,
                  node(6, "proxy", "python3 -m moirai.proxy --socket /s/g.sock --port 8888")]
         paths = {"moirae": "/m/.moirae", "moirai": "/m/.moirai"}
         with mock.patch.object(tools.procs, "snapshot", return_value={"default": {"roots": roots}}):
             self.assertEqual(tools.gateways("default", paths), [
-                {"pid": 4, "socket": "/s/g.sock", "target": "unix:/s/g.sock"},
-                {"pid": 9, "socket": "/m/.moirai/run/moirai.sock", "target": "unix:/m/.moirai/run/moirai.sock"}])
+                {"pid": 4, "socket": "/s/g.sock", "target": "unix:/s/g.sock",
+                 "model": "qwen3.8-27b", "precision": "q4_k_m",
+                 "default_model": "granite-4.2-30b-512k-q4_k_m"},
+                {"pid": 9, "socket": "/m/.moirai/run/moirai.sock",
+                 "target": "unix:/m/.moirai/run/moirai.sock",
+                 "model": None, "precision": None, "default_model": None}])
             self.assertEqual([item["port"] for item in tools.proxies("default", paths)], [8888])
+
+    def test_engine_model_comes_from_its_session_metadata(self):
+        session = Path(self.directory.name) / "session" / "0123456789ABCDEF"
+        session.mkdir(parents=True)
+        metadata = bytearray(296)
+        metadata[:8] = b"MOIRAE01"
+        struct.pack_into("<II", metadata, 8, 4, 296)
+        metadata[200:200 + len(b"qwen3.8-27b\0")] = b"qwen3.8-27b\0"
+        metadata[264:264 + len(b"q4_k_m\0")] = b"q4_k_m\0"
+        (session / "context.meta").write_bytes(metadata)
+        self.assertEqual(
+            procs._engine_model(
+                "qwen3_5_backend --session-id 0123456789ABCDEF",
+                self.directory.name),
+            ("qwen3.8-27b", "q4_k_m"))
 
     def test_events_target(self):
         self.assertEqual(tools.events_target("unix:/s/g.sock"), "unix:/s/g.sock")

@@ -226,7 +226,8 @@ def start_install(name, model, precisions, accept, quantizer=None, force=False, 
         raise registry.RegistryError("%s is not attached" % name)
     native_installer = paths["moirai"] / "bin" / "ananke-aot-install"
     use_native = model in (
-        "qwen3.8-27b", "granite-4.2-30b-512k-q4_k_m",
+        "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
+        "granite-4.2-30b-512k-q4_k_m",
         "all-MiniLM-L6-v2",
     ) and \
                  native_installer.is_file() and os.access(native_installer, os.X_OK)

@@ -17,6 +17,7 @@ QWEN_REVISION = "37561816e66b5b9153b1b64c10968c18c1e6f4a0"
 GRANITE_MODEL = "granite-4.2-30b-512k-q4_k_m"
 GRANITE_ASSET = "granite-4.2-30b"
 GRANITE_REVISION = "9e668ce1c538387ef24d3644e9b0606647762636"
+QWEN_512K_MODEL = "qwen3.8-27b-512k-q4_k_m"
 
 
 class NativeQwenInstallTests(unittest.TestCase):
@@ -105,6 +106,25 @@ class NativeQwenInstallTests(unittest.TestCase):
             result = self.run_installer(
                 "qwen3.8-27b", "--prefix", directory, "--accept-license", "apache-2.0",
                 "--precision", "q4_k_m", "--progress-json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([event["event"] for event in events], ["phase", "done"])
+        self.assertEqual(events[0]["phase"], "finish")
+
+    def test_extended_qwen_q4_is_a_native_no_op_over_shared_assets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            family = Path(directory) / "bin" / "qwen3.8-27b"
+            for relative in (
+                    "q4_k_m/qwen3_5_weights_aot.bin",
+                    "qwen3_5_vision_aot.bin",
+                    "qwen_vocab_aot.bin"):
+                path = family / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                self.write_asset(path)
+            self.write_qwen_metadata(directory)
+            result = self.run_installer(
+                QWEN_512K_MODEL, "--prefix", directory,
+                "--accept-license", "apache-2.0", "--progress-json")
         self.assertEqual(result.returncode, 0, result.stderr)
         events = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual([event["event"] for event in events], ["phase", "done"])

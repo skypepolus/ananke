@@ -148,7 +148,8 @@ printf '%s\\n' '{"event":"done"}'
         native = {item["name"]: item for item in json.loads(completed.stdout)}
         python = {item["name"]: item for item in install.catalog(moirae, moirai)
                   if item["name"] in (
-                      "qwen3.8-27b", "granite-4.2-30b-512k-q4_k_m",
+                      "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
+                      "granite-4.2-30b-512k-q4_k_m",
                       "all-MiniLM-L6-v2")}
         for name in native:
             self.assertEqual({k: v for k, v in native[name].items() if k != "quantizer"},
@@ -158,6 +159,14 @@ printf '%s\\n' '{"event":"done"}'
                                    env=environment, capture_output=True, text=True, check=True)
         native = json.loads(completed.stdout)
         python = install.preflight(moirae, "qwen3.8-27b", ["q4_k_m"])
+        self.assertEqual(native["disk"], python["disk"])
+        self.assertEqual(native["memory"], python["memory"])
+        completed = subprocess.run(
+            [admin, "preflight", "default", "qwen3.8-27b-512k-q4_k_m",
+             "--precision", "q4_k_m", "--json"],
+            env=environment, capture_output=True, text=True, check=True)
+        native = json.loads(completed.stdout)
+        python = install.preflight(moirae, "qwen3.8-27b-512k-q4_k_m", ["q4_k_m"])
         self.assertEqual(native["disk"], python["disk"])
         self.assertEqual(native["memory"], python["memory"])
         completed = subprocess.run(
@@ -249,11 +258,18 @@ class CommandTest(unittest.TestCase):
             granite = install.command(
                 "granite-4.2-30b-512k-q4_k_m", "/p", ["q4_k_m"],
                 "apache-2.0", native_installer=native)
+            qwen_512 = install.command(
+                "qwen3.8-27b-512k-q4_k_m", "/p", ["q4_k_m"],
+                "apache-2.0", native_installer=native)
         self.assertEqual(arguments, [str(native), "all-MiniLM-L6-v2", "--prefix", "/p",
                                      "--accept-license", "apache-2.0", "--progress-json",
                                      "--precision", "fp32"])
         self.assertEqual(granite, [
             str(native), "granite-4.2-30b-512k-q4_k_m", "--prefix", "/p",
+            "--accept-license", "apache-2.0", "--progress-json",
+            "--precision", "q4_k_m"])
+        self.assertEqual(qwen_512, [
+            str(native), "qwen3.8-27b-512k-q4_k_m", "--prefix", "/p",
             "--accept-license", "apache-2.0", "--progress-json",
             "--precision", "q4_k_m"])
 
@@ -320,6 +336,8 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(found["mamba-codestral-7b"]["installed"], ["fp16", "q8_0"])
         self.assertEqual(found["qwen3.5-27b"]["installed"], ["q4_k_m"])
         self.assertEqual(found["qwen3.8-27b"]["installed"], [])
+        self.assertEqual(found["qwen3.8-27b-512k-q4_k_m"]["installed"], [])
+        self.assertEqual(found["qwen3.8-27b-512k-q4_k_m"]["precisions"], ["q4_k_m"])
         self.assertEqual(found["granite-4.0-h-small"]["installed"], ["q8_0"])
         self.assertEqual(found["qwen3.8-27b"]["precisions"], ["fp16", "q4_k_m"])
         self.assertEqual(found["qwen3.8-27b"]["license_url"], "https://www.apache.org/licenses/LICENSE-2.0")

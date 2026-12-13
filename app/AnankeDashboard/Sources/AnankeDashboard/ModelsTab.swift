@@ -88,7 +88,11 @@ struct InstallSheet: View {
     }
 
     private var precisions: [String] {
-        choosesPrecision ? [fp16 ? "fp16" : nil, q4 ? "q4_k_m" : nil].compactMap { $0 } : []
+        guard choosesPrecision else { return [] }
+        return [
+            fp16 && entry.precisions.contains("fp16") ? "fp16" : nil,
+            q4 && entry.precisions.contains("q4_k_m") ? "q4_k_m" : nil
+        ].compactMap { $0 }
     }
 
     private var diskBytes: Int64 {
@@ -110,7 +114,9 @@ struct InstallSheet: View {
             if choosesPrecision {
                 GroupBox("What to keep") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Toggle("FP16 (\(formatBytes(entry.sizes["fp16"] ?? 0)))", isOn: $fp16)
+                        if entry.precisions.contains("fp16") {
+                            Toggle("FP16 (\(formatBytes(entry.sizes["fp16"] ?? 0)))", isOn: $fp16)
+                        }
                         Toggle("Q4_K_M (\(formatBytes(entry.sizes["q4_k_m"] ?? 0)), made from the FP16 file, which is removed " +
                                "afterwards unless FP16 is kept)", isOn: $q4)
                             .disabled(entry.quantizer == false)

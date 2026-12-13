@@ -226,6 +226,19 @@ QWEN35_MODELS = {
         "download_bytes": 55586107015,
         "sizes": {"fp16": 53801746432, "q4_k_m": 16250716160, "vision": 925433856},
     },
+    "qwen3.8-27b-512k-q4_k_m": {
+        "repo_id": "Qwen/Qwen3.8-27B",
+        "revision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+        "license": "apache-2.0",
+        "family": "qwen3.8-27b",
+        "asset_model": "qwen3.8-27b",
+        "runtime_files": QWEN35_RUNTIME_FILES,
+        "precisions": ("q4_k_m",),
+        "download_bytes": 55586107015,
+        "sizes": {"fp16": 53801746432, "q4_k_m": 16250716160, "vision": 925433856},
+        # 512K KV cache (32 GiB), recurrent/activation state, and a little rounding room.
+        "run_reserve": 33 * 1024 ** 3,
+    },
     "qwen3.5-27b": {
         "repo_id": "Qwen/Qwen3.5-27B",
         "revision": "81a287ca484a5e71148f5beb7f367bb5286d70f9",
@@ -777,7 +790,7 @@ def qwen35_work(spec, precisions, prefix, force=False, quantizer_needed=False):
 
 def qwen35_run_memory(spec, precision):
     """Memory the engine needs to run `precision` of a Qwen3.5-architecture model: its weights, mapped, and its reserve."""
-    return spec["sizes"][precision] + QWEN35_RUN_RESERVE
+    return spec["sizes"][precision] + spec.get("run_reserve", QWEN35_RUN_RESERVE)
 
 
 def dense_sharded_work(spec, model, precisions, prefix, force=False):
@@ -839,7 +852,11 @@ def preflight(model, precisions, prefix, force=False):
                     (precision, gib(run), gib(physical)))
         return result
     spec = QWEN35_MODELS[model]
-    precisions = tuple(dict.fromkeys(precisions or ("fp16",)))
+    allowed = spec.get("precisions", QWEN35_PRECISIONS)
+    if precisions and any(p not in allowed for p in precisions):
+        raise ValueError("%s comes in %s" % (model, ", ".join(allowed)))
+    precisions = tuple(dict.fromkeys(
+        precisions or spec.get("precisions", ("fp16",))))
     work = qwen35_work(spec, precisions, prefix, force)
     needed = 0 if work["nothing_to_do"] else work["disk_needed"]
     result["disk"].update(needed=needed, ok=free >= needed)
@@ -922,8 +939,9 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
         raise ValueError("license %s not accepted for %s; use --accept-license %s" % (
             spec["license"], name, spec["license"]))
     precisions = tuple(dict.fromkeys(precisions))
-    if not precisions or any(p not in QWEN35_PRECISIONS for p in precisions):
-        raise ValueError("%s comes in %s" % (name, ", ".join(QWEN35_PRECISIONS)))
+    allowed = spec.get("precisions", QWEN35_PRECISIONS)
+    if not precisions or any(p not in allowed for p in precisions):
+        raise ValueError("%s comes in %s" % (name, ", ".join(allowed)))
     prefix = prefix.expanduser()
     if "q4_k_m" in precisions:
         quantizer = find_quantizer(prefix, quantizer)
@@ -1007,7 +1025,7 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
             with contextlib.suppress(OSError):
                 fp16_path.parent.rmdir()
 
-        model_dir = prefix / "models" / name
+        model_dir = prefix / "models" / spec.get("asset_model", name)
         model_dir.mkdir(parents=True, exist_ok=True)
         for relative in spec["runtime_files"]:
             if (source_dir / relative).exists():
@@ -1053,7 +1071,8 @@ def main(argv=None):
     if args.progress_json:
         EVENTS = lambda fields: print(json.dumps(fields), flush=True)
     precisions = args.precision or (
-        ["q4_k_m"] if args.model == "granite-4.2-30b-512k-q4_k_m"
+        ["q4_k_m"] if args.model in (
+            "granite-4.2-30b-512k-q4_k_m", "qwen3.8-27b-512k-q4_k_m")
         else ["fp16"])
     if args.model not in QWEN35_MODELS and len(precisions) > 1:
         parser.error("%s takes one --precision value per install" % args.model)
@@ -1065,8 +1084,10 @@ def main(argv=None):
         parser.error("%s comes in %s" % (
             args.model, ", ".join(selected_spec.get(
                 "precisions", ("fp16", "q8_0")))))
-    if args.model in QWEN35_MODELS and any(p not in QWEN35_PRECISIONS for p in precisions):
-        parser.error("%s comes in %s" % (args.model, ", ".join(QWEN35_PRECISIONS)))
+    if args.model in QWEN35_MODELS:
+        allowed = QWEN35_MODELS[args.model].get("precisions", QWEN35_PRECISIONS)
+        if any(p not in allowed for p in precisions):
+            parser.error("%s comes in %s" % (args.model, ", ".join(allowed)))
     selected = MODELS if args.model == "all" else {
         args.model: MODELS.get(args.model) or SHARDED_MODELS.get(args.model) or QWEN35_MODELS[args.model]}
     accepted = {value.lower() for value in args.accept_license}

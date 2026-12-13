@@ -36,7 +36,7 @@ The Python-free `ananke-tui` is
 currently a separate view that lists registered sandboxes and routes supported
 operations by name; see
 [`docs/DASHBOARD.md`](docs/DASHBOARD.md) for its exact limits.
-Qwen3.8, the Granite 4.2 30B 512K Q4 profile, and all-MiniLM-L6-v2 can be
+Qwen3.8, its static-YaRN 512K Q4 profile, the Granite 4.2 30B 512K Q4 profile, and all-MiniLM-L6-v2 can be
 installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
 vocabulary AOT files, and invokes native `moirae_quantize`. For MiniLM it
@@ -119,11 +119,15 @@ The installed Qwen3.8 path needs no Python process:
 ```bash
 ~/.moirai/bin/ananke-aot-install qwen3.8-27b --prefix ~/.moirae \
   --precision q4_k_m --accept-license apache-2.0
+~/.moirai/bin/ananke-aot-install qwen3.8-27b-512k-q4_k_m --prefix ~/.moirae \
+  --precision q4_k_m --accept-license apache-2.0
 ~/.moirai/bin/ananke-aot-install all-MiniLM-L6-v2 --prefix ~/.moirae \
   --accept-license apache-2.0
 ```
 
-The dashboard selects this binary for those two models when it is executable. The C
+The Qwen 512K profile is an asset alias: if the ordinary Qwen3.8 Q4 weights are
+already present, no model download or quantization is repeated. The dashboard
+selects this binary for both Qwen profiles when it is executable. The C
 converter is checked byte-for-byte against the Python converter on both the
 language model and vision checkpoint. The native Qwen3.8 vocabulary matches
 the Python 3.9 converter (Unicode 13); Python 3.12 uses Unicode 15 tables and

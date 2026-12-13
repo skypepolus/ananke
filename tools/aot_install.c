@@ -33,6 +33,7 @@ enum { DISK_MARGIN_GIB = 2, MAX_URL = 2048, MAX_PATH = 4096 };
 #define QWEN_VOCAB "qwen_vocab_aot.bin"
 
 static const char *MODEL = "qwen3.8-27b";
+static const char *QWEN_512K_NATIVE_MODEL = "qwen3.8-27b-512k-q4_k_m";
 static const char *REPOSITORY = "Qwen/Qwen3.8-27B";
 static const char *REVISION = "37561816e66b5b9153b1b64c10968c18c1e6f4a0";
 static const char *LICENSE_ID = "apache-2.0";
@@ -1892,6 +1893,9 @@ static void usage(FILE *file) {
     fprintf(file,
             "usage: ananke-aot-install qwen3.8-27b [--prefix PATH] [--accept-license apache-2.0]\n"
             "       [--precision fp16|q4_k_m]... [--quantizer PATH] [--force] [--progress-json]\n"
+            "       ananke-aot-install qwen3.8-27b-512k-q4_k_m [--prefix PATH]\n"
+            "       --accept-license apache-2.0 [--precision q4_k_m] [--quantizer PATH]\n"
+            "       [--force] [--progress-json]\n"
             "       ananke-aot-install granite-4.2-30b-512k-q4_k_m [--prefix PATH]\n"
             "       --accept-license apache-2.0 [--precision q4_k_m] [--quantizer PATH]\n"
             "       [--force] [--progress-json]\n"
@@ -1906,9 +1910,10 @@ int main(int argc, char **argv) {
     int lock_fd = -1;
     char error[2048] = {0};
     int is_granite = argc >= 2 && !strcmp(argv[1], GRANITE_NATIVE_MODEL);
+    int is_qwen_512k = argc >= 2 && !strcmp(argv[1], QWEN_512K_NATIVE_MODEL);
     if (argc < 2 || (strcmp(argv[1], MODEL) &&
                      strcmp(argv[1], "all-MiniLM-L6-v2") &&
-                     !is_granite)) {
+                     !is_granite && !is_qwen_512k)) {
         usage(stderr);
         return 2;
     }
@@ -1918,9 +1923,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--precision") && i + 1 < argc) {
             if (!strcmp(argv[1], "all-MiniLM-L6-v2") && !strcmp(argv[i + 1], "fp32")) { i++; }
             else if (is_granite && !strcmp(argv[++i], "q4_k_m")) q4 = 1;
+            else if (is_qwen_512k && !strcmp(argv[++i], "q4_k_m")) q4 = 1;
             else if (is_granite) {
                 snprintf(error, sizeof error,
                          "granite-4.2-30b-512k-q4_k_m comes in q4_k_m");
+                goto fail;
+            } else if (is_qwen_512k) {
+                snprintf(error, sizeof error,
+                         "qwen3.8-27b-512k-q4_k_m comes in q4_k_m");
                 goto fail;
             } else if (!strcmp(argv[++i], "fp16")) fp16 = 1;
             else if (!strcmp(argv[i], "q4_k_m")) q4 = 1;
@@ -1931,7 +1941,7 @@ int main(int argc, char **argv) {
         else { snprintf(error, sizeof error, "unknown argument: %s", argv[i]); goto fail; }
     }
     if (!fp16 && !q4) {
-        if (is_granite) q4 = 1;
+        if (is_granite || is_qwen_512k) q4 = 1;
         else fp16 = 1;
     }
     if (!strcmp(argv[1], "all-MiniLM-L6-v2")) {
@@ -1965,7 +1975,8 @@ int main(int argc, char **argv) {
     signal(SIGTERM, terminated);
     signal(SIGINT, terminated);
     lock_fd = lock_install(prefix,
-                           is_granite ? GRANITE_ASSET_MODEL : argv[1],
+                           is_granite ? GRANITE_ASSET_MODEL :
+                           is_qwen_512k ? MODEL : argv[1],
                            error, sizeof error);
     if (lock_fd < 0) goto fail;
     if (strcmp(argv[1], "all-MiniLM-L6-v2") && !is_granite &&

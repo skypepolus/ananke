@@ -67,7 +67,35 @@ def softplus(x):
     return np.logaddexp(x, 0.0)
 
 
-def rope_partial(h, positions, rotary, theta, sections=None):
+def yarn_rope(rotary, theta, factor, original_max_position_embeddings, beta_fast=32.0,
+              beta_slow=1.0, attention_factor=None, mscale=None, mscale_all_dim=None,
+              truncate=True):
+    """The inverse frequencies and cos/sin multiplier of Transformers' static YaRN."""
+    if original_max_position_embeddings is None or factor < 1:
+        raise ValueError("YaRN needs factor >= 1 and original_max_position_embeddings")
+    def get_mscale(scale, coefficient=1.0):
+        return 1.0 if scale <= 1 else 0.1 * coefficient * np.log(scale) + 1.0
+    if attention_factor is None:
+        if mscale and mscale_all_dim:
+            attention_factor = get_mscale(factor, mscale) / get_mscale(factor, mscale_all_dim)
+        else:
+            attention_factor = get_mscale(factor)
+    def correction(rotations):
+        return rotary * np.log(original_max_position_embeddings /
+                               (rotations * 2 * np.pi)) / (2 * np.log(theta))
+    low, high = correction(beta_fast), correction(beta_slow)
+    if truncate:
+        low, high = np.floor(low), np.ceil(high)
+    low, high = max(low, 0), min(high, rotary - 1)
+    if low == high:
+        high += 0.001
+    ramp = np.clip((np.arange(rotary // 2, dtype=np.float64) - low) / (high - low), 0, 1)
+    plain = 1.0 / theta ** (np.arange(0, rotary, 2, dtype=np.float64) / rotary)
+    inverse = plain * (1 - ramp) + plain / factor * ramp
+    return inverse, float(attention_factor)
+
+
+def rope_partial(h, positions, rotary, theta, sections=None, yarn=None):
     """Rotates the first `rotary` values of each head [tokens, heads, head_dim] by the position's angle.
 
     The pairs are (i, i + rotary / 2), as in Hugging Face's rotate_half; the rest of the head is unchanged.
@@ -76,14 +104,19 @@ def rope_partial(h, positions, rotary, theta, sections=None):
     values turns with: every third pair, from the second, follows the row (for the first 3 * sections[1]
     pairs), every third from the third the column (for the first 3 * sections[2]); the rest follow the time.
     """
-    inverse = 1.0 / theta ** (np.arange(0, rotary, 2) / rotary)
+    scale = 1.0
+    if yarn is None:
+        inverse = 1.0 / theta ** (np.arange(0, rotary, 2) / rotary)
+    else:
+        inverse, scale = yarn_rope(rotary, theta, **yarn)
     positions = np.asarray(positions)
     if positions.ndim == 1:
         angles = positions[:, None] * inverse[None, :]
     else:
         axis = mrope_axes(rotary // 2, sections)
         angles = positions[:, axis] * inverse[None, :]
-    cos, sin = np.cos(angles)[:, None, :], np.sin(angles)[:, None, :]
+    cos = np.cos(angles)[:, None, :] * scale
+    sin = np.sin(angles)[:, None, :] * scale
     half = rotary // 2
     first, second = h[..., :half], h[..., half:rotary]
     return np.concatenate([first * cos - second * sin, second * cos + first * sin, h[..., rotary:]], axis=-1)
@@ -153,8 +186,15 @@ def full_attention(x, w, layer, dims, positions=None):
     key = rmsnorm(key, w[n + "attn_k_norm.weight"], dims.rms_eps)
     rotary = int(dims.head_dim * dims.rotary)
     positions = np.arange(tokens) if positions is None else positions
-    query = rope_partial(query, positions, rotary, dims.rope_theta, dims.mrope_sections)
-    key = rope_partial(key, positions, rotary, dims.rope_theta, dims.mrope_sections)
+    yarn = None
+    if dims.rope_type == "yarn":
+        yarn = {"factor": dims.rope_factor,
+                "original_max_position_embeddings": dims.rope_original_max_position_embeddings,
+                "beta_fast": dims.rope_beta_fast, "beta_slow": dims.rope_beta_slow,
+                "attention_factor": dims.rope_attention_factor, "mscale": dims.rope_mscale,
+                "mscale_all_dim": dims.rope_mscale_all_dim, "truncate": dims.rope_truncate}
+    query = rope_partial(query, positions, rotary, dims.rope_theta, dims.mrope_sections, yarn)
+    key = rope_partial(key, positions, rotary, dims.rope_theta, dims.mrope_sections, yarn)
     mixed = attend(query, key, value, gate, 0)
     return mixed.reshape(tokens, -1) @ w[n + "attn_output.weight"].T
 

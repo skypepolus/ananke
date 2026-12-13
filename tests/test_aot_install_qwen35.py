@@ -257,13 +257,28 @@ class InstallerCommandTest(unittest.TestCase):
     def test_the_qwen_models_are_known_and_pinned(self):
         for name, spec in INSTALLER.QWEN35_MODELS.items():
             self.assertRegex(spec["revision"], r"^[0-9a-f]{40}$")
-            self.assertEqual(spec["family"], name)
+            self.assertEqual(spec["family"], spec.get("asset_model", name))
             self.assertIn("config.json", spec["runtime_files"])
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 INSTALLER.main(["mamba-codestral-7b", "--precision", "q4_k_m"])
             with self.assertRaises(SystemExit):
                 INSTALLER.main(["qwen3.8-27b", "--precision", "q8_0"])
+            with self.assertRaises(SystemExit):
+                INSTALLER.main(["qwen3.8-27b-512k-q4_k_m", "--precision", "fp16"])
+
+    def test_extended_qwen_reuses_the_standard_asset_family_and_33_gib_reserve(self):
+        spec = INSTALLER.QWEN35_MODELS["qwen3.8-27b-512k-q4_k_m"]
+        self.assertEqual(spec["family"], "qwen3.8-27b")
+        self.assertEqual(spec["asset_model"], "qwen3.8-27b")
+        self.assertEqual(spec["precisions"], ("q4_k_m",))
+        self.assertEqual(
+            INSTALLER.qwen35_run_memory(spec, "q4_k_m"),
+            spec["sizes"]["q4_k_m"] + 33 * 1024 ** 3)
+        with tempfile.TemporaryDirectory() as prefix, \
+                self.assertRaisesRegex(ValueError, "comes in q4_k_m"):
+            INSTALLER.preflight(
+                "qwen3.8-27b-512k-q4_k_m", ["fp16"], prefix)
 
     def test_the_quantizer_is_found_by_flag_environment_or_prefix(self):
         with tempfile.TemporaryDirectory() as scratch:

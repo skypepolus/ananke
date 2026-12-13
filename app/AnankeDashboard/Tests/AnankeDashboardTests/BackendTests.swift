@@ -42,6 +42,18 @@ final class BackendTests: XCTestCase {
             })
         await fulfillment(of: [graniteExpectation], timeout: 5)
         XCTAssertEqual(graniteProcess.executableURL?.path, admin.path)
+
+        let qwen512Expectation = XCTestExpectation(description: "Qwen 512K install finished")
+        let qwen512Process = try backend.install(
+            ["default", "qwen3.8-27b-512k-q4_k_m",
+             "--accept-license", "apache-2.0", "--precision", "q4_k_m"],
+            onState: { _ in },
+            finish: { code, _ in
+                XCTAssertEqual(code, 0)
+                qwen512Expectation.fulfill()
+            })
+        await fulfillment(of: [qwen512Expectation], timeout: 5)
+        XCTAssertEqual(qwen512Process.executableURL?.path, admin.path)
     }
 
     func testNativeCatalogRoutingUsesAdmin() async throws {

@@ -87,6 +87,22 @@ class Dimensions:
         self.rms_eps = text["rms_norm_eps"]
         rope = text.get("rope_parameters") or {}
         self.rope_theta = rope.get("rope_theta", text.get("rope_theta"))
+        self.rope_type = rope.get("rope_type", rope.get("type", "default"))
+        if self.rope_type not in ("default", "yarn"):
+            raise ValueError("Unsupported rope_type %r: the engine supports default and yarn" % self.rope_type)
+        self.rope_factor = rope.get("factor", 1.0)
+        self.rope_original_max_position_embeddings = rope.get("original_max_position_embeddings")
+        self.rope_beta_fast = rope.get("beta_fast", 32.0)
+        self.rope_beta_slow = rope.get("beta_slow", 1.0)
+        self.rope_attention_factor = rope.get("attention_factor")
+        self.rope_truncate = rope.get("truncate", True)
+        self.rope_mscale = rope.get("mscale")
+        self.rope_mscale_all_dim = rope.get("mscale_all_dim")
+        if self.rope_type == "yarn" and (
+                not isinstance(self.rope_factor, (int, float)) or self.rope_factor < 1 or
+                not isinstance(self.rope_original_max_position_embeddings, int) or
+                self.rope_original_max_position_embeddings <= 0):
+            raise ValueError("yarn needs factor >= 1 and original_max_position_embeddings")
         self.mrope_sections = list(rope.get("mrope_section", (11, 11, 10)))
         if len(self.mrope_sections) != 3 or not rope.get("mrope_interleaved", True):
             raise ValueError("only the interleaved multimodal rotary embedding with three sections is supported")

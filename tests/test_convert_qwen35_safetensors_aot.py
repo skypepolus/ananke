@@ -142,6 +142,20 @@ class Qwen35ConverterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tie_word_embeddings"):
             convert.Dimensions(tied)
 
+    def test_yarn_configuration_is_accepted_but_requires_its_original_length(self):
+        config = json.loads((Path(self.directory.name) / "config.json").read_text())
+        yarn = dict(config["text_config"]["rope_parameters"])
+        yarn.update(rope_type="yarn", factor=2.0,
+                    original_max_position_embeddings=262144)
+        config["text_config"]["rope_parameters"] = yarn
+        dimensions = convert.Dimensions(config)
+        self.assertEqual(dimensions.rope_type, "yarn")
+        self.assertEqual(dimensions.rope_factor, 2.0)
+        yarn.pop("original_max_position_embeddings")
+        config["text_config"]["rope_parameters"] = yarn
+        with self.assertRaisesRegex(ValueError, "original_max_position_embeddings"):
+            convert.Dimensions(config)
+
     def test_a_tensor_of_the_wrong_shape_is_refused(self):
         with tempfile.TemporaryDirectory() as other:
             root = Path(other)

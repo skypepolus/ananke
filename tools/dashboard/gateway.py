@@ -210,6 +210,7 @@ def start_proxy(name, moirai_root, environment, sock, host, port, wait=10.0):
     """Starts the OpenAI proxy in front of the gateway's native socket `sock`, detached, and waits until it answers
     /health (or `wait` seconds). Returns {"pid", "host", "port", "url", "log", "ready"}."""
     binary = proxy_program(moirai_root)
+    environment = settings.proxy_environment(moirai_root, environment)
     descriptor, log = _open_log(name, proxy_log_path(name))
     arguments = [str(binary), "--socket", sock, "--host", host, "--port", str(port),
                  "--reasoning", "field"]

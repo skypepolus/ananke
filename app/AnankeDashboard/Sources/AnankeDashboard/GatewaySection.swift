@@ -26,7 +26,7 @@ struct GatewaySection: View {
             } else {
                 startRow
             }
-            if installation.isLive { proxyRow; idleSuspendRow; diskQuotaRow }
+            if installation.isLive { allocatorRow; proxyRow; idleSuspendRow; diskQuotaRow }
             DisclosureGroup("Log", isExpanded: $showLog) {
                 VStack(alignment: .leading, spacing: 4) {
                     ScrollView {
@@ -40,6 +40,28 @@ struct GatewaySection: View {
                 }
             }
             .onChange(of: showLog) { open in if open { model.loadGatewayLog(installation.name) } }
+        }
+    }
+
+    /// Replace the system allocator only in the gateway and the engines it starts.
+    private var allocatorRow: some View {
+        let selected = model.settings?.allocator ?? "system"
+        let available = model.settings?.proteusAvailable ?? false
+        return VStack(alignment: .leading, spacing: 2) {
+            Toggle("Use Proteus for the gateway process tree", isOn: Binding(
+                get: { selected == "proteus" },
+                set: { model.setGatewayAllocator($0 ? "proteus" : "system") }))
+                .disabled(model.busy || (!available && selected != "proteus"))
+            if available {
+                Text("Applies to the next gateway started from here; Moirai and the engine workers inherit the "
+                     + "Proteus preload, while the OpenAI proxy remains on system malloc.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                let path = model.settings?.proteusLibrary ?? "MOIRAI_PATH/lib/libproteus-cr3.dylib"
+                Text("Proteus is not installed at \(path). "
+                     + "Run make install from the Myth of Er checkout, then reload Settings.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
         }
     }
 

@@ -483,6 +483,7 @@ class DisplaySettingTest(HomeCase):
         settings.set_display("default", False)
         self.assertTrue(settings.load("default")["managed"])
         self.assertFalse(settings.summary("default")["tool_calls"])
+        self.assertEqual(settings.summary("default")["allocator"], "system")
 
     def test_the_option_alone_does_not_choose_an_mcp_selection(self):
         settings.set_display("default", True)

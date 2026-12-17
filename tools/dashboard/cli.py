@@ -16,6 +16,7 @@
     python3 tools/ananke_dash.py display NAME on|off
     python3 tools/ananke_dash.py approvals NAME [--approve ID | --deny ID | --suspend ID] [--url unix:SOCKET]
     python3 tools/ananke_dash.py idle-suspend NAME SECONDS|off
+    python3 tools/ananke_dash.py allocator NAME system|proteus
     python3 tools/ananke_dash.py disk NAME [--quota GIB|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]
     python3 tools/ananke_dash.py gateways NAME [--json]
     python3 tools/ananke_dash.py start NAME [--host ADDR] [--model ID] [--config FILE] [--proxy-port N | --no-proxy] [--json]
@@ -145,6 +146,9 @@ def _settings_text(view):
         "%d characters in %s" % (len(view["prompt"]), view["prompt_file"]) if view["prompt"].strip() else "none")]
     lines.append("  OpenAI proxy beside the gateway: %s" % (
         "on port %d" % view["proxy_port"] if view.get("proxy_port") else "none"))
+    lines.append("  Gateway allocator: %s%s" % (
+        view["allocator"], "" if view["allocator"] == "system" or view["proteus_available"] else
+        " (Proteus is not installed)"))
     lines.append("  built-in MCP (%s):" % ("chosen" if view["managed"] else "not chosen: the configuration file decides"))
     for server, info in view["builtin_mcp"].items():
         lines.append("    %-11s %-3s %s" % (server, "on" if info["on"] else "off",
@@ -396,6 +400,9 @@ def main(argv=None):
                        "(default: the port saved with `proxy NAME PORT`, else 8888)")
     front.add_argument("--no-proxy", action="store_true", help="start no proxy, whatever is saved")
     start.add_argument("--json", action="store_true")
+    allocator = sub.add_parser("allocator", help="select system malloc or Proteus for the next gateway process tree")
+    allocator.add_argument("name")
+    allocator.add_argument("value", choices=settings.ALLOCATORS)
     proxy = sub.add_parser("proxy", help="save the port of the OpenAI proxy started beside this installation's gateway")
     proxy.add_argument("name")
     proxy.add_argument("port", help="a port number, or off")
@@ -548,6 +555,9 @@ def main(argv=None):
             port = api.set_proxy_port(args.name, port)
             print("no proxy beside the gateway of %s" % args.name if not port else
                   "a proxy on port %d beside the gateway of %s (the next one started from the dashboard)" % (port, args.name))
+        elif args.command == "allocator":
+            value = api.set_allocator(args.name, args.value)
+            print("gateway allocator %s for %s (the next gateway started from the dashboard)" % (value, args.name))
         elif args.command == "proxies":
             found = api.proxies(args.name)
             if args.json:

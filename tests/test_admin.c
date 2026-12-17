@@ -5,6 +5,8 @@
 #include <assert.h>
 #include <utime.h>
 
+static const char *test_program;
+
 static void test_numbers_and_names(void) {
     long number = 0;
     assert(admin_parse_nonnegative("0", 65535, &number) && number == 0);
@@ -345,7 +347,7 @@ static void test_spawn_preserves_template_and_mcp_settings(void) {
         settings.managed = managed;
         settings.kv_limit = 123456789;
         settings.clock_on = true;
-        pid_t child = admin_spawn("/usr/bin/env", arguments, descriptor, &paths, &settings);
+        pid_t child = admin_spawn("/usr/bin/env", arguments, descriptor, &paths, &settings, false);
         assert(child > 0);
         assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
         close(descriptor);
@@ -358,6 +360,31 @@ static void test_spawn_preserves_template_and_mcp_settings(void) {
         free(output);
         assert(unlink(path) == 0);
     }
+#ifdef __APPLE__
+    assert(!system("rm -rf build/test-admin-proteus && "
+                   "mkdir -p build/test-admin-proteus/.moirai/lib && "
+                   "ln -s /usr/lib/libffi-trampolines.dylib "
+                   "build/test-admin-proteus/.moirai/lib/libproteus-cr3.dylib"));
+    {
+        char path[] = "build/test-admin-proteus-env-XXXXXX";
+        int descriptor = mkstemp(path), status;
+        char *const probe_arguments[] = {(char *)test_program, "--env-probe", NULL};
+        assert(descriptor >= 0);
+        paths.moirae = "build/test-admin-proteus/.moirae";
+        paths.moirai = "build/test-admin-proteus/.moirai";
+        settings.proteus = true;
+        pid_t child = admin_spawn(test_program, probe_arguments, descriptor, &paths, &settings, true);
+        assert(child > 0);
+        assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        close(descriptor);
+        char *output = admin_read_file(path, 1024 * 1024);
+        assert(output && !strcmp(output,
+            "build/test-admin-proteus/.moirai/lib/libproteus-cr3.dylib\n"));
+        free(output);
+        assert(unlink(path) == 0);
+    }
+    assert(!system("rm -rf build/test-admin-proteus"));
+#endif
     if (old_templates) { setenv("ANANKE_CHAT_TEMPLATES", old_templates, 1); free(old_templates); }
     else unsetenv("ANANKE_CHAT_TEMPLATES");
     if (old_mcp) { setenv("MOIRAI_BUILTIN_MCP", old_mcp, 1); free(old_mcp); }
@@ -373,7 +400,8 @@ static void test_settings_defaults_and_overrides(void) {
         "[builtin_mcp]\nclock = true\nreflection = false\n"
         "[display]\ntool_calls = true\n"
         "[memory]\nidle_suspend_seconds = 90\n"
-        "[proxy]\nport = 0\n";
+        "[proxy]\nport = 0\n"
+        "[gateway]\nallocator = \"proteus\"\n";
     assert(!system("rm -rf build/test-admin-state && mkdir -p build/test-admin-state/settings"));
     paths.suite_home = admin_strdup("/suite");
     paths.moirae = admin_strdup("/suite/.moirae");
@@ -381,7 +409,7 @@ static void test_settings_defaults_and_overrides(void) {
     paths.ananke = admin_strdup("build/test-admin-state");
     paths.name = admin_strdup("default");
     assert(admin_settings_load(&paths, &settings));
-    assert(settings.idle == 0 && settings.proxy_port == 8888);
+    assert(settings.idle == 0 && settings.proxy_port == 8888 && !settings.proteus);
     path = admin_format("%s/settings/default.toml", paths.ananke);
     descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     assert(descriptor >= 0);
@@ -389,7 +417,7 @@ static void test_settings_defaults_and_overrides(void) {
     close(descriptor);
     assert(admin_settings_load(&paths, &settings));
     assert(settings.managed && settings.clock_on && !settings.reflection_on);
-    assert(settings.tool_calls && settings.idle == 90 && settings.proxy_port == 0);
+    assert(settings.tool_calls && settings.idle == 90 && settings.proxy_port == 0 && settings.proteus);
     free(path);
     admin_paths_free(&paths);
     assert(!system("rm -rf build/test-admin-state"));
@@ -473,7 +501,13 @@ static void test_force_kill_uses_a_detached_process_group(void) {
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--env-probe")) {
+        const char *value = getenv("DYLD_INSERT_LIBRARIES");
+        puts(value ? value : "");
+        return 0;
+    }
+    test_program = argc ? argv[0] : "./build/test_admin";
     test_numbers_and_names();
     test_native_prompt();
     test_native_sandbox_registration();

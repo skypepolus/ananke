@@ -358,6 +358,7 @@ class SettingAndCommandTests(DiskCase):
         with mock.patch.object(tui, "_prompt", lambda screen, label, default="": "-3"):
             tui._act(state, screen, ord("b"))
         self.assertTrue(state.message.startswith("!"), state.message)
+        self.assertIn("allocator: system", tui._settings_line({"settings": {"disk_quota_gib": 2}}))
         self.assertIn("disk quota: 2 GiB", tui._settings_line({"settings": {"disk_quota_gib": 2}}))
         self.assertIn("disk quota: none", tui._settings_line({}))
 

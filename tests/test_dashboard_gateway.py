@@ -34,8 +34,9 @@ if "--check-config" in arguments:
         print("moirai: model alpha contains a missing or non-executable command", file=sys.stderr)
         sys.exit(2)
     sys.exit(0)
-print("stub gateway, MOIRAI_PATH=%%s, catalog=%%s, config=%%s" %% (
-    os.environ.get("MOIRAI_PATH"), os.environ.get("ANANKE_CHAT_TEMPLATES"), value("--config")), flush=True)
+print("stub gateway, MOIRAI_PATH=%%s, catalog=%%s, config=%%s, allocator=%%s" %% (
+    os.environ.get("MOIRAI_PATH"), os.environ.get("ANANKE_CHAT_TEMPLATES"), value("--config"),
+    os.environ.get("DYLD_INSERT_LIBRARIES") or os.environ.get("LD_PRELOAD")), flush=True)
 if os.environ.get("STUB_CRASH"):
     print("boom", flush=True)
     sys.exit(3)
@@ -78,7 +79,9 @@ import http.server, os, sys
 arguments = sys.argv[1:]
 def value(flag):
     return arguments[arguments.index(flag) + 1]
-print("stub proxy", " ".join(arguments), flush=True)
+print("stub proxy", " ".join(arguments),
+      "allocator=" + str(os.environ.get("DYLD_INSERT_LIBRARIES") or os.environ.get("LD_PRELOAD")),
+      flush=True)
 if os.environ.get("STUB_PROXY_CRASH"):
     sys.exit(3)
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -208,8 +211,25 @@ class StartStopTest(GatewayCase):
         api.set_idle_suspend("default", 90, self.home)
         info = self.start()
         config = json.loads(Path(info["config"]).read_text())
-        self.assertEqual(config["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"], {"client_tool_idle_seconds": 90})
+        self.assertEqual(config["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"],
+                         {"client_tool_idle_seconds": 90})
         self.assertNotIn("pressure_suspend", config["models"]["alpha"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS preload variables")
+    def test_proteus_preload_reaches_the_gateway_tree_but_not_the_proxy(self):
+        library = settings.proteus_path(self.moirai)
+        library.parent.mkdir(parents=True, exist_ok=True)
+        library.symlink_to("/usr/lib/libffi-trampolines.dylib")
+        api.set_allocator("default", "proteus", self.home)
+        info = self.start(proxy_port=free_port())
+        self.assertIn("allocator=%s" % library, Path(info["log"]).read_text())
+        self.assertNotIn("allocator=%s" % library, Path(info["proxy"]["log"]).read_text())
+        gateway.stop([info["proxy"]["pid"]])
+        gateway.stop([info["pid"]])
+        library.unlink()
+        with self.assertRaisesRegex(settings.SettingsError, "Proteus is selected"):
+            self.start()
+        api.set_allocator("default", "system", self.home)
 
     def test_refusals_leave_nothing_running(self):
         with self.assertRaisesRegex(gateway.GatewayError, "not installed here"):

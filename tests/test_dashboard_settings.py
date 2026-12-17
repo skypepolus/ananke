@@ -46,6 +46,9 @@ class SettingsTest(HomeCase):
             program = moirai / "bin" / ("moirai-" + server)
             program.write_text("#!/bin/sh\n")
             program.chmod(0o755)
+        proteus = settings.proteus_path(moirai)
+        proteus.parent.mkdir(parents=True)
+        proteus.write_bytes(b"proteus placeholder")
         admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
         settings.toml_path("default").parent.mkdir(parents=True, exist_ok=True)
         settings.toml_path("default").write_text("[custom]\nvalue = 7\n")
@@ -63,6 +66,7 @@ class SettingsTest(HomeCase):
         run("disk", "default", "--quota", "2.5")
         run("mcp", "default", "on", "clock", "timers")
         run("mcp", "default", "off", "timers")
+        run("allocator", "default", "proteus")
         state = settings.load("default")
         self.assertEqual(state["proxy"]["port"], 9001)
         self.assertEqual(state["memory"]["idle_suspend_seconds"], 300)
@@ -71,6 +75,7 @@ class SettingsTest(HomeCase):
         self.assertTrue(state["managed"])
         self.assertTrue(state["builtin_mcp"]["clock"])
         self.assertFalse(state["builtin_mcp"]["timers"])
+        self.assertEqual(state["gateway"]["allocator"], "proteus")
         self.assertIn("[custom]\nvalue = 7", settings.toml_path("default").read_text())
         self.assertEqual(oct(settings.toml_path("default").stat().st_mode & 0o777), "0o600")
 
@@ -157,6 +162,28 @@ class SettingsTest(HomeCase):
         self.assertEqual(Path(environment["MOIRAI_DEFAULT_SYSTEM_FILE"]), settings.prompt_path("default"))
         settings.set_builtin("default", {"reflection": False, "clock": False})
         self.assertEqual(settings.environment("default", moirae, moirai)["MOIRAI_BUILTIN_MCP"], "")
+
+    def test_allocator_selection_is_saved_and_preload_is_scoped(self):
+        moirae, moirai = Path("/m1"), self.root / ".moirai"
+        library = settings.proteus_path(moirai)
+        self.assertEqual(settings.load("default")["gateway"]["allocator"], settings.DEFAULT_ALLOCATOR)
+        with self.assertRaisesRegex(settings.SettingsError, "Proteus is not installed"):
+            settings.set_allocator("default", "proteus", moirai)
+        library.parent.mkdir(parents=True, exist_ok=True)
+        library.write_bytes(b"not loaded in this unit test")
+        self.assertEqual(settings.set_allocator("default", "proteus", moirai), "proteus")
+        with mock.patch.dict(os.environ, {settings.preload_variable(): ""}):
+            environment = settings.environment("default", moirae, moirai)
+        variable = settings.preload_variable()
+        self.assertEqual(environment[variable], str(library))
+        self.assertTrue(settings.proteus_library(moirai))
+        environment[variable] += ":/existing-library"
+        self.assertEqual(settings.proxy_environment(moirai, environment)[variable], "/existing-library")
+        self.assertNotIn(variable, settings.proxy_environment(moirai, {variable: str(library)}))
+        settings.set_allocator("default", "system", moirai)
+        self.assertNotIn(variable, settings.environment("default", moirae, moirai))
+        with self.assertRaisesRegex(settings.SettingsError, "system or proteus"):
+            settings.set_allocator("default", "jemalloc", moirai)
 
     def test_turning_on_needs_the_program(self):
         moirae, moirai = make_installation(self.root / "tree")
@@ -334,6 +361,8 @@ class ApiSettingsTest(HomeCase):
         self.assertEqual(view["prompt"], "Default prompt")
         self.assertEqual(view["environment"]["MOIRAE_PATH"], str(home / ".moirae"))
         self.assertFalse(view["builtin_mcp"]["clock"]["installed"])
+        self.assertEqual(view["allocator"], "system")
+        self.assertFalse(view["proteus_available"])
         with self.assertRaisesRegex(settings.SettingsError, "not installed"):
             api.set_builtin_mcp("default", {"clock": True}, home=home)
         environment = api.gateway_environment("box", home)
@@ -417,6 +446,18 @@ class CliSettingsTest(HomeCase):
         self.assertEqual(settings.summary("box")["idle_suspend_seconds"], 300)
         self.assertIn("off", self.run_cli("idle-suspend", "box", "off")[1][0])
         self.assertEqual(self.run_cli("idle-suspend", "box", "-5")[0], 1)
+
+    def test_allocator_command_and_view(self):
+        moirae, moirai = make_installation(self.root / "box")
+        registry.attach(self.root / "box", "box")
+        self.assertEqual(self.run_cli("allocator", "box", "proteus")[0], 1)
+        library = settings.proteus_path(moirai)
+        library.parent.mkdir(parents=True, exist_ok=True)
+        library.write_bytes(b"not loaded in this unit test")
+        self.assertEqual(self.run_cli("allocator", "box", "proteus")[0], 0)
+        view = json.loads(self.run_cli("settings", "box", "--json")[1][0])
+        self.assertEqual((view["allocator"], view["proteus_available"]), ("proteus", True))
+        self.assertEqual(self.run_cli("allocator", "box", "system")[0], 0)
 
 
 class TuiSettingsTest(HomeCase):

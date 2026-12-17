@@ -70,6 +70,7 @@ final class BackendTests: XCTestCase {
     func testBackendCanLocateWithoutPythonScript() {
         let backend = Backend(python: nil, script: nil, admin: "/tmp/admin")
         XCTAssertTrue(backend.usesAdmin(["status", "--json"]))
+        XCTAssertTrue(backend.usesAdmin(["allocator", "default", "proteus"]))
         XCTAssertNil(backend.python)
         XCTAssertNil(backend.script)
     }

@@ -372,12 +372,14 @@ static void draw(const Dashboard *state) {
     }
     double idle = json_get(settings, "idle_suspend_seconds")->num;
     if (idle > 0) {
-        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   proxy port: %.0f   idle suspend: %.0f s",
+        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   allocator: %s   proxy port: %.0f   idle suspend: %.0f s",
                  process_count && process_count->type == J_NUM ? process_count->num : 0,
+                 member_string(settings, "allocator"),
                  json_get(settings, "proxy_port")->num, idle);
     } else {
-        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   proxy port: %.0f   idle suspend: off",
+        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   allocator: %s   proxy port: %.0f   idle suspend: off",
                  process_count && process_count->type == J_NUM ? process_count->num : 0,
+                 member_string(settings, "allocator"),
                  json_get(settings, "proxy_port")->num);
     }
     if (row < rows - 6) line(row++, columns - 1, text);
@@ -398,7 +400,7 @@ static void draw(const Dashboard *state) {
     snprintf(text, sizeof text, " %s", state->message);
     line(rows - 3, columns - 1, text);
     line(rows - 2, columns - 1,
-         " n models I install x cancel  a attach d detach f forget u start h stop p prompt s conversations q quit");
+         " n models I install x cancel  a attach d detach f forget u start h stop A allocator p prompt s conversations q quit");
     snprintf(text, sizeof text, " auto-refresh %s, interval %d s", state->auto_refresh ? "on" : "off", state->interval);
     line(rows - 1, columns - 1, text);
     refresh();
@@ -1009,6 +1011,13 @@ static int dashboard_main(Dashboard *state) {
             if (dashboard_name(state, name) && prompt_line(" Proxy port (off for none): ", value, sizeof value)) {
                 const char *const args[] = {"proxy", name, value, NULL};
                 command_action(state, args, "saving proxy port...", 0);
+            }
+        } else if (key == 'A') {
+            char name[65] = "", value[16];
+            if (dashboard_name(state, name) &&
+                prompt_line(" Gateway allocator (system/proteus): ", value, sizeof value)) {
+                const char *const args[] = {"allocator", name, value, NULL};
+                command_action(state, args, "saving gateway allocator...", 0);
             }
         } else if (key == 'z') {
             char name[65] = "", value[32];

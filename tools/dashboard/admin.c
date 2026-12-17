@@ -64,6 +64,7 @@ typedef struct {
     double quota;
     bool quota_seen;
     long proxy_port;
+    bool proteus;
     uint64_t kv_limit;
 } AdminSettings;
 
@@ -104,6 +105,8 @@ static bool admin_ends_with(const char *text, const char *suffix);
 static bool admin_program_is(const char *command, const char *name);
 static char *admin_process_environment(pid_t pid);
 static bool admin_environment_owns(const char *environment, const AdminPaths *paths);
+static char *admin_proteus_path(const AdminPaths *paths);
+static bool admin_readable_file(const char *path);
 
 static char *admin_strdup(const char *text) {
     char *copy;
@@ -423,6 +426,25 @@ static int admin_settings_mutation(const AdminPaths *paths, const char *operatio
         }
         section = "memory";
         snprintf(number, sizeof number, "idle_suspend_seconds = %ld", seconds);
+    } else if (!strcmp(operation, "allocator")) {
+        char *library;
+        if (strcmp(value, "system") && strcmp(value, "proteus")) {
+            admin_error("gateway allocator is system or proteus");
+            return 2;
+        }
+        if (!strcmp(value, "proteus")) {
+            library = admin_proteus_path(paths);
+            bool installed = library && admin_readable_file(library);
+            if (!installed) {
+                admin_error("Proteus is not installed (missing %s; run make install)",
+                            library ? library : "<library>");
+                free(library);
+                return 1;
+            }
+            free(library);
+        }
+        section = "gateway";
+        snprintf(number, sizeof number, "allocator = \"%s\"", value);
     } else if (!strcmp(operation, "disk")) {
         char *end;
         double quota = strtod(value, &end);
@@ -658,6 +680,13 @@ static bool admin_settings_load(const AdminPaths *paths, AdminSettings *settings
         } else if (strcmp(section, "proxy") == 0 && strcmp(key, "port") == 0) {
             long number;
             if (admin_parse_nonnegative(value, 65535, &number)) settings->proxy_port = number;
+        } else if (strcmp(section, "gateway") == 0 && strcmp(key, "allocator") == 0) {
+            size_t length = strlen(value);
+            if (length >= 2 && value[0] == '"' && value[length - 1] == '"') {
+                value[length - 1] = '\0';
+                ++value;
+            }
+            settings->proteus = strcmp(value, "proteus") == 0;
         }
         line = next;
     }
@@ -2704,7 +2733,8 @@ static void admin_print_proxies(const AdminProcesses *processes) {
 }
 
 static pid_t admin_spawn(const char *program, char *const arguments[], int log_descriptor,
-                         const AdminPaths *paths, const AdminSettings *settings) {
+                         const AdminPaths *paths, const AdminSettings *settings,
+                         bool preload_allocator) {
     pid_t child = 0;
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
@@ -2713,11 +2743,28 @@ static pid_t admin_spawn(const char *program, char *const arguments[], int log_d
     size_t env_count = 0;
     size_t allocated_count = 0;
     char *entry;
+    char *proteus = NULL;
+#ifdef __APPLE__
+    const char *preload_name = "DYLD_INSERT_LIBRARIES";
+#else
+    const char *preload_name = "LD_PRELOAD";
+#endif
+    bool use_proteus = settings->proteus && preload_allocator;
+    const char *previous_preload = use_proteus ? getenv(preload_name) : NULL;
+    if (use_proteus) {
+        proteus = admin_proteus_path(paths);
+        if (!proteus || !admin_readable_file(proteus)) {
+            free(proteus);
+            errno = ENOENT;
+            return -1;
+        }
+    }
     int spawn_error = posix_spawn_file_actions_init(&actions);
-    if (spawn_error) { errno = spawn_error; return -1; }
+    if (spawn_error) { free(proteus); errno = spawn_error; return -1; }
     spawn_error = posix_spawnattr_init(&attributes);
     if (spawn_error) {
         posix_spawn_file_actions_destroy(&actions);
+        free(proteus);
         errno = spawn_error;
         return -1;
     }
@@ -2741,7 +2788,9 @@ static pid_t admin_spawn(const char *program, char *const arguments[], int log_d
             !strncmp(*cursor, "MOIRAE_KV_CACHE_LIMIT_BYTES=", 29) ||
             !strncmp(*cursor, "MYTH_OF_ER_HOME=", 16) ||
             !strncmp(*cursor, "MOIRAI_DEFAULT_SYSTEM_FILE=", 27) ||
-            !strncmp(*cursor, "MOIRAI_BUILTIN_MCP=", sizeof("MOIRAI_BUILTIN_MCP=") - 1))
+            !strncmp(*cursor, "MOIRAI_BUILTIN_MCP=", sizeof("MOIRAI_BUILTIN_MCP=") - 1) ||
+            (use_proteus && !strncmp(*cursor, preload_name, strlen(preload_name)) &&
+             (*cursor)[strlen(preload_name)] == '='))
             continue;
         env[env_count++] = *cursor;
     }
@@ -2751,6 +2800,12 @@ static pid_t admin_spawn(const char *program, char *const arguments[], int log_d
     if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
     entry = admin_format("MYTH_OF_ER_HOME=%s", paths->suite_home);
     if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+    if (use_proteus) {
+        entry = previous_preload && *previous_preload ?
+            admin_format("%s=%s:%s", preload_name, proteus, previous_preload) :
+            admin_format("%s=%s", preload_name, proteus);
+        if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
+    }
     if (settings->kv_limit) {
         entry = admin_format("MOIRAE_KV_CACHE_LIMIT_BYTES=%llu", (unsigned long long)settings->kv_limit);
         if (entry) { env[env_count++] = entry; allocated_env[allocated_count++] = entry; }
@@ -2801,6 +2856,7 @@ static pid_t admin_spawn(const char *program, char *const arguments[], int log_d
     for (size_t i = 0; i < allocated_count; i++) free(allocated_env[i]);
     free(allocated_env);
     free(env);
+    free(proteus);
     if (spawn_error) { errno = spawn_error; return -1; }
     return child;
 fail:
@@ -2809,6 +2865,7 @@ fail:
     for (size_t i = 0; i < allocated_count; i++) free(allocated_env[i]);
     free(allocated_env);
     free(env);
+    free(proteus);
     return -1;
 }
 
@@ -2912,6 +2969,17 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
         close(start_lock);
         return 1;
     }
+    if (settings.proteus) {
+        char *proteus = admin_proteus_path(paths);
+        if (!proteus || !admin_readable_file(proteus)) {
+            admin_error("Proteus is selected but is not installed (missing %s; run make install)",
+                        proteus ? proteus : "<library>");
+            free(proteus);
+            close(start_lock);
+            return 1;
+        }
+        free(proteus);
+    }
     if (!admin_processes_scan(paths, &processes)) {
         admin_error("cannot inspect running processes");
         close(start_lock);
@@ -2997,10 +3065,13 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
     gateway_args[3] = "--socket";
     gateway_args[4] = socket_path;
     gateway_args[5] = NULL;
-    gateway_pid = admin_spawn(gateway_binary, gateway_args, gateway_log_fd, paths, &settings);
+    gateway_pid = admin_spawn(gateway_binary, gateway_args, gateway_log_fd, paths, &settings, true);
     close(gateway_log_fd);
     gateway_log_fd = -1;
-    if (gateway_pid < 0) goto failure;
+    if (gateway_pid < 0) {
+        admin_error("cannot start the gateway: %s", strerror(errno));
+        goto failure;
+    }
     gateway_ready = admin_wait_ready(gateway_pid, socket_path, 0, 20);
     if (gateway_ready < 0) {
         admin_error("the gateway stopped at once; see %s", gateway_log);
@@ -3025,10 +3096,13 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
                         proxy_binary, socket_path, proxy_port);
                 snprintf(number, sizeof(number), "%d", proxy_port);
                 admin_proxy_arguments(proxy_args, proxy_binary, socket_path, number);
-                proxy_pid = admin_spawn(proxy_binary, proxy_args, proxy_log_fd, paths, &settings);
+                proxy_pid = admin_spawn(proxy_binary, proxy_args, proxy_log_fd, paths, &settings, false);
                 close(proxy_log_fd);
                 proxy_log_fd = -1;
-                if (proxy_pid < 0) goto failure_after_start;
+                if (proxy_pid < 0) {
+                    admin_error("cannot start the proxy: %s", strerror(errno));
+                    goto failure_after_start;
+                }
                 proxy_ready = admin_wait_ready(proxy_pid, socket_path, proxy_port, 10);
             }
         }
@@ -3240,11 +3314,25 @@ static bool admin_executable(const char *path) {
     return stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode) && access(path, X_OK) == 0;
 }
 
+static char *admin_proteus_path(const AdminPaths *paths) {
+#ifdef __APPLE__
+    return admin_format("%s/lib/libproteus-cr3.dylib", paths->moirai);
+#else
+    return admin_format("%s/lib/libproteus-cr3.so", paths->moirai);
+#endif
+}
+
+static bool admin_readable_file(const char *path) {
+    struct stat metadata;
+    return stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode) &&
+           access(path, R_OK) == 0;
+}
+
 static int admin_settings_json(const AdminPaths *paths) {
     AdminSettings settings;
-    char *prompt_path, *prompt = NULL, *templates, *builtins, *program;
+    char *prompt_path, *prompt = NULL, *templates, *builtins, *program, *proteus_library;
     char error[512];
-    bool clocks[3], installed[3];
+    bool clocks[3], installed[3], proteus_available;
     const char *names[3] = {"clock", "timers", "reflection"};
     AdminBuffer output = {0};
     size_t index;
@@ -3264,6 +3352,8 @@ static int admin_settings_json(const AdminPaths *paths) {
         return 1;
     }
     templates = admin_format("%s/share/chat_templates.json", paths->moirai);
+    proteus_library = admin_proteus_path(paths);
+    proteus_available = proteus_library && admin_readable_file(proteus_library);
     clocks[0] = settings.clock_on;
     clocks[1] = settings.timers_on;
     clocks[2] = settings.reflection_on;
@@ -3304,6 +3394,12 @@ static int admin_settings_json(const AdminPaths *paths) {
         snprintf(number, sizeof(number), "%ld", settings.proxy_port);
         admin_buffer_string(&output, number);
     }
+    admin_buffer_string(&output, ",\"allocator\":");
+    admin_json_string(&output, settings.proteus ? "proteus" : "system");
+    admin_buffer_string(&output, ",\"proteus_available\":");
+    admin_buffer_string(&output, proteus_available ? "true" : "false");
+    admin_buffer_string(&output, ",\"proteus_library\":");
+    admin_json_string(&output, proteus_library);
     admin_buffer_string(&output, ",\"environment\":{\"MOIRAE_PATH\":");
     admin_json_string(&output, paths->moirae);
     admin_buffer_string(&output, ",\"MOIRAI_PATH\":");
@@ -3329,12 +3425,21 @@ static int admin_settings_json(const AdminPaths *paths) {
         admin_json_string(&output, builtins);
         free(builtins);
     }
+    if (settings.proteus && proteus_available) {
+#ifdef __APPLE__
+        admin_buffer_string(&output, ",\"DYLD_INSERT_LIBRARIES\":");
+#else
+        admin_buffer_string(&output, ",\"LD_PRELOAD\":");
+#endif
+        admin_json_string(&output, proteus_library);
+    }
     admin_buffer_string(&output, "}}\n");
     fputs(output.text, stdout);
     admin_buffer_free(&output);
     free(prompt_path);
     free(prompt);
     free(templates);
+    free(proteus_library);
     return 0;
 }
 
@@ -3400,6 +3505,8 @@ static void admin_settings_summary_json(AdminBuffer *output, const AdminPaths *p
     admin_buffer_string(output, ",\"proxy_port\":");
     snprintf(number, sizeof number, "%ld", settings.proxy_port);
     admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"allocator\":");
+    admin_json_string(output, settings.proteus ? "proteus" : "system");
     admin_buffer_string(output, ",\"builtin_mcp\":[");
     enabled[0] = settings.clock_on;
     enabled[1] = settings.timers_on;
@@ -3750,6 +3857,7 @@ static void admin_usage(void) {
           "  detach NAME [--force]\n"
           "  forget NAME\n"
           "  proxy NAME PORT|off\n"
+          "  allocator NAME system|proteus\n"
           "  idle-suspend NAME SECONDS|off\n"
           "  display NAME on|off\n"
           "  mcp NAME on|off SERVER [--force]\n"
@@ -4084,7 +4192,8 @@ int main(int argc, char **argv) {
                 return 2;
             }
             lines = (int)(parsed ? parsed : 1);
-        } else if (strcmp(command, "proxy") == 0 || strcmp(command, "idle-suspend") == 0 ||
+        } else if (strcmp(command, "proxy") == 0 || strcmp(command, "allocator") == 0 ||
+                   strcmp(command, "idle-suspend") == 0 ||
                    strcmp(command, "display") == 0 || strcmp(command, "mcp") == 0) {
             if (!setting_value) setting_value = argv[index];
             else if (strcmp(command, "mcp") == 0 && server_count < 16)
@@ -4179,7 +4288,8 @@ int main(int argc, char **argv) {
         } else result = admin_disk_collect(&paths);
     } else if (strcmp(command, "detach") == 0 || strcmp(command, "forget") == 0) {
         result = admin_detach_or_forget(&paths, strcmp(command, "forget") == 0, force);
-    } else if (strcmp(command, "proxy") == 0 || strcmp(command, "idle-suspend") == 0 ||
+    } else if (strcmp(command, "proxy") == 0 || strcmp(command, "allocator") == 0 ||
+               strcmp(command, "idle-suspend") == 0 ||
                strcmp(command, "display") == 0 || strcmp(command, "mcp") == 0) {
         if (!setting_value || (strcmp(command, "mcp") == 0 && !server_count)) {
             admin_error("%s is missing an action value", command);

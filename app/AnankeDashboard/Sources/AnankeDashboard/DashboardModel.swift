@@ -434,6 +434,15 @@ final class DashboardModel: ObservableObject {
 
     // ---- the OpenAI proxy beside the gateway ----
 
+    func setGatewayAllocator(_ allocator: String) {
+        guard let name = selection else { return }
+        change(["allocator", name, allocator],
+               done: "gateway allocator \(allocator) for \(name); the next start applies it") { [weak self] in
+            self?.loadDetail()
+            self?.refresh(full: true)
+        }
+    }
+
     /// The port of the proxy that the next gateway started from here gets beside it (0: none).
     func setProxyPort(_ port: Int) {
         guard let name = selection else { return }

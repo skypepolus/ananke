@@ -36,7 +36,7 @@ the bundle is.
 Terminal keys: up/down (or `k`/`j`) select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 10 s), `g` refresh
 now, `c` clone, `a` attach, `d` detach, `f` forget, `o` export, `l` import, `p` default prompt, `m` built-in
 MCP, `s` conversations, `t` live-activity display, `n` list models, uppercase `I` install, `u` start a gateway, `h`
-stop it, `w` proxy setting, `z` idle suspend, `b` disk quota, `v` approvals, `x` cancel an active install, and `q`
+stop it, `w` proxy setting, uppercase `A` gateway allocator, `z` idle suspend, `b` disk quota, `v` approvals, `x` cancel an active install, and `q`
 cancel an active install and quit.
 
 ## Commands
@@ -62,6 +62,7 @@ window use those forms for supported flows.
 | `env NAME [--json]` | the variables that point a gateway at the installation, as `export` lines |
 | `run NAME -- COMMAND...` | run a command (a gateway) in that environment |
 | `proxy NAME PORT\|off` | save the port of the OpenAI proxy that `start` starts beside the gateway (see "Starting a gateway") |
+| `allocator NAME system\|proteus` | select the allocator for the next gateway and its engine workers |
 | `proxies NAME [--json]` | the OpenAI proxies running against an installation |
 | `start NAME [--host ADDR] [--model ID] [--config FILE] [--proxy-port N \| --no-proxy] [--json]` | start a detached gateway for the installation, with its settings (see "Starting a gateway") |
 | `stop NAME [--force]` | stop the installation's gateway (SIGTERM, which lets it shut its engines down; `--force` kills its remaining process group after 30 s) |
@@ -167,8 +168,8 @@ families and reference tooling. The conversation view uses `s`, lists editabilit
 record and its lock, and edits a replayable idle session with `e`. Prompt
 editing uses `VISUAL`, then `EDITOR`, then `vi`;
 arguments are parsed without shell expansion. `a`, `d`, and `f` attach, detach,
-and forget sandboxes; `m`, `t`, `z`, `b`, and `w` edit MCP, tool display, idle
-suspend, quota, and proxy settings. `ananke-approvals` is also
+and forget sandboxes; `m`, `t`, `A`, `z`, `b`, and `w` edit MCP, tool display,
+gateway allocator, idle suspend, quota, and proxy settings. `ananke-approvals` is also
 available as a standalone view.
 The default installation's system prompt is also read and written by the
 shared C core; the window and existing TUI use native writes when the admin
@@ -189,11 +190,14 @@ Starting:
    names; a path over the 103 bytes a Unix socket holds is refused with a message that says so. The environment is the
    installation's: its `MOIRAE_PATH` and `MOIRAI_PATH`, the settings chosen in the dashboard (default system prompt,
    built-in MCP servers) and `ANANKE_CHAT_TEMPLATES`, which points at this checkout's `chat_templates.json` (a gateway
-   otherwise looks for it relative to the directory it runs in; a value you set yourself is kept);
+   otherwise looks for it relative to the directory it runs in; a value you set yourself is kept). When the saved
+   allocator is `proteus`, `DYLD_INSERT_LIBRARIES` points at
+   `<MOIRAI_PATH>/lib/libproteus-cr3.dylib`; the engine worker processes inherit it from the gateway;
 4. waits up to 20 s until the socket answers the native `hello` and `ready`, and reports the socket, the process ID and the
    log, `<ANANKE_HOME>/logs/NAME.gateway.log` (private, appended to, and cut back to its last 512 KiB when it passes 4 MiB);
 5. with an OpenAI proxy (the default), starts `moirai-proxy --socket <the gateway's socket> --host H --port P --reasoning field` the same way
-   (detached, the same environment, its log `NAME.proxy.log`) and waits up to 10 s for its `/health`.
+   (detached, the installation environment, its log `NAME.proxy.log`) and waits up to 10 s for its `/health`.
+   The dashboard removes only the selected Proteus preload from the proxy environment, so the proxy stays on system malloc.
 
 **The proxy beside the gateway.** The proxy (moirai/README.md, "OpenAI proxy") is what Chatbox and other OpenAI clients
 should talk to: it keeps each chat in a conversation of the gateway, so a long chat is compacted and not refused and
@@ -209,6 +213,16 @@ without it. The proxy is found by its command line like the gateway (`proxies NA
 gateway that cannot finish model shutdown within 30 seconds has its detached process group killed rather than leaving an
 engine or output frontend orphaned. The process tree identifies the C runtimes' spawned connection/state processes as
 `worker` nodes. The command-line `stop` reports remaining PIDs unless `--force` is supplied.
+
+**Gateway allocator.** The Swift Settings tab's **Use Proteus for the gateway
+process tree** switch, uppercase `A` in the terminal, and
+`allocator NAME system|proteus` select the allocator persisted in
+`[gateway] allocator`. The choice applies to the next dashboard start, not a
+gateway that is already running. System malloc is the default. Selecting
+Proteus requires `<MOIRAI_PATH>/lib/libproteus-cr3.dylib`; the root umbrella
+`make install` builds and installs that library. The preload reaches the
+Moirai gateway and the engine processes it starts, but not the separately
+started OpenAI proxy.
 
 **Stopping an idle model.** A coding client (`moirai-chat --workspace`) that runs its tools can leave the model waiting a
 long time with its memory held. The setting `[memory] idle_suspend_seconds` (window: Settings tab, Gateway box; terminal:
@@ -303,6 +317,7 @@ Settings belong to an installation, named `default` or by its sandbox, and are k
                                         [memory] idle_suspend_seconds = 120
                                         [disk] quota_gib = 200
                                         [proxy] port = 8888 (0 turns the proxy off)
+                                        [gateway] allocator = "system" (or "proteus")
 ~/.ananke/settings/<name>.system.txt    the default system prompt
 ```
 
@@ -319,6 +334,7 @@ these files. The dashboard hands them over in the environment (`env`, or `run`, 
 | `MOIRAE_PATH`, `MOIRAI_PATH` | always | the installation's trees |
 | `MOIRAI_DEFAULT_SYSTEM_FILE` | a prompt is set | opens every new managed conversation that has no system message; read per conversation, so an edit applies at once |
 | `MOIRAI_BUILTIN_MCP` | a selection was saved | exactly the listed built-in servers are on; before any selection the gateway's configuration file decides |
+| `DYLD_INSERT_LIBRARIES` (macOS) / `LD_PRELOAD` (other POSIX) | gateway allocator is `proteus` | preloads `<MOIRAI_PATH>/lib/libproteus-cr3` for the gateway process tree |
 
 Turning a server on is refused while `moirai-<name>` is not installed in `<moirai>/bin` (`make install`, `--force`
 overrides). `timers` brings the gateway's wake-up scheduler with it (`wakeups`), in either gateway.
@@ -333,7 +349,8 @@ dashboard never edits a conversation a gateway is using, and a gateway never see
 replaced atomically).
 
 In the terminal: `p` edits the default prompt in `$VISUAL` or `$EDITOR` (`vi` otherwise), `m` toggles a built-in
-server, `s` opens the conversation list (`e` edits one, `q` returns), `x` shows the `run` command. In the window the
+server, uppercase `A` selects the gateway allocator, `s` opens the conversation list (`e` edits one, `q` returns), `x`
+shows the `run` command. In the window the
 Settings and Conversations tabs do the same, with a field for the prompt and a copy button for the environment.
 
 ## Realtime model activity (phase 3)

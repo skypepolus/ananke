@@ -134,6 +134,7 @@ def settings_view(name, home=None):
     paths = _paths(name, home)
     state = settings.load(name)
     present = settings.installed(paths["moirai"])
+    proteus = settings.proteus_library(paths["moirai"])
     return {"name": name, "prompt": settings.get_prompt(name), "prompt_file": str(settings.prompt_path(name)),
             "max_prompt_bytes": settings.MAX_PROMPT_BYTES, "managed": state["managed"],
             "builtin_mcp": {server: {"on": state["builtin_mcp"][server], "installed": present[server]}
@@ -141,6 +142,8 @@ def settings_view(name, home=None):
             "tool_calls": state["display"]["tool_calls"],
             "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
             "disk_quota_gib": state["disk"]["quota_gib"], "proxy_port": state["proxy"]["port"],
+            "allocator": state["gateway"]["allocator"], "proteus_available": proteus is not None,
+            "proteus_library": str(proteus) if proteus else str(settings.proteus_path(paths["moirai"])),
             "environment": settings.environment(name, paths["moirae"], paths["moirai"])}
 
 
@@ -148,6 +151,12 @@ def set_proxy_port(name, port, home=None):
     """Sets the port of the OpenAI proxy started beside a gateway (0: none); it applies to the next gateway started."""
     _paths(name, home)
     return settings.set_proxy_port(name, port)
+
+
+def set_allocator(name, allocator, home=None):
+    """Selects the allocator used by the next gateway process tree."""
+    paths = _paths(name, home)
+    return settings.set_allocator(name, allocator, paths["moirai"])
 
 
 def proxies(name, home=None):
@@ -323,6 +332,13 @@ def _gateway_paths(name, home):
     return paths, environment
 
 
+def _require_gateway_allocator(name, paths):
+    if (settings.load(name)["gateway"]["allocator"] == "proteus"
+            and not settings.proteus_library(paths["moirai"])):
+        raise settings.SettingsError("Proteus is selected but is not installed at %s"
+                                     % settings.proteus_path(paths["moirai"]))
+
+
 def gateway_models(name, home=None):
     """The models a gateway on installation `name` could serve: {"default": ID, "models": [ID, ...]}."""
     paths, environment = _gateway_paths(name, home)
@@ -334,6 +350,7 @@ def start_gateway(name, model=None, config=None, home=None, proxy_port=None, hos
     only; the OpenAI proxy that starts beside it, on `host` and `proxy_port`, is the one network listener. `proxy_port`
     is the installation's `[proxy] port` setting (8888 unless it says otherwise) when it is None (0: none)."""
     paths, environment = _gateway_paths(name, home)
+    _require_gateway_allocator(name, paths)
     running = gateways(name, home)
     if running:
         raise gateway.GatewayError("a gateway already runs against %s (pid %d, socket %s); stop it first "
@@ -377,6 +394,8 @@ def run_gateway(name, command, home=None):
     """Replaces this process with `command`, run in the environment of installation `name`."""
     if not command:
         raise registry.RegistryError("no command to run")
+    paths = _paths(name, home)
+    _require_gateway_allocator(name, paths)
     environment = dict(os.environ, **gateway_environment(name, home))
     try:
         os.execvpe(command[0], command, environment)

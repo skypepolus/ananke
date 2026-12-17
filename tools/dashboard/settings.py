@@ -6,6 +6,7 @@ They live beside the sandbox registry, never in it (the registry reads only `~/.
                                             [memory] idle_suspend_seconds = 120   (absent or 0: off)
                                             [disk] quota_gib = 200                (absent or 0: no quota; disk.py)
                                             [proxy] port = 8081                   (absent: 8888; 0: no OpenAI proxy beside the gateway)
+                                            [gateway] allocator = "proteus"        (absent or "system": system malloc)
     ~/.ananke/settings/<name>.system.txt    the default system prompt (absent: none)
 
 `<name>` is `default` for the default installation or a sandbox's name. The gateways read them from their
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 from . import registry, tomlio
@@ -28,6 +30,8 @@ MAX_IDLE_SUSPEND = 24 * 60 * 60
 # Idle-model suspension is opt-in: a newly initialized installation leaves it off.
 DEFAULT_IDLE_SUSPEND = 0
 DEFAULT_PROXY_PORT = 8888
+ALLOCATORS = ("system", "proteus")
+DEFAULT_ALLOCATOR = "system"
 MAX_QUOTA_GIB = 1_000_000
 DEFAULT = "default"
 # The chat-template catalog a gateway needs; it only looks for it beside a checkout, from the directory it runs in.
@@ -77,9 +81,9 @@ def _data(name):
 
 def load(name):
     """{"managed": bool, "builtin_mcp": {server: bool}, "display": {"tool_calls": bool}, "memory":
-    {"idle_suspend_seconds": int}, "disk": {"quota_gib": number}, "proxy": {"port": int}}; `managed` is whether the MCP
-    selection was ever saved. Idle suspend is off until explicitly set; 0 is off. The proxy port
-    is DEFAULT_PROXY_PORT until it is set; 0 is none."""
+    {"idle_suspend_seconds": int}, "disk": {"quota_gib": number}, "proxy": {"port": int},
+    "gateway": {"allocator": "system"|"proteus"}}; `managed` is whether the MCP selection was ever saved. Idle suspend is
+    off until explicitly set; 0 is off. The proxy port is DEFAULT_PROXY_PORT until it is set; 0 is none."""
     selection = {server: False for server in BUILTIN}
     managed = False
     data = _data(name)
@@ -95,6 +99,10 @@ def load(name):
     idle = memory.get("idle_suspend_seconds") if isinstance(memory, dict) else None
     section = data.get("proxy")
     proxy = section.get("port") if isinstance(section, dict) else None
+    section = data.get("gateway")
+    allocator = section.get("allocator") if isinstance(section, dict) else DEFAULT_ALLOCATOR
+    if allocator not in ALLOCATORS:
+        allocator = DEFAULT_ALLOCATOR
     if type(proxy) is not int or not 0 <= proxy <= 65535:
         proxy = DEFAULT_PROXY_PORT    # not set, or not a usable port; an explicit 0 is the choice of none
     if type(idle) is not int or not 0 <= idle <= MAX_IDLE_SUSPEND:
@@ -103,7 +111,66 @@ def load(name):
             "display": {"tool_calls": isinstance(display, dict) and display.get("tool_calls") is True},
             "memory": {"idle_suspend_seconds": idle},
             "disk": {"quota_gib": quota if type(quota) in (int, float) and 0 < quota <= MAX_QUOTA_GIB else 0},
-            "proxy": {"port": proxy}}
+            "proxy": {"port": proxy},
+            "gateway": {"allocator": allocator}}
+
+
+def proteus_path(moirai_root):
+    """The Proteus interposer installed beside Moirai, even when it is not present."""
+    extension = ".dylib" if sys.platform == "darwin" else ".so"
+    return Path(moirai_root) / "lib" / ("libproteus-cr3" + extension)
+
+
+def proteus_library(moirai_root):
+    """The readable installed Proteus library, or None."""
+    path = proteus_path(moirai_root)
+    return path if path.is_file() and os.access(path, os.R_OK) else None
+
+
+def preload_variable():
+    return "DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD"
+
+
+def set_allocator(name, allocator, moirai_root):
+    """Selects system malloc or the installed Proteus interposer for the next gateway process tree."""
+    if allocator not in ALLOCATORS:
+        raise SettingsError("the gateway allocator is system or proteus")
+    if allocator == "proteus" and not proteus_library(moirai_root):
+        raise SettingsError("Proteus is not installed (missing %s; run make install)" % proteus_path(moirai_root))
+    data = _data(name)
+    data["gateway"] = {"allocator": allocator}
+    _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))
+    return allocator
+
+
+def allocator_environment(name, moirai_root, environment):
+    """Adds the selected allocator preload to a copy of `environment`, when available."""
+    result = dict(environment)
+    if load(name)["gateway"]["allocator"] != "proteus":
+        return result
+    library = proteus_library(moirai_root)
+    if library is None:
+        return result
+    variable = preload_variable()
+    previous = result.get(variable) or os.environ.get(variable, "")
+    entries = [entry for entry in previous.split(":") if entry and entry != str(library)]
+    result[variable] = ":".join([str(library)] + entries)
+    return result
+
+
+def proxy_environment(moirai_root, environment):
+    """Removes only this installation's Proteus interposer; the separately started proxy stays on system malloc."""
+    result = dict(environment)
+    variable = preload_variable()
+    value = result.get(variable)
+    library = str(proteus_path(moirai_root))
+    if value:
+        entries = [entry for entry in value.split(":") if entry and entry != library]
+        if entries:
+            result[variable] = ":".join(entries)
+        else:
+            result.pop(variable, None)
+    return result
 
 
 def set_idle_suspend(name, seconds):
@@ -253,7 +320,7 @@ def environment(name, moirae_root, moirai_root):
     state = load(name)
     if state["managed"]:
         result["MOIRAI_BUILTIN_MCP"] = ",".join(server for server in BUILTIN if state["builtin_mcp"][server])
-    return result
+    return allocator_environment(name, moirai_root, result)
 
 
 def summary(name):
@@ -261,6 +328,7 @@ def summary(name):
     return {"prompt": has_prompt(name), "managed": state["managed"], "tool_calls": state["display"]["tool_calls"],
             "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
             "disk_quota_gib": state["disk"]["quota_gib"], "proxy_port": state["proxy"]["port"],
+            "allocator": state["gateway"]["allocator"],
             "builtin_mcp": [server for server in BUILTIN if state["builtin_mcp"][server]]}
 
 

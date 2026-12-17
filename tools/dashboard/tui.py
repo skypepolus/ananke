@@ -7,7 +7,7 @@ into a sandbox, a attach a sandbox, d detach, f forget, o export the selected in
 settings, l import an export into a new sandbox, p edit the default system prompt, m turn a built-in MCP server
 on or off, x show how to run a gateway by hand, u start a gateway for the selected installation (detached; it keeps running
 when the dashboard quits) and h stop it, s conversations (e edits the system prompt of one that no
-gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of the OpenAI proxy that u starts beside the gateway (8888 unless set; off for none; h stops both), z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
+gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of the OpenAI proxy that u starts beside the gateway (8888 unless set; off for none; h stops both), A switch the gateway allocator between system and Proteus, z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s),
 t show or hide the realtime reasoning and tool calls of the selected installation's gateway (followed through its native
 socket), n the models that can be installed (i installs one after
 you accept its license, k cancels), q quit.
@@ -307,8 +307,9 @@ def _settings_line(entry):
         else "not chosen (the configuration file decides)"
     idle = info.get("idle_suspend_seconds") or 0
     quota = info.get("disk_quota_gib") or 0
-    return "   system prompt: %s    built-in MCP: %s    live activity: %s    idle suspend: %s    disk quota: %s    proxy: %s" % (
+    return "   system prompt: %s    built-in MCP: %s    live activity: %s    allocator: %s    idle suspend: %s    disk quota: %s    proxy: %s" % (
         "set" if info.get("prompt") else "none", chosen, "shown" if info.get("tool_calls") else "hidden",
+        info.get("allocator") or settings.DEFAULT_ALLOCATOR,
         "%d s" % idle if idle else "off", "%g GiB" % quota if quota else "none",
         "port %d" % info["proxy_port"] if info.get("proxy_port") else "none")
 
@@ -419,7 +420,7 @@ def _render_main(state, width, height):
                 lines.append(("     nothing yet: the display shows activity received while it is open", "dim"))
     return _footer(state, width, height, lines,
                    (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t activity n models",
-                    " u start h stop w proxy z idle suspend b disk quota v approvals x run r auto i rate g refresh q quit"))
+                    " u start h stop w proxy A allocator z idle b quota v approvals r auto i rate g refresh q quit"))
 
 
 def _prompt(screen, label, default=""):
@@ -581,6 +582,13 @@ def _act(state, screen, key):
             state.message = "live model activity %s for %s" % ("on" if on else "off", entry["name"])
             state.read_scan()
             state.sync_feed()
+        elif key == ord("A") and entry is not None:
+            view = api.settings_view(entry["name"], state.home)
+            after = "system" if view["allocator"] == "proteus" else "proteus"
+            api.set_allocator(entry["name"], after, state.home)
+            state.message = "gateway allocator %s for %s (applies to the next gateway start)" % (
+                after, entry["name"])
+            state.read_scan()
         elif key == ord("z") and entry is not None:
             steps = (0, 60, 120, 300, 600)
             now = (entry.get("settings") or {}).get("idle_suspend_seconds") or 0
@@ -722,7 +730,7 @@ def _act_session(state, screen):
 
 
 # The keys of the main view that _act handles; the loop in run() sends only these there (tests check the two agree).
-ACT_KEYS = tuple(ord(letter) for letter in "cadfpmxstnoluhzvbw")
+ACT_KEYS = tuple(ord(letter) for letter in "cadfpmxstnoluhzvbwA")
 
 
 def run(home=None):

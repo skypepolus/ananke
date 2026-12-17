@@ -116,12 +116,18 @@ struct InstallationSettings: Codable, Hashable {
     var idleSuspendSeconds: Int?
     var diskQuotaGib: Double?
     var proxyPort: Int?    // the OpenAI proxy started beside a gateway; 0 or nil: none
+    var allocator: String?
+    var proteusAvailable: Bool?
+    var proteusLibrary: String?
 
     enum CodingKeys: String, CodingKey {
         case name, prompt, managed, environment
         case idleSuspendSeconds = "idle_suspend_seconds"
         case diskQuotaGib = "disk_quota_gib"
         case proxyPort = "proxy_port"
+        case allocator
+        case proteusAvailable = "proteus_available"
+        case proteusLibrary = "proteus_library"
         case promptFile = "prompt_file"
         case maxPromptBytes = "max_prompt_bytes"
         case builtinMcp = "builtin_mcp"

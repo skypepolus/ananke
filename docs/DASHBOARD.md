@@ -20,8 +20,13 @@ python3 tools/ananke_dash.py status [--json]      # what the windows show, as te
 ```
 
 The installed window and native terminal dashboard do not start Python for the
-supported dashboard flow. Root `make install` and `make upgrade` also have no
-Python prerequisite from a clean checkout; Python is needed only for tests, reference tooling, and
+supported dashboard flow. Root `make install`, `make upgrade` and `make upgrade-app`
+have no Python prerequisite from a clean checkout, but they rebuild Moirae's
+Metal kernels and therefore need full Xcode plus its separately downloaded
+`MetalToolchain` component. If the root preflight says the Metal compiler is
+missing, run `xcodebuild -downloadComponent MetalToolchain`, then verify with
+`xcrun --sdk macosx metal --version`, `xcrun --sdk macosx --find metallib` and
+root `make check`. Python is needed only for tests, reference tooling, and
 unsupported legacy model families. The legacy
 Python dashboard needs only the standard library (3.9 or later); set `ANANKE_DASH_SCRIPT`
 and `ANANKE_PYTHON` only to enable its fallback. Keep SwiftPM's
@@ -335,6 +340,11 @@ these files. The dashboard hands them over in the environment (`env`, or `run`, 
 | `MOIRAI_DEFAULT_SYSTEM_FILE` | a prompt is set | opens every new managed conversation that has no system message; read per conversation, so an edit applies at once |
 | `MOIRAI_BUILTIN_MCP` | a selection was saved | exactly the listed built-in servers are on; before any selection the gateway's configuration file decides |
 | `DYLD_INSERT_LIBRARIES` (macOS) / `LD_PRELOAD` (other POSIX) | gateway allocator is `proteus` | preloads `<MOIRAI_PATH>/lib/libproteus-cr3` for the gateway process tree |
+
+Whatever else is in the dashboard's own environment goes to the gateway unchanged, and from the gateway to the engine
+backends it starts. An engine's own switches arrive that way: `MOIRAE_QWEN_MAX_GEN_TOKENS`, the ceiling on a reply's
+length (8,192 generated tokens by default, reasoning included), set in the environment the dashboard is started with,
+holds for the backends of a gateway started after that. `moirai-chat`'s environment is not read for it.
 
 Turning a server on is refused while `moirai-<name>` is not installed in `<moirai>/bin` (`make install`, `--force`
 overrides). `timers` brings the gateway's wake-up scheduler with it (`wakeups`), in either gateway.

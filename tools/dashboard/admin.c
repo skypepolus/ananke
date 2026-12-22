@@ -1188,6 +1188,7 @@ static const char *admin_phase_name(const char *phase) {
     if (!strcmp(phase, "metadata")) return "downloading metadata";
     if (!strcmp(phase, "vocabulary")) return "converting the vocabulary";
     if (!strcmp(phase, "weights")) return "streaming FP16 weights";
+    if (!strcmp(phase, "weights_q4_k_m")) return "streaming Q4_K_M weights";
     if (!strcmp(phase, "vision")) return "streaming the vision tower";
     if (!strcmp(phase, "quantize")) return "making Q4_K_M";
     if (!strcmp(phase, "finish")) return "finishing";
@@ -1196,7 +1197,7 @@ static const char *admin_phase_name(const char *phase) {
 
 static double admin_phase_share(const char *phase) {
     if (!strcmp(phase, "metadata") || !strcmp(phase, "vocabulary")) return 1;
-    if (!strcmp(phase, "weights")) return 70;
+    if (!strcmp(phase, "weights") || !strcmp(phase, "weights_q4_k_m")) return 70;
     if (!strcmp(phase, "vision")) return 3;
     if (!strcmp(phase, "quantize")) return 25;
     return 1;
@@ -1581,9 +1582,12 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
             char *quantizer = admin_format("%s/bin/moirae_quantize", paths->moirae);
             char *checkout = admin_format("%s/build/moirae_quantize",
                                           paths->suite_home);
+            char *native_installer = admin_format(
+                "%s/bin/ananke-aot-install", paths->moirai);
             const char *configured = getenv("MOIRAE_QUANTIZE");
             admin_buffer_string(output, ",\"quantizer\":");
             admin_buffer_string(output,
+                (native_installer && admin_executable(native_installer)) ||
                 (configured && admin_executable(configured)) ||
                 (quantizer && admin_executable(quantizer)) ||
                 (checkout && admin_executable(checkout)) ? "true" : "false");
@@ -1599,6 +1603,7 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
             }
             free(quantizer);
             free(checkout);
+            free(native_installer);
         }
         admin_buffer_string(output, "}");
         free(fp16);
@@ -1655,16 +1660,15 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
                                      paths->moirae, entry->family);
         char *vision = admin_format("%s/bin/%s/qwen3_5_vision_aot.bin",
                                     paths->moirae, entry->family);
-        bool keep_fp16 = fp16;
-        bool make_fp16 = force || (keep_fp16 && (!fp16_path || !admin_file_exists(fp16_path))) ||
-                         (q4 && (!q4_path || !admin_file_exists(q4_path)));
+        bool make_fp16 = fp16 &&
+                         (force || !fp16_path || !admin_file_exists(fp16_path));
         bool make_q4 = q4 && (force || !q4_path || !admin_file_exists(q4_path));
         bool make_vision = force || !vision || !admin_file_exists(vision);
         char *vocabulary = admin_format("%s/bin/%s/qwen_vocab_aot.bin",
                                         paths->moirae, entry->family);
         bool make_vocab = force || !vocabulary || !admin_file_exists(vocabulary);
         if (make_fp16 || make_q4 || make_vision || make_vocab) {
-            if (make_fp16 || make_q4) needed += entry->fp16;
+            if (make_fp16) needed += entry->fp16;
             if (make_q4) needed += entry->q4;
             if (make_vision) needed += entry->vision;
             needed += 2ULL * 1024ULL * 1024ULL * 1024ULL;
@@ -1698,7 +1702,7 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
         bool make_q4 = force ||
                        (q4 && (!q4_path || !admin_file_exists(q4_path)));
         bool make_vocab = force || !vocabulary || !admin_file_exists(vocabulary);
-        if (make_q4) needed += entry->fp16 + entry->q4;
+        if (make_q4) needed += entry->q4;
         if (make_q4 || make_vocab) needed += 2ULL * 1024ULL * 1024ULL * 1024ULL;
         disk_ok = free_bytes >= needed;
         if (!disk_ok) {

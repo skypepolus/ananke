@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert DeepSeek-R1-Distill-Qwen-32B BF16 Safetensors into Moirae FP16 AOT weights."""
+"""Convert dense BF16 Safetensors into Moirae FP16, Q8_0 or Q4_K_M AOT weights."""
 
 import argparse
 import json
@@ -18,6 +18,7 @@ except ImportError as error:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for importers that load this file by path
 import q8_0  # noqa: E402  (same directory)
+import kquant  # noqa: E402
 
 PAGE_SIZE_BYTES = 16384
 FP8_E4M3 = "F8_E4M3"
@@ -28,7 +29,7 @@ TENSORS_PER_LAYER = 12  # 9 weights plus q/k/v biases
 # How matrices are written: "fp16"; "q8_0" (GGML Q8_0 blocks); or
 # "q8_0-as-fp16", the Q8_0 values written back as FP16, which lets the FP16
 # backend serve as a reference for the Q8_0 backend.
-PRECISIONS = ("fp16", "q8_0", "q8_0-as-fp16")
+PRECISIONS = ("fp16", "q8_0", "q8_0-as-fp16", "q4_k_m")
 PRECISION = "fp16"
 TENSOR_ENTRY_SIZE = 64
 # Optional MLP width to pad to with zero neurons (zero rows in the gate and up
@@ -246,7 +247,7 @@ def header_data_start(path: Path) -> int:
 def convert_values(fp32, matrix: bool):
     if not matrix:
         return fp32.astype("<f4")
-    if PRECISION == "fp16":
+    if PRECISION in ("fp16", "q4_k_m"):
         return fp32.astype("<f2")
     converted = q8_0.quantize(fp32)
     if PRECISION == "q8_0-as-fp16":
@@ -254,7 +255,7 @@ def convert_values(fp32, matrix: bool):
     return converted
 
 
-def write_converted_tensor(source, destination, entry: dict, chunk_bytes: int) -> None:
+def value_chunks(source, entry: dict, chunk_bytes: int):
     data_start = entry.get("data_start")
     if data_start is None:
         data_start = header_data_start(entry["shard_path"])
@@ -286,32 +287,55 @@ def write_converted_tensor(source, destination, entry: dict, chunk_bytes: int) -
             fp32 = (bf16.astype("<u4") << 16).view("<f4")
         if row_bytes:
             fp32 = np.pad(fp32.reshape(-1, entry["row_values"]), ((0, 0), (0, entry["row_pad"]))).reshape(-1)
-        destination.write(convert_values(fp32, entry["matrix"]).tobytes())
+        yield fp32
         remaining -= len(raw)
     if entry["tail_pad"]:
-        destination.write(convert_values(np.zeros(entry["tail_pad"], dtype="<f4"), entry["matrix"]).tobytes())
+        yield np.zeros(entry["tail_pad"], dtype="<f4")
+
+
+def write_converted_tensor(source, destination, entry: dict, chunk_bytes: int,
+                           quantizer=None) -> None:
+    chunks = value_chunks(source, entry, chunk_bytes)
+    type_id = entry["type"]
+    if type_id in (kquant.GGML_TYPE_Q4_K, kquant.GGML_TYPE_Q6_K):
+        kquant.write_quantized(
+            destination, chunks, entry["values"], type_id, quantizer)
+        return
+    for values in chunks:
+        destination.write(convert_values(values, entry["matrix"]).tobytes())
 
 
 def convert(input_dir: Path, output: Path, chunk_bytes: int, provider=None,
-            progress=None) -> None:
+            progress=None, quantizer=None) -> None:
     if chunk_bytes <= 0 or chunk_bytes % (2 * q8_0.BLOCK_VALUES):
         raise ValueError("chunk size must be a positive multiple of 64 bytes")
     validate_config(load_json(input_dir / "config.json"))
     layout = read_layout(input_dir, provider)
+    if PRECISION == "q4_k_m" and not quantizer:
+        raise ValueError("q4_k_m conversion needs moirae_quantize")
 
     current_offset = align_offset(HEADER_SIZE + len(layout) * TENSOR_ENTRY_SIZE)
     for entry in layout:
         entry["offset"] = current_offset
         if not entry["matrix"]:
+            entry["type"] = GGML_TYPE_F32
             entry["target_size"] = entry["values"] * 4
         elif PRECISION == "q8_0":
+            entry["type"] = q8_0.GGML_TYPE_Q8_0
             entry["target_size"] = q8_0.quantized_bytes(entry["values"])
+        elif PRECISION == "q4_k_m":
+            entry["type"] = kquant.tensor_type(
+                entry["target_name"], entry["values"],
+                EXPECTED_CONFIG["num_hidden_layers"], True)
+            entry["target_size"] = kquant.stored_bytes(
+                entry["type"], entry["values"])
         else:
+            entry["type"] = GGML_TYPE_F16
             entry["target_size"] = entry["values"] * 2
         current_offset = align_offset(current_offset + entry["target_size"])
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("wb") as destination:
+    with output.open("wb", buffering=0) as destination:
         destination.write(struct.pack("<4sIIIQQ", b"AOTW", 1, len(layout), 0, current_offset, 0))
         for entry in layout:
             name = entry["target_name"].encode("ascii")
@@ -320,8 +344,7 @@ def convert(input_dir: Path, output: Path, chunk_bytes: int, provider=None,
             destination.write(struct.pack(
                 "<40sIIQQ",
                 name.ljust(40, b"\0"),
-                (q8_0.GGML_TYPE_Q8_0 if PRECISION == "q8_0" else GGML_TYPE_F16) if entry["matrix"]
-                else GGML_TYPE_F32,
+                entry["type"],
                 0,
                 entry["offset"],
                 entry["target_size"],
@@ -339,7 +362,8 @@ def convert(input_dir: Path, output: Path, chunk_bytes: int, provider=None,
                     if source is None:
                         source = entry["shard_path"].open("rb")
                         sources[entry["shard_path"]] = source
-                    write_converted_tensor(source, destination, entry, chunk_bytes)
+                    write_converted_tensor(
+                        source, destination, entry, chunk_bytes, quantizer)
                 finally:
                     if provider is not None:
                         source.close()

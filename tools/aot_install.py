@@ -208,7 +208,7 @@ SHARDED_MODELS = {
 CHUNK_SIZE = 1024 * 1024
 
 # Qwen3.5-architecture models: installed straight into <prefix>/bin/<family>/ (the layout the engines read), as an
-# FP16 AOT file streamed from the Hub and, if wanted, a Q4_K_M file made from it by moirae_quantize.
+# FP16 and Q4_K_M AOT weights are independently streamed from the Hub.
 QWEN35_PRECISIONS = ("fp16", "q4_k_m")
 QWEN35_RUNTIME_FILES = (
     "LICENSE", "README.md", "chat_template.jinja", "config.json", "generation_config.json", "merges.txt",
@@ -252,6 +252,31 @@ QWEN35_MODELS = {
 QWEN35_WEIGHTS = "qwen3_5_weights_aot.bin"
 QWEN35_VISION = "qwen3_5_vision_aot.bin"
 QWEN35_VOCAB = "qwen_vocab_aot.bin"
+MUSE_MODELS = {
+    "muse-glimmer-1.5-30b": {
+        "repo_id": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+        "revision": "916bf4e6737f6e99751310a7d4c569f21da516aa",
+        "license": "apache-2.0",
+        "precisions": ("q4_k",),
+        "file": "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "file_sha256": "ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91",
+        "download_bytes": 15686273440,
+        "sizes": {
+            "q4_k": 15677014016,
+            "vocabulary": 27656192,
+            "controls": 122614,
+        },
+        "vocabulary_file": "muse_vocab_aot.bin",
+        "controls_file": "muse_tokens.c",
+        "vocabulary_sha256":
+            "22eee1b4e0b48a8bc5466769354d575e4f45310bbcaeb427356fa510edfe08c9",
+        "controls_sha256":
+            "3db8b81e9a0a00e338a4f7b2c19456f73f6fad1465cd15274594bd4f70ae2bfc",
+        "family": "muse-glimmer-1.5-30b",
+        "weights_file": "muse_glimmer_weights_aot.bin",
+        "runtime_files": (),
+    },
+}
 LICENSE_URLS = {"apache-2.0": "https://www.apache.org/licenses/LICENSE-2.0"}
 
 # Set by --progress-json: a callable that takes one dict per event, in place of the progress bar.
@@ -484,6 +509,21 @@ def _atomic_json(value, destination):
             os.unlink(temporary)
 
 
+def _atomic_text(value, destination):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".%s-" % destination.name, dir=destination.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            output.write(value)
+            output.flush()
+            os.fsync(output.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def _converter(path):
     spec = importlib.util.spec_from_file_location("ananke_converter", path)
     if spec is None or spec.loader is None:
@@ -618,10 +658,7 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
     # The output is about as large as the checkpoint (half of that for Q8_0); nothing is stored but the output.
     source_total = sum(files[shard_name]["size"] for shard_name in shard_names)
     if "sizes" in spec:
-        if precision == "q4_k_m":
-            needed = spec["sizes"]["fp16"] + spec["sizes"]["q4_k_m"] + DISK_MARGIN
-        else:
-            needed = spec["sizes"][precision] + DISK_MARGIN
+        needed = spec["sizes"][precision] + DISK_MARGIN
     else:
         needed = int(source_total * (0.6 if precision == "q8_0" else 1.0)) + DISK_MARGIN
     free = _free_bytes(prefix)
@@ -635,18 +672,11 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
     fd, temporary = tempfile.mkstemp(prefix=".%s-" % output.name, dir=output.parent)
     os.close(fd)
     temporary = Path(temporary)
-    intermediate = None
     try:
         progress = lambda tensor, done, count: _progress(
             "tensor %d/%d %s" % (done, count, tensor), done, count)
         kind = spec.get("converter_kind", "granite-h")
         conversion_output = temporary
-        if precision == "q4_k_m":
-            handle, intermediate = tempfile.mkstemp(
-                prefix=".fp16-", dir=temporary.parent)
-            os.close(handle)
-            intermediate = Path(intermediate)
-            conversion_output = intermediate
         if kind == "granite-h":
             converter.convert(source_dir, conversion_output, 64, precision,
                               spec["converter_model"], provider=provider, progress=progress)
@@ -654,17 +684,19 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
             converter.convert(source_dir, conversion_output, 64, precision,
                               provider=provider, progress=progress)
         elif kind == "qwen":
-            converter.PRECISION = "fp16" if precision == "q4_k_m" else precision
-            converter.convert(source_dir, conversion_output, 64 * 1024 * 1024,
-                              provider=provider, progress=progress)
+            converter.PRECISION = precision
+            converter.convert(
+                source_dir, conversion_output, 64 * 1024 * 1024,
+                provider=provider, progress=progress,
+                quantizer=quantizer if precision == "q4_k_m" else None)
         elif kind == "granite":
             converter.base.EXPECTED_CONFIG.update(
                 converter.SIZES[spec["converter_size"]])
-            converter.base.PRECISION = (
-                "fp16" if precision == "q4_k_m" else precision)
+            converter.base.PRECISION = precision
             converter.base.convert(
                 source_dir, conversion_output, 64 * 1024 * 1024,
-                provider=provider, progress=progress)
+                provider=provider, progress=progress,
+                quantizer=quantizer if precision == "q4_k_m" else None)
         elif kind == "rwkv7":
             converter.convert(
                 source_dir, conversion_output, 64, precision,
@@ -673,15 +705,11 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
             )
         else:
             raise ValueError("unsupported sharded converter kind: %s" % kind)
-        if intermediate is not None:
-            _run_quantizer(quantizer, intermediate, temporary)
         os.chmod(temporary, 0o600)
         with temporary.open("rb") as completed:
             os.fsync(completed.fileno())
         os.replace(temporary, output)
     finally:
-        if intermediate is not None and intermediate.exists():
-            intermediate.unlink()
         if temporary.exists():
             temporary.unlink()
     model_dir = prefix / "models" / asset_model
@@ -721,8 +749,7 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
 
 
 def find_quantizer(prefix, explicit=None):
-    """The moirae_quantize program (FP16 AOT -> Q4_K_M): --quantizer, $MOIRAE_QUANTIZE, <prefix>/bin, or the sibling
-    moirae checkout's build directory."""
+    """The K-quant worker: --quantizer, $MOIRAE_QUANTIZE, <prefix>/bin, or the sibling moirae build."""
     candidates = [explicit, os.environ.get("MOIRAE_QUANTIZE"), str(Path(prefix).expanduser() / "bin" / "moirae_quantize"),
                   str(ROOT.parent.parent / "moirae" / "build" / "moirae_quantize")]
     for candidate in candidates:
@@ -760,21 +787,19 @@ def gib(count):
     return "%.0f GiB" % value if value >= 100 else "%.1f GiB" % value
 
 
-def qwen35_work(spec, precisions, prefix, force=False, quantizer_needed=False):
-    """What installing a Qwen3.5-architecture model would write, given what is already there: the files to make
-    and the free disk space that takes (peak: the FP16 file made only for Q4_K_M exists until it is quantized)."""
+def qwen35_work(spec, precisions, prefix, force=False):
+    """What installing a Qwen3.5-architecture model would write, using direct FP16/Q4_K_M streams."""
     family = Path(prefix) / "bin" / spec["family"]
     fp16_path = family / "fp16" / QWEN35_WEIGHTS
     q4_path = family / "q4_k_m" / QWEN35_WEIGHTS
     vision_path, vocab_path = family / QWEN35_VISION, family / QWEN35_VOCAB
     make_q4 = "q4_k_m" in precisions and (force or not q4_path.exists())
     fp16_existed = fp16_path.exists()
-    keep_fp16 = "fp16" in precisions or fp16_existed    # FP16 made only to quantize it is removed afterwards
-    make_fp16 = (force or not fp16_existed) and ("fp16" in precisions or make_q4)
+    make_fp16 = (force or not fp16_existed) and "fp16" in precisions
     make_vision = force or not vision_path.exists()
     make_vocab = force or not vocab_path.exists()
     needed = 0
-    if make_fp16 and (keep_fp16 or make_q4):
+    if make_fp16:
         needed += spec["sizes"]["fp16"]
     if make_q4:
         needed += spec["sizes"]["q4_k_m"]
@@ -782,7 +807,7 @@ def qwen35_work(spec, precisions, prefix, force=False, quantizer_needed=False):
         needed += spec["sizes"]["vision"]
     needed += DISK_MARGIN
     return {"family": family, "fp16_path": fp16_path, "q4_path": q4_path, "vision_path": vision_path,
-            "vocab_path": vocab_path, "make_q4": make_q4, "keep_fp16": keep_fp16, "make_fp16": make_fp16,
+            "vocab_path": vocab_path, "make_q4": make_q4, "make_fp16": make_fp16,
             "make_vision": make_vision, "make_vocab": make_vocab,
             "nothing_to_do": not (make_fp16 or make_q4 or make_vision or make_vocab),
             "disk_needed": needed}
@@ -805,26 +830,73 @@ def dense_sharded_work(spec, model, precisions, prefix, force=False):
         complete = (output.is_file() and manifest.is_file()
                     and (not spec.get("vocabulary") or vocabulary.is_file()))
         if force or not complete:
-            if precision == "q4_k_m":
-                needed += spec["sizes"]["fp16"] + spec["sizes"]["q4_k_m"]
-            else:
-                needed += spec["sizes"][precision]
+            needed += spec["sizes"][precision]
     return files, needed + (DISK_MARGIN if needed else 0)
 
 
 def preflight(model, precisions, prefix, force=False):
     """What this machine can take, before anything is downloaded.
 
-    Disk: the free space under `prefix` against what the install writes (known for the Qwen3.5-architecture models;
-    the others are sized by the Hub when they start, and are checked then). Memory: the physical memory against what
-    running each precision needs, by the engine's own rule (known for the Qwen3.5-architecture models). A shortage of
-    disk stops an install; a shortage of memory does not (the files can be made here and run elsewhere), so it is a
-    warning. Returns {"disk": {...}, "memory": {...}, "problems": [text], "warnings": [text]}.
+    Disk: the free space under `prefix` against what the install writes (known for Muse 1.5 and the Qwen3.5-architecture
+    models; the others are sized by the Hub when they start). Memory: the physical memory against what running each
+    precision needs, by the engine's own rule (known for the Qwen3.5-architecture models). A shortage of disk stops an
+    install; a shortage of memory does not (the files can be made here and run elsewhere), so it is a warning. Returns
+    {"disk": {...}, "memory": {...}, "problems": [text], "warnings": [text]}.
     """
     prefix = Path(prefix).expanduser()
     free, physical = _free_bytes(prefix), physical_memory()
     result = {"disk": {"free": free, "needed": None, "ok": True, "path": str(prefix)},
               "memory": {"physical": physical, "runs": {}}, "problems": [], "warnings": []}
+    if model in MUSE_MODELS:
+        spec = MUSE_MODELS[model]
+        if precisions and any(p not in spec["precisions"] for p in precisions):
+            raise ValueError("%s comes in %s" % (model, ", ".join(spec["precisions"])))
+        family = prefix / "bin" / spec["family"]
+        output = family / "q4_k" / spec["weights_file"]
+        vocabulary = family / spec["vocabulary_file"]
+        controls = prefix / "models" / model / spec["controls_file"]
+        manifest = prefix / "models" / model / "aot-manifest.json"
+        pinned_manifest = weight_recorded = vocabulary_recorded = False
+        if manifest.is_file():
+            try:
+                saved = json.loads(manifest.read_text(encoding="utf-8"))
+                pinned_manifest = (
+                    saved.get("revision") == spec["revision"] and
+                    saved.get("repo_id") == spec["repo_id"])
+                weight_recorded = pinned_manifest and bool(saved.get("aot_sha256"))
+                vocabulary_recorded = (
+                    pinned_manifest and saved.get("vocab_sha256") and
+                    saved.get("controls_sha256"))
+            except (OSError, ValueError):
+                pass
+        complete = (
+            output.is_file() and vocabulary.is_file() and controls.is_file() and
+            weight_recorded and vocabulary_recorded)
+        make_weights = force or not output.is_file() or not weight_recorded
+        make_vocabulary = (
+            force or not vocabulary.is_file() or not controls.is_file() or
+            not vocabulary_recorded)
+        needed = 0
+        if not complete or force:
+            work = []
+            if make_weights:
+                work.append((output, spec["sizes"]["q4_k"]))
+            if make_vocabulary:
+                work.extend((
+                    (vocabulary, spec["sizes"]["vocabulary"]),
+                    (controls, spec["sizes"]["controls"]),
+                ))
+            for path, size in work:
+                needed += size
+                if path.is_file():
+                    needed += path.stat().st_size
+            needed += DISK_MARGIN
+        result["disk"].update(needed=needed, ok=free >= needed)
+        if not result["disk"]["ok"]:
+            result["problems"].append(
+                "this install needs about %s of free disk under %s and %s is available" %
+                (gib(needed), prefix, gib(free)))
+        return result
     if model not in QWEN35_MODELS:
         spec = SHARDED_MODELS.get(model)
         if not spec or "output_dir" not in spec:
@@ -888,26 +960,6 @@ def _run_vocab_converter(tokenizer, output):
         raise RuntimeError("the vocabulary converter failed: %s" % (done.stdout + done.stderr).strip()[-400:])
 
 
-def _run_quantizer(quantizer, source, destination):
-    import subprocess
-    process = subprocess.Popen([quantizer, "--input", str(source), "--output", str(destination)],
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    started = time.monotonic()
-    try:
-        while True:
-            try:
-                output, _ = process.communicate(timeout=2)
-                break
-            except subprocess.TimeoutExpired:
-                _event(event="heartbeat", phase="quantize", seconds=round(time.monotonic() - started))
-    finally:
-        if process.poll() is None:
-            process.kill()    # the install was interrupted: do not leave a quantizer writing a 15 GiB file
-            process.wait()
-    if process.returncode != 0:
-        raise RuntimeError("moirae_quantize failed: %s" % output.strip()[-400:])
-
-
 def _stream_convert(convert, destination, **options):
     """Runs a converter into a temporary file beside `destination` and moves it into place when it is whole."""
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -917,22 +969,147 @@ def _stream_convert(convert, destination, **options):
     os.close(handle)
     temporary = Path(temporary)
     try:
-        convert(output=temporary, **options)
+        result = convert(output=temporary, **options)
         os.chmod(temporary, 0o644)
         with temporary.open("rb") as finished:
             os.fsync(finished.fileno())
         os.replace(temporary, destination)
+        return result
     finally:
         if temporary.exists():
             temporary.unlink()
 
 
+def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=False):
+    """Streams Meta's pinned Muse Glimmer 1.5 GGUF into text AOT assets."""
+    spec = MUSE_MODELS[name]
+    if spec["license"] not in accepted_licenses:
+        raise ValueError("license %s not accepted for %s; use --accept-license %s" % (
+            spec["license"], name, spec["license"]))
+    precisions = tuple(dict.fromkeys(precisions))
+    if precisions != spec["precisions"]:
+        raise ValueError("%s comes in %s" % (name, ", ".join(spec["precisions"])))
+    prefix = prefix.expanduser()
+    family = prefix / "bin" / spec["family"]
+    output = family / "q4_k" / spec["weights_file"]
+    vocabulary = family / spec["vocabulary_file"]
+    model_dir = prefix / "models" / name
+    controls = model_dir / spec["controls_file"]
+    manifest = model_dir / "aot-manifest.json"
+    old_manifest = {}
+    if manifest.is_file():
+        try:
+            old_manifest = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old_manifest = {}
+    pinned_manifest = (
+        old_manifest.get("revision") == spec["revision"] and
+        old_manifest.get("repo_id") == spec["repo_id"])
+    weight_recorded = pinned_manifest and bool(old_manifest.get("aot_sha256"))
+    vocabulary_recorded = (
+        pinned_manifest and old_manifest.get("vocab_sha256") and
+        old_manifest.get("controls_sha256"))
+    make_weights = (force or not output.is_file() or not weight_recorded)
+    make_vocabulary = (
+        force or not vocabulary.is_file() or not controls.is_file() or
+        not vocabulary_recorded)
+    if not force and not make_weights and not make_vocabulary:
+        _phase("finish", "%s is already installed" % name)
+        return
+
+    check = preflight(name, precisions, prefix, force)
+    if check["problems"]:
+        raise ValueError(check["problems"][0])
+    phases = ["metadata"]
+    if make_weights:
+        phases.append("weights_q4_k")
+    if make_vocabulary:
+        phases.append("vocabulary")
+    phases.append("finish")
+    _event(event="plan", phases=phases, model=name,
+           revision=spec["revision"], precisions=list(precisions))
+    _phase("metadata", "Checking %s at %s" % (spec["repo_id"], spec["revision"]))
+    metadata, files = _hub_manifest(spec)
+    repository_license = metadata.get("cardData", {}).get("license")
+    if repository_license not in (None, spec["license"]):
+        raise ValueError("model repository license changed; review before proceeding")
+    source = files.get(spec["file"])
+    if (not source or source.get("sha256") != spec["file_sha256"] or
+            source.get("size") != spec["download_bytes"]):
+        raise ValueError("pinned Muse GGUF metadata changed: %s" % spec["file"])
+
+    provider = HubShardProvider(spec, files)
+    weight_result = None
+    if make_weights:
+        converter = _converter(ROOT / "muse_export" / "convert_gguf_aot.py")
+        _phase("weights_q4_k", "Streaming Muse Glimmer 1.5 Q4_K weights")
+        progress = lambda tensor, done, count: _progress(
+            "tensor %d/%d %s" % (done, count, tensor), done, count)
+        weight_result = _stream_convert(
+            converter.convert, output, source_name=spec["file"], provider=provider,
+            progress=progress)
+        if weight_result.size_bytes != spec["sizes"]["q4_k"]:
+            raise ValueError("Muse AOT size changed: got %d, expected %d" % (
+                weight_result.size_bytes, spec["sizes"]["q4_k"]))
+    vocabulary_result = None
+    if make_vocabulary:
+        converter = _converter(ROOT / "muse_export" / "convert_gguf_vocab.py")
+        _phase("vocabulary", "Streaming Muse Glimmer 1.5 tokenizer and detokenizer")
+        vocabulary_result = _stream_convert(
+            converter.convert, vocabulary, source_name=spec["file"], provider=provider)
+        if (vocabulary_result.vocab_size != spec["sizes"]["vocabulary"] or
+                vocabulary_result.vocab_sha256 != spec["vocabulary_sha256"] or
+                vocabulary_result.controls_size != spec["sizes"]["controls"] or
+                vocabulary_result.controls_sha256 != spec["controls_sha256"]):
+            raise ValueError("Muse tokenizer AOT artifacts changed from the pinned conversion")
+        _atomic_text(vocabulary_result.control_source, controls)
+
+    aot_sha256 = (weight_result.sha256 if weight_result else old_manifest.get("aot_sha256"))
+    vocab_sha256 = (
+        vocabulary_result.vocab_sha256 if vocabulary_result else old_manifest.get("vocab_sha256"))
+    controls_sha256 = (
+        vocabulary_result.controls_sha256 if vocabulary_result else old_manifest.get("controls_sha256"))
+    if not aot_sha256 or not vocab_sha256 or not controls_sha256:
+        raise ValueError("existing Muse manifest lacks required AOT checksums")
+    installed = {
+        "q4_k": {"path": str(output.relative_to(prefix)), "bytes": output.stat().st_size,
+                 "sha256": aot_sha256},
+        "vocabulary": {
+            "path": str(vocabulary.relative_to(prefix)),
+            "bytes": vocabulary.stat().st_size,
+            "sha256": vocab_sha256,
+        },
+        "controls": {
+            "path": str(controls.relative_to(prefix)),
+            "bytes": controls.stat().st_size,
+            "sha256": controls_sha256,
+        },
+    }
+    _atomic_json({
+        "repo_id": spec["repo_id"], "revision": spec["revision"],
+        "license": spec["license"], "license_accepted": True,
+        "source_file": spec["file"], "source_sha256": spec["file_sha256"],
+        "streamed_weights": True, "streamed_tokenizer": True,
+        "text_assets_only": False,
+        "aot_sha256": aot_sha256, "aot_bytes": output.stat().st_size,
+        "vocab_sha256": vocab_sha256, "vocab_bytes": vocabulary.stat().st_size,
+        "controls_sha256": controls_sha256, "controls_bytes": controls.stat().st_size,
+        "tokenizer": {
+            "vocab_size": 202048, "ordinary_tokens": 200000, "control_tokens": 2048,
+            "bos_token_id": 200000, "eos_token_id": 200001,
+            "eot_token_id": 200008, "padding_token_id": 200018,
+        },
+        "installed": installed,
+    }, model_dir / "aot-manifest.json")
+    _phase("finish", "Installed %s text assets under %s" % (name, family))
+
+
 def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quantizer=None, force=False):
     """Installs a Qwen3.5-architecture model under <prefix>/bin/<family>/, streaming its weights from the Hub.
 
-    FP16 weights, the vision tower and the vocabulary are converted tensor by tensor from range requests, so the
-    52 GiB checkpoint is never stored; Q4_K_M is made from the FP16 file by moirae_quantize. A file that is already
-    installed is kept unless `force`. Asking for Q4_K_M alone leaves no FP16 file behind (unless one was there).
+    FP16 and Q4_K_M weights, the vision tower and the vocabulary are converted tensor by tensor from range requests,
+    so the 52 GiB checkpoint is never stored. A file that is already installed is kept unless `force`. Asking for
+    Q4_K_M alone leaves no FP16 file behind (unless one was there).
     """
     spec = QWEN35_MODELS[name]
     if spec["license"] not in accepted_licenses:
@@ -951,7 +1128,7 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
     work = qwen35_work(spec, precisions, prefix, force)
     family, fp16_path, q4_path = work["family"], work["fp16_path"], work["q4_path"]
     vision_path, vocab_path = work["vision_path"], work["vocab_path"]
-    make_q4, keep_fp16, make_fp16 = work["make_q4"], work["keep_fp16"], work["make_fp16"]
+    make_q4, make_fp16 = work["make_q4"], work["make_fp16"]
     make_vision, make_vocab = work["make_vision"], work["make_vocab"]
     if not (make_fp16 or make_q4 or make_vision or make_vocab):
         _phase("finish", "%s is already installed" % name)
@@ -977,8 +1154,8 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
                   "but not run here" % (precision, gib(run), gib(physical)), file=sys.stderr)
 
     steps = [step for step, wanted in (("metadata", True), ("vocabulary", make_vocab),
-                                       ("weights", make_fp16), ("vision", make_vision),
-                                       ("quantize", make_q4)) if wanted]
+                                       ("weights", make_fp16), ("weights_q4_k_m", make_q4),
+                                       ("vision", make_vision)) if wanted]
     _event(event="plan", phases=steps, model=name, revision=spec["revision"], precisions=list(precisions))
     source_dir = prefix / ".aot-downloads" / name
     source_dir.mkdir(parents=True, exist_ok=True)
@@ -1011,19 +1188,21 @@ def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quanti
             report = lambda tensor, done, count: _progress("tensor %d/%d %s" % (done, count, tensor), done, count)
             _stream_convert(text_converter.convert, fp16_path, input_dir=source_dir, precision="fp16",
                             progress=report, provider=provider)
+        if make_q4:
+            _phase("weights_q4_k_m", "Streaming %s Q4_K_M weights from %s" %
+                   (name, spec["repo_id"]))
+            report = lambda tensor, done, count: _progress(
+                "tensor %d/%d %s" % (done, count, tensor), done, count)
+            _stream_convert(
+                text_converter.convert, q4_path, input_dir=source_dir,
+                precision="q4_k_m", progress=report, provider=provider,
+                quantizer=quantizer)
         if make_vision:
             _phase("vision", "Streaming the vision tower")
             vision_converter = _converter(ROOT / "qwen35_export" / "convert_vision_aot.py")
             report = lambda tensor, done, count: _progress("tensor %d/%d %s" % (done, count, tensor), done, count)
             _stream_convert(vision_converter.convert, vision_path, input_dir=source_dir, progress=report,
                             provider=provider)
-        if make_q4:
-            _phase("quantize", "Making the Q4_K_M weights")
-            _stream_convert(lambda output, **_: _run_quantizer(quantizer, fp16_path, output), q4_path)
-        if make_fp16 and not keep_fp16 and fp16_path.exists():
-            fp16_path.unlink()    # only a step towards Q4_K_M
-            with contextlib.suppress(OSError):
-                fp16_path.parent.rmdir()
 
         model_dir = prefix / "models" / spec.get("asset_model", name)
         model_dir.mkdir(parents=True, exist_ok=True)
@@ -1055,13 +1234,13 @@ def default_prefix():
 def main(argv=None):
     global EVENTS
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", choices=("all", *MODELS, *SHARDED_MODELS, *QWEN35_MODELS))
+    parser.add_argument("model", choices=("all", *MODELS, *SHARDED_MODELS, *QWEN35_MODELS, *MUSE_MODELS))
     parser.add_argument("--prefix", type=Path, default=default_prefix(),
                         help="default: $MOIRAE_PATH, else .moirae under $MYTH_OF_ER_HOME, else ~/.moirae")
     parser.add_argument("--accept-license", action="append", default=[],
                         help="accepted SPDX ID; repeat for multiple models")
-    parser.add_argument("--precision", action="append", choices=("fp16", "q8_0", "q8_0-as-fp16", "q4_k_m"),
-                        help="repeat for several (Qwen3.5-architecture models take fp16 and q4_k_m); default fp16")
+    parser.add_argument("--precision", action="append", choices=("fp16", "q8_0", "q8_0-as-fp16", "q4_k", "q4_k_m"),
+                        help="repeat for several (Qwen3.5 takes fp16/q4_k_m; Muse 1.5 takes q4_k); default fp16")
     parser.add_argument("--quantizer", help="moirae_quantize, for q4_k_m (default: $MOIRAE_QUANTIZE, "
                                             "<prefix>/bin/moirae_quantize, ../moirae/build/moirae_quantize)")
     parser.add_argument("--force", action="store_true", help="rebuild files that are already installed")
@@ -1073,11 +1252,12 @@ def main(argv=None):
     precisions = args.precision or (
         ["q4_k_m"] if args.model in (
             "granite-4.2-30b-512k-q4_k_m", "qwen3.8-27b-512k-q4_k_m")
+        else ["q4_k"] if args.model in MUSE_MODELS
         else ["fp16"])
     if args.model not in QWEN35_MODELS and len(precisions) > 1:
         parser.error("%s takes one --precision value per install" % args.model)
     selected_spec = (MODELS.get(args.model) or SHARDED_MODELS.get(args.model)
-                     or QWEN35_MODELS.get(args.model))
+                     or QWEN35_MODELS.get(args.model) or MUSE_MODELS.get(args.model))
     if (selected_spec is not None and args.model not in QWEN35_MODELS
             and any(p not in selected_spec.get("precisions", ("fp16", "q8_0"))
                     for p in precisions)):
@@ -1088,8 +1268,13 @@ def main(argv=None):
         allowed = QWEN35_MODELS[args.model].get("precisions", QWEN35_PRECISIONS)
         if any(p not in allowed for p in precisions):
             parser.error("%s comes in %s" % (args.model, ", ".join(allowed)))
+    elif args.model in MUSE_MODELS:
+        allowed = MUSE_MODELS[args.model]["precisions"]
+        if precisions != list(allowed):
+            parser.error("%s comes in %s" % (args.model, ", ".join(allowed)))
     selected = MODELS if args.model == "all" else {
-        args.model: MODELS.get(args.model) or SHARDED_MODELS.get(args.model) or QWEN35_MODELS[args.model]}
+        args.model: (MODELS.get(args.model) or SHARDED_MODELS.get(args.model) or
+                     QWEN35_MODELS.get(args.model) or MUSE_MODELS[args.model])}
     accepted = {value.lower() for value in args.accept_license}
     if (not args.progress_json and sys.stdin.isatty() and
             len(accepted) < len({spec["license"] for spec in selected.values()})):
@@ -1116,6 +1301,8 @@ def main(argv=None):
                 install(name, args.prefix, accepted)
             elif name in QWEN35_MODELS:
                 install_qwen35(name, args.prefix, accepted, precisions, args.quantizer, args.force)
+            elif name in MUSE_MODELS:
+                install_muse(name, args.prefix, accepted, precisions, args.force)
             else:
                 install_sharded(name, args.prefix, accepted, precisions[0],
                                 args.quantizer, args.force)

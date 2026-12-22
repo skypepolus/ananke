@@ -5,6 +5,7 @@ PREFIX ?= $(if $(MOIRAI_PATH),$(MOIRAI_PATH),$(if $(MYTH_OF_ER_HOME),$(MYTH_OF_E
 ADMIN = build/ananke-admin
 QWEN35 = build/ananke-qwen35
 AOT_INSTALL = build/ananke-aot-install
+KQUANT_OBJECT = build/ananke-kquant.o
 APPROVALS_TUI = build/ananke-approvals
 NATIVE_TUI = build/ananke-tui
 DASHBOARD_CORE = build/libananke-dashboard.a
@@ -21,10 +22,14 @@ test: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) build/min
 	$(PYTHON) tests/test_rwkv7_tokenizer.py
 	$(PYTHON) tests/test_rwkv7_reference.py
 	$(PYTHON) tests/test_tinyroberta_converter.py
+	$(PYTHON) tests/test_convert_muse_gguf_aot.py
+	$(PYTHON) tests/test_convert_muse_gguf_vocab.py
+	$(PYTHON) tests/test_aot_install_muse.py
 	$(PYTHON) tests/test_aot_install.py
 	$(PYTHON) tests/test_aot_install_qwen35.py
 	$(PYTHON) tests/test_aot_install_native.py
 	$(PYTHON) tests/test_qwen35_native_converter.py
+	$(PYTHON) tests/test_qwen35_direct_kquant.py
 	$(PYTHON) tests/test_granite_native_converter.py
 	$(PYTHON) tests/test_dashboard.py
 	$(PYTHON) tests/test_dashboard_settings.py
@@ -80,20 +85,25 @@ build/test_dashboard_tui: tests/test_dashboard_tui.c tools/dashboard/tui.c $(DAS
 test-tui: build/test_dashboard_tui
 	./build/test_dashboard_tui
 
-$(QWEN35): tools/qwen35_cli.c tools/qwen35_install.c tools/qwen35_vocab.c \
+# Keep K-quant arithmetic at the worker's optimization level for byte parity.
+$(KQUANT_OBJECT): src/ananke_kquant.c include/ananke_kquant.h | build
+	$(CC) $(CFLAGS) -O3 -c $< -o $@
+
+$(QWEN35): tools/qwen35_cli.c tools/qwen35_install.c tools/qwen35_vocab.c $(KQUANT_OBJECT) \
+		include/ananke_kquant.h \
 		include/qwen35_tokenizer_static.inc include/granite42_tokenizer_static.inc \
 		../moirai/src/json.c ../moirai/src/buf.c | build
 	$(CC) $(CFLAGS) -Iinclude -I../moirai/src tools/qwen35_cli.c tools/qwen35_install.c \
-		tools/qwen35_vocab.c ../moirai/src/json.c ../moirai/src/buf.c -o $@
+		tools/qwen35_vocab.c $(KQUANT_OBJECT) ../moirai/src/json.c ../moirai/src/buf.c -o $@
 
 qwen35: $(QWEN35)
 
 $(AOT_INSTALL): tools/aot_install.c tools/qwen35_install.c tools/qwen35_vocab.c \
-		tools/minilm_install.c include/qwen35_install.h \
+		tools/minilm_install.c $(KQUANT_OBJECT) include/qwen35_install.h include/ananke_kquant.h \
 		include/qwen35_tokenizer_static.inc include/granite42_tokenizer_static.inc \
 		../moirai/src/json.c ../moirai/src/buf.c | build
 	$(CC) $(CFLAGS) -Iinclude -I../moirai/src tools/aot_install.c tools/qwen35_install.c \
-		tools/qwen35_vocab.c tools/minilm_install.c ../moirai/src/json.c ../moirai/src/buf.c \
+		tools/qwen35_vocab.c tools/minilm_install.c $(KQUANT_OBJECT) ../moirai/src/json.c ../moirai/src/buf.c \
 		-lcurl -framework Security -o $@
 
 aot-install: $(AOT_INSTALL)

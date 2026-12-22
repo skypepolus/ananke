@@ -18,7 +18,9 @@ from pathlib import Path
 
 INSTALLER = Path(__file__).resolve().parents[1] / "aot_install.py"
 PHASE_NAMES = {"metadata": "downloading metadata", "vocabulary": "converting the vocabulary",
-               "weights": "streaming FP16 weights", "vision": "streaming the vision tower",
+               "weights": "streaming FP16 weights", "weights_q4_k": "streaming Q4_K weights",
+               "weights_q4_k_m": "streaming Q4_K_M weights",
+               "vision": "streaming the vision tower",
                "quantize": "making Q4_K_M", "finish": "finishing"}
 
 
@@ -47,9 +49,15 @@ def catalog(moirae_root, moirai_root=None):
     """Every model the installer knows, as dictionaries, with what is installed under `moirae_root`."""
     installer = installer_module()
     root = Path(moirae_root)
+    native_installer = (
+        Path(moirai_root) / "bin" / "ananke-aot-install"
+        if moirai_root is not None else None)
+    native_ready = (
+        native_installer is not None and native_installer.is_file() and
+        os.access(native_installer, os.X_OK))
     result = []
-    for kind, table in (("qwen35", installer.QWEN35_MODELS), ("sharded", installer.SHARDED_MODELS),
-                        ("small", installer.MODELS)):
+    for kind, table in (("qwen35", installer.QWEN35_MODELS), ("gguf", installer.MUSE_MODELS),
+                        ("sharded", installer.SHARDED_MODELS), ("small", installer.MODELS)):
         for name, spec in table.items():
             entry = {"name": name, "kind": kind, "repo_id": spec["repo_id"], "revision": spec["revision"],
                      "license": spec["license"], "license_url": _license_url(installer, spec["license"]),
@@ -61,14 +69,30 @@ def catalog(moirae_root, moirai_root=None):
                 family = root / "bin" / spec["family"]
                 entry["installed"] = [p for p in precisions
                                       if (family / p / installer.QWEN35_WEIGHTS).is_file()]
-                entry["quantizer"] = installer.find_quantizer(root) is not None
+                entry["quantizer"] = (
+                    native_ready or installer.find_quantizer(root) is not None)
+            elif kind == "gguf":
+                entry["precisions"] = list(spec["precisions"])
+                entry["sizes"] = dict(spec["sizes"], download=spec["download_bytes"])
+                family = root / "bin" / spec["family"]
+                assets = (
+                    family / "q4_k" / spec["weights_file"],
+                    family / spec["vocabulary_file"],
+                    root / "models" / name / spec["controls_file"],
+                    root / "models" / name / "aot-manifest.json",
+                )
+                entry["installed"] = ["q4_k"] if all(path.is_file() for path in assets) else []
+                entry["text_assets_only"] = False
             else:
                 entry["precisions"] = list(spec.get(
                     "precisions", ("fp16", "q8_0") if kind == "sharded" else ("fp32",)))
                 if kind == "sharded":
                     if spec.get("output_dir"):
                         entry["sizes"] = dict(spec["sizes"], download=spec["download_bytes"])
-                        entry["quantizer"] = installer.find_quantizer(root) is not None
+                        entry["quantizer"] = (
+                            (native_ready and name ==
+                             "granite-4.2-30b-512k-q4_k_m") or
+                            installer.find_quantizer(root) is not None)
                         entry["installed"] = [
                             p for p in entry["precisions"]
                             if (root / spec["output_dir"] / p /
@@ -107,7 +131,8 @@ def find(moirae_root, name):
 def command(model, prefix, precisions, accept, quantizer=None, force=False, native_installer=None):
     """The installer's command line. `accept` must be the model's own license ID: nothing is accepted for the user."""
     installer = installer_module()
-    table = {**installer.MODELS, **installer.SHARDED_MODELS, **installer.QWEN35_MODELS}
+    table = {**installer.MODELS, **installer.SHARDED_MODELS, **installer.QWEN35_MODELS,
+             **installer.MUSE_MODELS}
     if model not in table:
         raise InstallError("unknown model %s" % model)
     license_id = table[model]["license"]
@@ -223,7 +248,9 @@ class InstallJob(threading.Thread):
         return self.is_alive()
 
     # Rough shares of an install's time, for one bar over all its phases.
-    SHARE = {"metadata": 1, "vocabulary": 1, "weights": 70, "vision": 3, "quantize": 25}
+    SHARE = {"metadata": 1, "vocabulary": 1, "weights": 70,
+             "weights_q4_k": 70, "weights_q4_k_m": 70,
+             "vision": 3, "quantize": 25}
 
     def state(self):
         with self.lock:
@@ -248,12 +275,14 @@ def preflight(moirae_root, model, precisions=None, force=False):
     disk space against what the install writes, and the memory against what running each precision needs. `problems`
     stop an install; `warnings` do not."""
     installer = installer_module()
-    table = {**installer.MODELS, **installer.SHARDED_MODELS, **installer.QWEN35_MODELS}
+    table = {**installer.MODELS, **installer.SHARDED_MODELS, **installer.QWEN35_MODELS,
+             **installer.MUSE_MODELS}
     if model not in table:
         raise InstallError("unknown model %s" % model)
-    default = ("q4_k_m",) if model in (
-        "qwen3.8-27b-512k-q4_k_m", "granite-4.2-30b-512k-q4_k_m"
-    ) else ("fp16",)
+    default = (("q4_k",) if model in installer.MUSE_MODELS else
+               ("q4_k_m",) if model in (
+                   "qwen3.8-27b-512k-q4_k_m", "granite-4.2-30b-512k-q4_k_m")
+               else ("fp16",))
     return installer.preflight(model, precisions or default, Path(moirae_root), force)
 
 

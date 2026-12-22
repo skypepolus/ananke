@@ -140,6 +140,10 @@ printf '%s\\n' '{"event":"done"}'
         root = Path(self.directory.name)
         moirai, moirae = root / ".moirai", root / ".moirae"
         (moirae / "bin").mkdir(parents=True)
+        native_installer = moirai / "bin" / "ananke-aot-install"
+        native_installer.parent.mkdir(parents=True)
+        native_installer.write_text("#!/bin/sh\nexit 0\n")
+        native_installer.chmod(0o755)
         admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
         environment = dict(os.environ, MYTH_OF_ER_HOME=str(root), MOIRAE_PATH=str(moirae),
                            MOIRAI_PATH=str(moirai))
@@ -152,8 +156,7 @@ printf '%s\\n' '{"event":"done"}'
                       "granite-4.2-30b-512k-q4_k_m",
                       "all-MiniLM-L6-v2")}
         for name in native:
-            self.assertEqual({k: v for k, v in native[name].items() if k != "quantizer"},
-                             {k: v for k, v in python[name].items() if k != "quantizer"})
+            self.assertEqual(native[name], python[name])
         completed = subprocess.run([admin, "preflight", "default", "qwen3.8-27b",
                                     "--precision", "q4_k_m", "--json"],
                                    env=environment, capture_output=True, text=True, check=True)
@@ -281,13 +284,13 @@ class CommandTest(unittest.TestCase):
             with mock.patch.object(installer, "_free_bytes", return_value=10 * 1024 ** 4), \
                     mock.patch.object(installer, "physical_memory", return_value=128 * 1024 ** 3):
                 both = install.preflight(root, "qwen3.8-27b", ["fp16", "q4_k_m"])
-            # FP16 stays and Q4_K_M is made from it: both files, the vision tower and the margin.
+            # Both requested files are streamed directly, alongside vision and the margin.
             self.assertEqual(both["disk"]["needed"],
                              sizes["fp16"] + sizes["q4_k_m"] + sizes["vision"] + installer.DISK_MARGIN)
             self.assertEqual((both["problems"], both["warnings"]), ([], []))
             self.assertEqual(both["memory"]["runs"]["q4_k_m"]["needed"], sizes["q4_k_m"] + installer.QWEN35_RUN_RESERVE)
-            # Q4_K_M alone leaves no FP16 behind, but needs it while it quantizes.
-            with mock.patch.object(installer, "_free_bytes", return_value=40 * 10 ** 9), \
+            # Q4_K_M alone needs only its output and the margin.
+            with mock.patch.object(installer, "_free_bytes", return_value=18 * 10 ** 9), \
                     mock.patch.object(installer, "physical_memory", return_value=16 * 1024 ** 3):
                 short = install.preflight(root, "qwen3.8-27b", ["q4_k_m"])
             self.assertFalse(short["disk"]["ok"])
@@ -332,6 +335,14 @@ class CommandTest(unittest.TestCase):
             granite = root / "bin" / "granite-4.2" / "30b" / "q4_k_m"
             granite.mkdir(parents=True)
             (granite / "qwen_weights_aot.bin").write_bytes(b"x")
+            muse = root / "bin" / "muse-glimmer-1.5-30b" / "q4_k"
+            muse.mkdir(parents=True)
+            (muse / "muse_glimmer_weights_aot.bin").write_bytes(b"x")
+            (muse.parent / "muse_vocab_aot.bin").write_bytes(b"x")
+            controls = root / "models" / "muse-glimmer-1.5-30b"
+            controls.mkdir(parents=True)
+            (controls / "muse_tokens.c").write_text("tokens")
+            (controls / "aot-manifest.json").write_text("{}")
             found = {item["name"]: item for item in install.catalog(root)}
         self.assertEqual(found["mamba-codestral-7b"]["installed"], ["fp16", "q8_0"])
         self.assertEqual(found["qwen3.5-27b"]["installed"], ["q4_k_m"])
@@ -350,6 +361,9 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(
             found["granite-4.2-30b-512k-q4_k_m"]["precisions"],
             ["q4_k_m"])
+        self.assertEqual(found["muse-glimmer-1.5-30b"]["installed"], ["q4_k"])
+        self.assertEqual(found["muse-glimmer-1.5-30b"]["precisions"], ["q4_k"])
+        self.assertFalse(found["muse-glimmer-1.5-30b"]["text_assets_only"])
         self.assertGreater(found["qwen3.8-27b"]["sizes"]["download"], 50 * 10 ** 9)
         # A Qwen model offers the embedder of history search until it is installed.
         self.assertEqual([c["name"] for c in found["qwen3.8-27b"]["companions"]], ["all-MiniLM-L6-v2"])
@@ -360,7 +374,8 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(again["qwen3.8-27b"]["companions"], [])
         self.assertEqual(len(found), len(install.installer_module().MODELS)
                          + len(install.installer_module().SHARDED_MODELS)
-                         + len(install.installer_module().QWEN35_MODELS))
+                         + len(install.installer_module().QWEN35_MODELS)
+                         + len(install.installer_module().MUSE_MODELS))
 
 
 class CliInstallTest(HomeCase):

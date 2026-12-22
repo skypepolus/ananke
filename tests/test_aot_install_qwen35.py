@@ -81,8 +81,22 @@ class Qwen35InstallTest(unittest.TestCase):
         text = INSTALLER._converter(TOOLS / "qwen35_export/convert_safetensors_aot.py")
         vision_converter = INSTALLER._converter(TOOLS / "qwen35_export/convert_vision_aot.py")
         cls.expected_text = Path(cls.temporary.name) / "text.aot"
+        cls.expected_q4 = Path(cls.temporary.name) / "text-q4.aot"
         cls.expected_vision = Path(cls.temporary.name) / "vision.aot"
         text.convert(cls.hub, cls.expected_text)
+        cls.reference_quantizer = Path(cls.temporary.name) / "quantizer.py"
+        cls.reference_quantizer.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "kind, values = sys.argv[2], int(sys.argv[4])\n"
+            "data = sys.stdin.buffer.read()\n"
+            "if len(data) != values * 2: raise SystemExit('wrong input size')\n"
+            "sys.stdout.buffer.write(bytes(values // 256 * "
+            "(144 if kind == 'q4_k' else 210)))\n")
+        cls.reference_quantizer.chmod(stat.S_IRWXU)
+        text.convert(
+            cls.hub, cls.expected_q4, precision="q4_k_m",
+            quantizer=cls.reference_quantizer)
         vision_converter.convert(cls.hub, cls.expected_vision)
 
     @classmethod
@@ -98,7 +112,7 @@ class Qwen35InstallTest(unittest.TestCase):
         spec = dict(INSTALLER.QWEN35_MODELS["qwen3.8-27b"], repo_id="Qwen/Tiny", revision=REVISION, family="tiny",
                     sizes={"fp16": 10_000_000, "q4_k_m": 3_000_000, "vision": 1_000_000})
         quantizer = Path(self.scratch.name) / "quantize.sh"
-        quantizer.write_text('#!/bin/sh\ncp "$2" "$4"\n')    # --input X --output Y
+        shutil.copyfile(self.reference_quantizer, quantizer)
         quantizer.chmod(stat.S_IRWXU)
         self.quantizer = str(quantizer)
 
@@ -137,7 +151,7 @@ class Qwen35InstallTest(unittest.TestCase):
         family = self.family()
         self.assertEqual((family / "fp16" / "qwen3_5_weights_aot.bin").read_bytes(), self.expected_text.read_bytes())
         self.assertEqual((family / "qwen3_5_vision_aot.bin").read_bytes(), self.expected_vision.read_bytes())
-        self.assertEqual((family / "q4_k_m" / "qwen3_5_weights_aot.bin").read_bytes(), self.expected_text.read_bytes())
+        self.assertEqual((family / "q4_k_m" / "qwen3_5_weights_aot.bin").read_bytes(), self.expected_q4.read_bytes())
         self.assertTrue((family / "qwen_vocab_aot.bin").read_bytes().startswith(b"VOCABULARY"))
         opened = {name for provider in self.providers for name in provider.opened}
         self.assertTrue(opened and all(name.endswith(".safetensors") for name in opened))    # only shards, by range
@@ -151,9 +165,12 @@ class Qwen35InstallTest(unittest.TestCase):
     def test_events_follow_the_phases(self):
         self.install(("fp16", "q4_k_m"))
         plan = next(e for e in self.events if e["event"] == "plan")
-        self.assertEqual(plan["phases"], ["metadata", "vocabulary", "weights", "vision", "quantize"])
+        self.assertEqual(plan["phases"], [
+            "metadata", "vocabulary", "weights", "weights_q4_k_m", "vision"])
         phases = [e["phase"] for e in self.events if e["event"] == "phase"]
-        self.assertEqual(phases, ["metadata", "vocabulary", "weights", "vision", "quantize", "finish"])
+        self.assertEqual(phases, [
+            "metadata", "vocabulary", "weights", "weights_q4_k_m", "vision",
+            "finish"])
         progress = [e for e in self.events if e["event"] == "progress" and e["label"].startswith("tensor")]
         self.assertTrue(progress)
         self.assertEqual(progress[-1]["current"], progress[-1]["total"])
@@ -248,7 +265,7 @@ class Qwen35InstallTest(unittest.TestCase):
 
     def test_the_quantizer_must_succeed(self):
         Path(self.quantizer).write_text("#!/bin/sh\necho nope >&2\nexit 3\n")
-        with self.assertRaisesRegex(RuntimeError, "moirae_quantize failed"):
+        with self.assertRaisesRegex(RuntimeError, "K-quant stream failed"):
             self.install(("q4_k_m",))
         self.assertFalse((self.family() / "q4_k_m" / "qwen3_5_weights_aot.bin").exists())
 

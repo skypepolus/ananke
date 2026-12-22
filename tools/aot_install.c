@@ -109,7 +109,6 @@ typedef struct {
 typedef struct {
     char prefix[MAX_PATH];
     char family[MAX_PATH];
-    char temporary_fp16[MAX_PATH];
     char q4[MAX_PATH];
     char vocabulary[MAX_PATH];
     char source[MAX_PATH];
@@ -208,11 +207,6 @@ static void progress(const char *label, uint64_t current, uint64_t total) {
         if (current == total) fputc('\n', stderr);
         fflush(stderr);
     }
-}
-
-static void heartbeat(const char *phase_name, uint64_t seconds) {
-    if (progress_json) printf("{\"event\":\"heartbeat\",\"phase\":\"%s\",\"seconds\":%" PRIu64 "}\n",
-                              phase_name, seconds), fflush(stdout);
 }
 
 static size_t memory_write(void *data, size_t item, size_t count, void *opaque) {
@@ -743,7 +737,7 @@ static int work_init(Work *work, const char *prefix, int fp16, int q4, int force
     work->want_q4 = q4;
     work->make_q4 = q4 && (force || !q4_ok);
     work->keep_fp16 = fp16 || (fp16_ok && access(work->temporary_fp16_marker, F_OK));
-    work->make_fp16 = (force || !fp16_ok) && (fp16 || work->make_q4);
+    work->make_fp16 = (force || !fp16_ok) && fp16;
     work->make_vision = force || !vision_ok;
     work->make_vocabulary = force || !vocabulary_ok;
     return 0;
@@ -794,8 +788,6 @@ static int granite_work_init(GraniteWork *work, const char *prefix, int force,
         snprintf(work->prefix, sizeof work->prefix, "%s", prefix) >= (int)sizeof work->prefix ||
         snprintf(work->family, sizeof work->family,
                  "%s/bin/granite-4.2/30b", prefix) >= (int)sizeof work->family ||
-        snprintf(work->temporary_fp16, sizeof work->temporary_fp16,
-                 "%s/.q4-fp16.aot", work->family) >= (int)sizeof work->temporary_fp16 ||
         snprintf(work->q4, sizeof work->q4,
                  "%s/q4_k_m/qwen_weights_aot.bin", work->family) >= (int)sizeof work->q4 ||
         snprintf(work->vocabulary, sizeof work->vocabulary,
@@ -873,16 +865,30 @@ static int atomic_conversion(int (*convert)(const char *, const char *, const Qw
     return 0;
 }
 
+static int qwen35_direct_q4(const char *input, const char *output,
+                            const Qwen35Source *source, int vision,
+                            Qwen35Progress progress, void *progress_context,
+                            char *error, size_t error_size) {
+    if (vision) return snprintf(
+        error, error_size, "direct Q4_K_M conversion is text-only"), -1;
+    return qwen35_convert_q4_k_m(
+        input, output, source, progress, progress_context, error, error_size);
+}
+
 static int atomic_granite_conversion(const char *input, const char *destination,
                                      const Qwen35Source *source,
-                                     char *error, size_t error_size) {
+                                     int quantize, char *error, size_t error_size) {
     char parent[MAX_PATH], temporary[MAX_PATH];
     if (parent_directory(destination, parent, sizeof parent) || make_directory(parent, 0755) ||
         snprintf(temporary, sizeof temporary, "%s.tmp", destination) >= (int)sizeof temporary)
         return -1;
     unlink(temporary);
-    if (granite42_convert(input, temporary, source, converter_progress, NULL,
-                          error, error_size)) {
+    int failed = quantize
+        ? granite42_convert_q4_k_m(
+            input, temporary, source, converter_progress, NULL, error, error_size)
+        : granite42_convert(
+            input, temporary, source, converter_progress, NULL, error, error_size);
+    if (failed) {
         unlink(temporary);
         return -1;
     }
@@ -925,69 +931,6 @@ static int atomic_vocabulary(const char *input, const char *destination,
     if (rename(temporary, destination)) {
         unlink(temporary);
         return snprintf(error, error_size, "cannot finish %s", destination), -1;
-    }
-    return 0;
-}
-
-static int run_quantizer(const char *quantizer, const char *source, const char *destination,
-                         char *error, size_t error_size) {
-    pid_t child = 0, status;
-    double started = monotonic_seconds();
-    char *const argv[] = {
-        (char *)quantizer, "--input", (char *)source, "--output", (char *)destination, NULL
-    };
-    posix_spawn_file_actions_t actions;
-    posix_spawnattr_t attributes;
-    int spawn_error = posix_spawn_file_actions_init(&actions);
-    if (spawn_error)
-        return snprintf(error, error_size, "cannot prepare quantizer: %s", strerror(spawn_error)), -1;
-    spawn_error = posix_spawn_file_actions_adddup2(&actions, STDERR_FILENO, STDOUT_FILENO);
-    if (spawn_error) {
-        posix_spawn_file_actions_destroy(&actions);
-        return snprintf(error, error_size, "cannot prepare quantizer output: %s", strerror(spawn_error)), -1;
-    }
-    spawn_error = posix_spawnattr_init(&attributes);
-    if (spawn_error) {
-        posix_spawn_file_actions_destroy(&actions);
-        return snprintf(error, error_size, "cannot prepare quantizer: %s", strerror(spawn_error)), -1;
-    }
-    spawn_error = posix_spawn(&child, quantizer, &actions, &attributes, argv, environ);
-    posix_spawn_file_actions_destroy(&actions);
-    posix_spawnattr_destroy(&attributes);
-    if (spawn_error) {
-        snprintf(error, error_size, "cannot start moirae_quantize %s: %s",
-                 quantizer, strerror(spawn_error));
-        return -1;
-    }
-    for (;;) {
-        pid_t done = waitpid(child, &status, WNOHANG);
-        if (done == child) break;
-        if (done < 0 && errno == EINTR) continue;
-        if (done < 0) return snprintf(error, error_size, "cannot wait for moirae_quantize"), -1;
-        if (cancelled) {
-            kill(child, SIGTERM);
-            double deadline = monotonic_seconds() + 5.0;
-            for (;;) {
-                pid_t done = waitpid(child, &status, WNOHANG);
-                if (done == child) break;
-                if (done < 0) break;
-                if (monotonic_seconds() >= deadline) {
-                    kill(child, SIGKILL);
-                    while (waitpid(child, &status, 0) < 0 && errno == EINTR);
-                    break;
-                }
-                usleep(100000);
-            }
-            return snprintf(error, error_size, "installation cancelled"), -1;
-        }
-        heartbeat("quantize", (uint64_t)(monotonic_seconds() - started));
-        sleep(2);
-    }
-    if (cancelled) return snprintf(error, error_size, "installation cancelled"), -1;
-    if (!WIFEXITED(status) || WEXITSTATUS(status)) {
-        snprintf(error, error_size, "moirae_quantize failed with status %d",
-                 WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
-        return -1;
     }
     return 0;
 }
@@ -1102,24 +1045,6 @@ static const char *default_prefix(void) {
     return path;
 }
 
-static int find_quantizer(const Work *work, const char *explicit, char *out, size_t size,
-                          char *error, size_t error_size) {
-    const char *environment = getenv("MOIRAE_QUANTIZE");
-    char installed[MAX_PATH];
-    const char *candidates[] = {explicit, environment, installed};
-    snprintf(installed, sizeof installed, "%s/bin/moirae_quantize", work->prefix);
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-        if (!candidates[i] || !candidates[i][0]) continue;
-        if (!access(candidates[i], X_OK)) {
-            snprintf(out, size, "%s", candidates[i]);
-            return 0;
-        }
-    }
-    return snprintf(error, error_size,
-                    "Q4_K_M needs moirae_quantize (give --quantizer or install under %s/bin)",
-                    work->prefix), -1;
-}
-
 static int disk_preflight(const Work *work, char *error, size_t error_size) {
     uint64_t needed = DISK_MARGIN, available = free_bytes(work->prefix);
     if (work->make_fp16) needed += UINT64_C(53801746432);
@@ -1137,8 +1062,10 @@ static int disk_preflight(const Work *work, char *error, size_t error_size) {
 
 static void emit_plan(const Work *work) {
     Buf out = {0};
-    const char *names[] = {"metadata", "vocabulary", "weights", "vision", "quantize"};
-    int wanted[] = {1, work->make_vocabulary, work->make_fp16, work->make_vision, work->make_q4};
+    const char *names[] = {
+        "metadata", "vocabulary", "weights", "weights_q4_k_m", "vision"};
+    int wanted[] = {
+        1, work->make_vocabulary, work->make_fp16, work->make_q4, work->make_vision};
     int any = 0;
     buf_printf(&out, "{\"event\":\"plan\",\"model\":\"%s\",\"revision\":\"%s\",\"precisions\":[", MODEL, REVISION);
     if (work->want_fp16) buf_puts(&out, "\"fp16\"");
@@ -1156,32 +1083,6 @@ static void emit_plan(const Work *work) {
     buf_puts(&out, "]}");
     if (progress_json) printf("%s\n", out.p), fflush(stdout);
     buf_free(&out);
-}
-
-static int atomic_quantize(const char *quantizer, const char *source, const char *destination,
-                           char *error, size_t error_size) {
-    char parent[MAX_PATH], temporary[MAX_PATH];
-    if (parent_directory(destination, parent, sizeof parent) || make_directory(parent, 0755) ||
-        snprintf(temporary, sizeof temporary, "%s.tmp", destination) >= (int)sizeof temporary) return -1;
-    unlink(temporary);
-    if (run_quantizer(quantizer, source, temporary, error, error_size)) {
-        unlink(temporary);
-        return -1;
-    }
-    if (!qwen_asset_valid(temporary, 0)) {
-        unlink(temporary);
-        return snprintf(error, error_size, "invalid quantized AOT output"), -1;
-    }
-    if (cancelled || chmod(temporary, 0644)) {
-        snprintf(error, error_size, "%s", cancelled ? "installation cancelled" : "cannot set output permissions");
-        unlink(temporary);
-        return -1;
-    }
-    if (rename(temporary, destination)) {
-        unlink(temporary);
-        return snprintf(error, error_size, "cannot finish %s", destination), -1;
-    }
-    return 0;
 }
 
 static void cleanup_source(const Work *work) {
@@ -1651,7 +1552,6 @@ done:
 static int granite_disk_preflight(const GraniteWork *work, char *error, size_t error_size) {
     uint64_t needed = 0, available = free_bytes(work->prefix);
     if (work->make_q4) {
-        needed += UINT64_C(58554646528);
         needed += UINT64_C(17717919744);
     }
     if (work->make_q4 || work->make_vocabulary) needed += DISK_MARGIN;
@@ -1668,8 +1568,8 @@ static int granite_disk_preflight(const GraniteWork *work, char *error, size_t e
 
 static void emit_granite_plan(const GraniteWork *work) {
     Buf out = {0};
-    const char *phases[4] = {"metadata", "vocabulary", "weights", "quantize"};
-    int wanted[4] = {1, work->make_vocabulary, work->make_q4, work->make_q4};
+    const char *phases[3] = {"metadata", "vocabulary", "weights_q4_k_m"};
+    int wanted[3] = {1, work->make_vocabulary, work->make_q4};
     int any = 0;
     buf_puts(&out, "{\"event\":\"plan\",\"model\":");
     json_put_string(&out, GRANITE_NATIVE_MODEL, strlen(GRANITE_NATIVE_MODEL));
@@ -1712,21 +1612,15 @@ static int install_granite(GraniteWork *work, const char *explicit_quantizer,
     Manifest manifest = {0};
     Remote remote = {0};
     Qwen35Source source;
-    Work quantizer_work = {0};
-    char quantizer[MAX_PATH], index_path[MAX_PATH], tokenizer_path[MAX_PATH];
+    char index_path[MAX_PATH], tokenizer_path[MAX_PATH];
     int result = -1;
+    (void)explicit_quantizer;
     if (!work->make_q4 && !work->make_vocabulary &&
         granite_manifest_complete(work)) {
         phase("finish", "granite-4.2-30b-512k-q4_k_m is already installed");
         return 0;
     }
     if (cancelled) return snprintf(error, error_size, "installation cancelled"), -1;
-    if (work->make_q4) {
-        snprintf(quantizer_work.prefix, sizeof quantizer_work.prefix,
-                 "%s", work->prefix);
-        if (find_quantizer(&quantizer_work, explicit_quantizer, quantizer,
-                           sizeof quantizer, error, error_size)) return -1;
-    }
     if (granite_disk_preflight(work, error, error_size) ||
         invalidate_manifest(work->prefix, GRANITE_ASSET_MODEL,
                             error, error_size)) return -1;
@@ -1759,23 +1653,9 @@ static int install_granite(GraniteWork *work, const char *explicit_quantizer,
                               error, error_size)) goto done;
     }
     if (work->make_q4) {
-        char parent[MAX_PATH];
-        phase("weights", "Streaming Granite 4.2 30B FP16 weights");
-        unlink(work->temporary_fp16);
-        if (parent_directory(work->temporary_fp16, parent, sizeof parent) ||
-            make_directory(parent, 0755)) {
-            snprintf(error, error_size, "cannot prepare temporary Granite weights");
-            goto done;
-        }
-        if (atomic_granite_conversion(work->source, work->temporary_fp16,
-                                      &source, error, error_size)) goto done;
-        phase("quantize", "Making the Granite Q4_K_M weights");
-        if (atomic_quantize(quantizer, work->temporary_fp16, work->q4,
-                            error, error_size)) goto done;
-        if (unlink(work->temporary_fp16) && errno != ENOENT) {
-            snprintf(error, error_size, "cannot remove temporary Granite FP16 weights");
-            goto done;
-        }
+        phase("weights_q4_k_m", "Streaming Granite 4.2 30B Q4_K_M weights");
+        if (atomic_granite_conversion(work->source, work->q4, &source, 1,
+                                      error, error_size)) goto done;
     }
     if (cancelled || copy_granite_runtime(work, error, error_size) ||
         cancelled || write_granite_manifest(work, &manifest,
@@ -1783,7 +1663,6 @@ static int install_granite(GraniteWork *work, const char *explicit_quantizer,
     phase("finish", "Installed granite-4.2-30b-512k-q4_k_m");
     result = 0;
 done:
-    unlink(work->temporary_fp16);
     if (cancelled && !error[0])
         snprintf(error, error_size, "installation cancelled");
     curl_easy_cleanup(remote.curl);
@@ -1796,8 +1675,9 @@ static int install_model(Work *work, const char *explicit_quantizer, char *error
     Manifest manifest = {0};
     Remote remote = {0};
     Qwen35Source source;
-    char quantizer[MAX_PATH], index_path[MAX_PATH], tokenizer_path[MAX_PATH];
+    char index_path[MAX_PATH], tokenizer_path[MAX_PATH];
     int result = -1;
+    (void)explicit_quantizer;
     if (!access(work->temporary_fp16_marker, F_OK) &&
         (work->want_fp16 || (!work->make_q4 && qwen_asset_valid(work->q4, 0)))) {
         if (!work->want_fp16 && unlink(work->fp16) && errno != ENOENT) {
@@ -1816,8 +1696,6 @@ static int install_model(Work *work, const char *explicit_quantizer, char *error
         }
     }
     if (cancelled) return snprintf(error, error_size, "installation cancelled"), -1;
-    if (work->make_q4 && find_quantizer(work, explicit_quantizer, quantizer, sizeof quantizer,
-                                        error, error_size)) return -1;
     if (disk_preflight(work, error, error_size)) return -1;
     if (invalidate_manifest(work->prefix, MODEL, error, error_size)) return -1;
     emit_plan(work);
@@ -1840,30 +1718,18 @@ static int install_model(Work *work, const char *explicit_quantizer, char *error
     }
     if (work->make_fp16) {
         phase("weights", "Streaming qwen3.8-27b FP16 weights from Qwen/Qwen3.8-27B");
-        if (!work->keep_fp16) {
-            char parent[MAX_PATH];
-            if (parent_directory(work->temporary_fp16_marker, parent, sizeof parent) ||
-                make_directory(parent, 0755)) {
-                snprintf(error, error_size, "cannot mark temporary FP16 weights");
-                goto done;
-            }
-            FILE *marker = fopen(work->temporary_fp16_marker, "wb");
-            if (!marker || fclose(marker)) {
-                snprintf(error, error_size, "cannot mark temporary FP16 weights");
-                goto done;
-            }
-        }
         if (atomic_conversion(qwen35_convert, work->source, work->fp16, &source, 0,
+                              error, error_size)) goto done;
+    }
+    if (work->make_q4) {
+        phase("weights_q4_k_m", "Streaming qwen3.8-27b Q4_K_M weights");
+        if (atomic_conversion(qwen35_direct_q4, work->source, work->q4, &source, 0,
                               error, error_size)) goto done;
     }
     if (work->make_vision) {
         phase("vision", "Streaming the vision tower");
         if (atomic_conversion(qwen35_convert, work->source, work->vision, &source, 1,
                               error, error_size)) goto done;
-    }
-    if (work->make_q4) {
-        phase("quantize", "Making the Q4_K_M weights");
-        if (atomic_quantize(quantizer, work->fp16, work->q4, error, error_size)) goto done;
     }
     if (!work->keep_fp16 && !access(work->temporary_fp16_marker, F_OK)) {
         char directory[MAX_PATH];

@@ -316,9 +316,6 @@ class AotInstallTests(unittest.TestCase):
                                   Path(output).write_bytes(b"vocab")), \
                 mock.patch.object(INSTALLER, "find_quantizer",
                                   return_value="/tmp/moirae_quantize"), \
-                mock.patch.object(INSTALLER, "_run_quantizer",
-                                  side_effect=lambda _quantizer, _source, output:
-                                  Path(output).write_bytes(b"q4")) as quantizer, \
                 mock.patch.object(INSTALLER, "_free_bytes",
                                   return_value=100 * 1024 ** 3):
             INSTALLER.install_sharded(
@@ -329,8 +326,10 @@ class AotInstallTests(unittest.TestCase):
             self.assertTrue((Path(directory) / "bin" / "granite-4.2" / "30b" /
                              "qwen_vocab_aot.bin").is_file())
             converter.base.convert.assert_called_once()
-            self.assertEqual(converter.base.PRECISION, "fp16")
-            quantizer.assert_called_once()
+            self.assertEqual(converter.base.PRECISION, "q4_k_m")
+            self.assertEqual(
+                converter.base.convert.call_args.kwargs["quantizer"],
+                "/tmp/moirae_quantize")
 
     def test_sharded_installer_refuses_an_install_the_disk_cannot_hold_before_streaming(self):
         name, license_id = "deepseek-v2-lite-chat", "deepseek-v2-model-license"

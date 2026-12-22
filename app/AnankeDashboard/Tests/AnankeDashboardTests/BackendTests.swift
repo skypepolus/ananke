@@ -67,6 +67,24 @@ final class BackendTests: XCTestCase {
         XCTAssertTrue(result.isEmpty)
     }
 
+    func testFullPythonCatalogIsPreferredWhenAvailable() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let admin = directory.appendingPathComponent("admin")
+        try "#!/bin/sh\nprintf '[]\\n'\n".write(to: admin, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: admin.path)
+        let python = directory.appendingPathComponent("python")
+        try """
+        #!/bin/sh
+        printf '%s\\n' '[{"name":"muse-glimmer-1.5-30b","kind":"gguf","repo_id":"meta/model","revision":"rev","license":"apache-2.0","license_url":"","repo_url":"https://example.invalid","installed":[],"precisions":["q4_k"],"sizes":{"q4_k":1,"download":2},"text_assets_only":false}]'
+        """.write(to: python, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+        let backend = Backend(python: python.path, script: "/tmp/dashboard", admin: admin.path)
+        let result = try await backend.models("sandbox")
+        XCTAssertEqual(result.first?.name, "muse-glimmer-1.5-30b")
+        XCTAssertEqual(result.first?.textAssetsOnly, false)
+    }
+
     func testBackendCanLocateWithoutPythonScript() {
         let backend = Backend(python: nil, script: nil, admin: "/tmp/admin")
         XCTAssertTrue(backend.usesAdmin(["status", "--json"]))

@@ -284,6 +284,13 @@ def _render_models(state, width, height):
                 sizes["fp16"] / 1024 ** 3, sizes["q4_k_m"] / 1024 ** 3, sizes["vision"] / 1024 ** 3), width), "dim"))
             if not item.get("quantizer"):
                 lines.append((" Q4_K_M needs moirae_quantize (make moirae_quantize in moirae)", "warn"))
+        elif item["kind"] == "gguf":
+            lines.append((_fit(
+                " Q4_K weights %.1f GiB + tokenizer AOT %.1f MiB; the official %.1f GiB GGUF is streamed, never stored" % (
+                    sizes["q4_k"] / 1024 ** 3, sizes["vocabulary"] / 1024 ** 2,
+                    sizes["download"] / 1024 ** 3),
+                width), "dim"))
+            lines.append((" tokenizer and detokenizer included; engine and vision are not part of this stage", "warn"))
         elif "q4_k_m" in item["precisions"] and not item.get("quantizer"):
             lines.append((" Q4_K_M needs moirae_quantize (make moirae_quantize in moirae)", "warn"))
     return _footer(state, width, height, lines, " up/down select  i install  k cancel  g refresh  q back")

@@ -173,22 +173,26 @@ class NativeQwenInstallTests(unittest.TestCase):
             "comes in q4_k_m",
             json.loads(result.stdout.splitlines()[-1])["message"])
 
-    def test_corrupt_granite_q4_is_not_treated_as_installed(self):
+    def test_corrupt_granite_q4_is_restreamed_directly(self):
         with tempfile.TemporaryDirectory() as directory:
             self.write_granite_metadata(directory)
             q4 = (Path(directory) / "bin" / "granite-4.2" / "30b" /
                   "q4_k_m" / "qwen_weights_aot.bin")
             q4.write_bytes(q4.read_bytes()[:-1] + b"y")
-            result = self.run_installer(
-                GRANITE_MODEL, "--progress-json", "--prefix", directory,
+            process = subprocess.Popen([
+                str(PROGRAM), GRANITE_MODEL, "--progress-json", "--prefix", directory,
                 "--accept-license", "apache-2.0",
-                "--quantizer", str(Path(directory) / "missing"))
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(
-            "needs moirae_quantize",
-            json.loads(result.stdout.splitlines()[-1])["message"])
+                "--quantizer", str(Path(directory) / "missing"),
+            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                plan = json.loads(process.stdout.readline())
+                self.assertEqual(plan["phases"], ["metadata", "weights_q4_k_m"])
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                process.communicate(timeout=10)
 
-    def test_a_missing_quantizer_is_refused_before_network_access(self):
+    def test_qwen_direct_q4_does_not_require_a_quantizer(self):
         with tempfile.TemporaryDirectory() as directory:
             family = Path(directory) / "bin" / "qwen3.8-27b"
             for relative in (
@@ -199,14 +203,20 @@ class NativeQwenInstallTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 self.write_asset(path)
             self.write_qwen_metadata(directory)
-            result = self.run_installer(
-                "qwen3.8-27b", "--prefix", directory, "--accept-license", "apache-2.0",
-                "--precision", "q4_k_m", "--quantizer", str(Path(directory) / "missing"),
-                "--progress-json")
-        self.assertEqual(result.returncode, 1)
-        event = json.loads(result.stdout.splitlines()[-1])
-        self.assertEqual(event["event"], "error")
-        self.assertIn("needs moirae_quantize", event["message"])
+            process = subprocess.Popen([
+                str(PROGRAM), "qwen3.8-27b", "--prefix", directory,
+                "--accept-license", "apache-2.0", "--precision", "q4_k_m",
+                "--quantizer", str(Path(directory) / "missing"),
+                "--progress-json",
+            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                plan = json.loads(process.stdout.readline())
+                self.assertEqual(plan["phases"],
+                                 ["metadata", "weights_q4_k_m"])
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                process.communicate(timeout=10)
 
     def test_a_resumed_no_op_removes_marked_temporary_fp16(self):
         with tempfile.TemporaryDirectory() as directory:

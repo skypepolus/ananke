@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <dispatch/dispatch.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 #include "json.h"
+#include "ananke_kquant.h"
 
 enum {
     PAGE_SIZE_BYTES = 16384,
@@ -64,6 +66,7 @@ typedef struct {
     size_t dimensions;
     uint64_t values;
     int f32;
+    uint32_t ggml_type;
     ProduceKind produce;
     uint64_t offset;
     uint64_t size;
@@ -271,7 +274,7 @@ static int parse_granite_dimensions(JVal *config, GraniteDimensions *dims, int s
                       dims->heads != 32 || dims->kv_heads != 8;
 #define NUMBER(name, expected) \
     (!(value = field(config, name, J_NUM)) || value->num != (expected))
-#define FALSE(name) \
+#define BOOL_FALSE(name) \
     (!(value = field(config, name, J_BOOL)) || value->boolean)
     if (unsupported || NUMBER("rms_norm_eps", 1e-5) ||
         NUMBER("attention_multiplier", 0.0078125) ||
@@ -279,7 +282,7 @@ static int parse_granite_dimensions(JVal *config, GraniteDimensions *dims, int s
         NUMBER("logits_scaling", 1.0) ||
         NUMBER("residual_multiplier", 1.0) ||
         NUMBER("rope_theta", 50000000.0) ||
-        FALSE("attention_bias") || FALSE("mlp_bias")) {
+        BOOL_FALSE("attention_bias") || BOOL_FALSE("mlp_bias")) {
         set_error(error, error_size, "unsupported Granite 4.2 30B configuration");
         return -1;
     }
@@ -288,7 +291,7 @@ static int parse_granite_dimensions(JVal *config, GraniteDimensions *dims, int s
         set_error(error, error_size, "Granite requires separate output embeddings");
         return -1;
     }
-#undef FALSE
+#undef BOOL_FALSE
 #undef NUMBER
     return 0;
 }
@@ -510,26 +513,9 @@ static Tensor *find_tensor(Checkpoint *checkpoint, const char *name) {
 }
 
 static float half_to_float(uint16_t bits) {
-    uint32_t sign = (bits & 0x8000u) << 16;
-    uint32_t exponent = (bits >> 10) & 0x1fu;
-    uint32_t fraction = bits & 0x3ffu;
-    uint32_t value;
-    float result;
-    if (exponent == 0) {
-        if (!fraction) value = sign;
-        else {
-            exponent = 1;
-            while (!(fraction & 0x400u)) {
-                fraction <<= 1;
-                exponent--;
-            }
-            fraction &= 0x3ffu;
-            value = sign | ((exponent + 127 - 15) << 23) | (fraction << 13);
-        }
-    } else if (exponent == 31) value = sign | 0x7f800000u | (fraction << 13);
-    else value = sign | ((exponent + 127 - 15) << 23) | (fraction << 13);
-    memcpy(&result, &value, sizeof result);
-    return result;
+    _Float16 value;
+    memcpy(&value, &bits, sizeof value);
+    return (float)value;
 }
 
 static uint16_t float_to_half(float value) {
@@ -870,12 +856,37 @@ static int write_zeroes(FILE *file, uint64_t length) {
     return 0;
 }
 
+typedef struct {
+    float *values;
+    unsigned char *encoded;
+    uint32_t type;
+    size_t blocks;
+} QuantizeBatch;
+
+static void quantize_batch(void *opaque, size_t group) {
+    QuantizeBatch *batch = opaque;
+    size_t first = group * 16;
+    size_t end = first + 16 < batch->blocks ? first + 16 : batch->blocks;
+    size_t bytes = batch->type == ANANKE_GGML_Q4_K ?
+                   ANANKE_KQ_Q4_BYTES : ANANKE_KQ_Q6_BYTES;
+    for (size_t block = first; block < end; ++block) {
+        float *values = batch->values + block * ANANKE_KQ_BLOCK_VALUES;
+        unsigned char *encoded = batch->encoded + block * bytes;
+        if (batch->type == ANANKE_GGML_Q4_K)
+            ananke_kquant_q4_k(values, encoded);
+        else
+            ananke_kquant_q6_k(values, encoded);
+    }
+}
+
 static int write_values(Checkpoint *checkpoint, FILE *file, Target *target, Tensor *tensor,
                         const Dimensions *dims) {
     const size_t chunk = 4 * 1024 * 1024;
-    const size_t output_width = target->f32 ? 4 : 2;
+    const uint32_t output_type = target->ggml_type;
+    const size_t encoded_capacity =
+        (size_t)ananke_kquant_bytes(output_type, chunk);
     float *values = malloc(chunk * sizeof *values);
-    unsigned char *encoded = malloc(chunk * output_width);
+    unsigned char *encoded = malloc(encoded_capacity);
     uint64_t done = 0;
     if (!values || !encoded) {
         free(values); free(encoded);
@@ -904,13 +915,30 @@ static int write_values(Checkpoint *checkpoint, FILE *file, Target *target, Tens
         for (size_t i = 0; i < count; i++) {
             if (target->produce == PRODUCE_NORM) values[i] += 1.0f;
             else if (target->produce == PRODUCE_NEG_EXP) values[i] = -expf(values[i]);
-            if (target->f32) {
+            if (output_type == ANANKE_GGML_F32) {
                 uint32_t bits;
                 memcpy(&bits, &values[i], sizeof bits);
                 put_u32(encoded + i * 4, bits);
-            } else put_u16(encoded + i * 2, float_to_half(values[i]));
+            } else if (output_type == ANANKE_GGML_F16) {
+                put_u16(encoded + i * 2, float_to_half(values[i]));
+            } else {
+                values[i] = half_to_float(float_to_half(values[i]));
+            }
         }
-        if (write_all(file, encoded, count * output_width)) goto fail_io;
+        if (output_type == ANANKE_GGML_Q4_K ||
+            output_type == ANANKE_GGML_Q6_K) {
+            if (count % ANANKE_KQ_BLOCK_VALUES) goto fail;
+            QuantizeBatch batch = {
+                values, encoded, output_type,
+                count / ANANKE_KQ_BLOCK_VALUES
+            };
+            dispatch_apply_f(
+                (batch.blocks + 15) / 16,
+                dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+                &batch, quantize_batch);
+        }
+        size_t encoded_size = (size_t)ananke_kquant_bytes(output_type, count);
+        if (write_all(file, encoded, encoded_size)) goto fail_io;
         done += count;
     }
     free(values);
@@ -924,9 +952,10 @@ fail:
     return -1;
 }
 
-int qwen35_convert(const char *input_dir, const char *output, const Qwen35Source *source,
-                   int vision, Qwen35Progress progress, void *progress_context,
-                   char *error, size_t error_size) {
+static int qwen35_convert_mode(const char *input_dir, const char *output,
+                               const Qwen35Source *source, int vision, int quantize,
+                               Qwen35Progress progress, void *progress_context,
+                               char *error, size_t error_size) {
     Checkpoint checkpoint = {0};
     Dimensions dims = {0};
     VisionDimensions vision_dims = {0};
@@ -946,10 +975,19 @@ int qwen35_convert(const char *input_dir, const char *output, const Qwen35Source
     if (checkpoint_load(&checkpoint, input_dir, source)) goto done;
     if (vision ? build_vision_targets(&vision_dims, &checkpoint, &targets, &count) :
                  build_text_targets(&dims, &checkpoint, &targets, &count)) goto done;
+    if (vision && quantize) {
+        set_error(error, error_size, "Muse/Qwen vision AOT is not quantized by this converter");
+        goto done;
+    }
     offset = align_value(AOT_HEADER_SIZE + count * AOT_ENTRY_SIZE);
     for (size_t i = 0; i < count; i++) {
         targets[i].offset = offset;
-        targets[i].size = targets[i].values * (targets[i].f32 ? 4u : 2u);
+        targets[i].ggml_type = targets[i].f32 ? ANANKE_GGML_F32 :
+            quantize ? ananke_kquant_type(
+                targets[i].name, ANANKE_GGML_F16, targets[i].values,
+                dims.layers, 1) : ANANKE_GGML_F16;
+        targets[i].size = ananke_kquant_bytes(
+            targets[i].ggml_type, targets[i].values);
         offset = align_value(offset + targets[i].size);
     }
     file = fopen(output, "wb");
@@ -966,7 +1004,7 @@ int qwen35_convert(const char *input_dir, const char *output, const Qwen35Source
     for (size_t i = 0; i < count; i++) {
         unsigned char entry[AOT_ENTRY_SIZE] = {0};
         memcpy(entry, targets[i].name, strlen(targets[i].name));
-        put_u32(entry + 40, targets[i].f32 ? GGML_TYPE_F32 : GGML_TYPE_F16);
+        put_u32(entry + 40, targets[i].ggml_type);
         put_u64(entry + 48, targets[i].offset);
         put_u64(entry + 56, targets[i].size);
         if (write_all(file, entry, sizeof entry)) goto write_fail;
@@ -998,8 +1036,22 @@ done:
     return result;
 }
 
+int qwen35_convert(const char *input_dir, const char *output, const Qwen35Source *source,
+                   int vision, Qwen35Progress progress, void *progress_context,
+                   char *error, size_t error_size) {
+    return qwen35_convert_mode(input_dir, output, source, vision, 0,
+                               progress, progress_context, error, error_size);
+}
+
+int qwen35_convert_q4_k_m(const char *input_dir, const char *output,
+                          const Qwen35Source *source, Qwen35Progress progress,
+                          void *progress_context, char *error, size_t error_size) {
+    return qwen35_convert_mode(input_dir, output, source, 0, 1,
+                               progress, progress_context, error, error_size);
+}
+
 static int granite42_convert_mode(const char *input_dir, const char *output,
-                                  const Qwen35Source *source, int strict,
+                                  const Qwen35Source *source, int strict, int quantize,
                                   Qwen35Progress progress, void *progress_context,
                                   char *error, size_t error_size) {
     Checkpoint checkpoint = {0};
@@ -1022,7 +1074,12 @@ static int granite42_convert_mode(const char *input_dir, const char *output,
     offset = align_value(AOT_HEADER_SIZE + count * AOT_ENTRY_SIZE);
     for (size_t i = 0; i < count; i++) {
         targets[i].offset = offset;
-        targets[i].size = targets[i].values * (targets[i].f32 ? 4u : 2u);
+        targets[i].ggml_type = targets[i].f32 ? ANANKE_GGML_F32 :
+            quantize ? ananke_kquant_type(
+                targets[i].name, ANANKE_GGML_F16, targets[i].values,
+                dims.layers, 1) : ANANKE_GGML_F16;
+        targets[i].size = ananke_kquant_bytes(
+            targets[i].ggml_type, targets[i].values);
         offset = align_value(offset + targets[i].size);
     }
     file = fopen(output, "wb");
@@ -1039,7 +1096,7 @@ static int granite42_convert_mode(const char *input_dir, const char *output,
     for (size_t i = 0; i < count; i++) {
         unsigned char entry[AOT_ENTRY_SIZE] = {0};
         memcpy(entry, targets[i].name, strlen(targets[i].name));
-        put_u32(entry + 40, targets[i].f32 ? GGML_TYPE_F32 : GGML_TYPE_F16);
+        put_u32(entry + 40, targets[i].ggml_type);
         put_u64(entry + 48, targets[i].offset);
         put_u64(entry + 56, targets[i].size);
         if (write_all(file, entry, sizeof entry)) goto write_fail;
@@ -1073,13 +1130,27 @@ done:
 int granite42_convert(const char *input_dir, const char *output, const Qwen35Source *source,
                       Qwen35Progress progress, void *progress_context,
                       char *error, size_t error_size) {
-    return granite42_convert_mode(input_dir, output, source, 1, progress,
+    return granite42_convert_mode(input_dir, output, source, 1, 0, progress,
+                                  progress_context, error, error_size);
+}
+
+int granite42_convert_q4_k_m(const char *input_dir, const char *output,
+                             const Qwen35Source *source, Qwen35Progress progress,
+                             void *progress_context, char *error, size_t error_size) {
+    return granite42_convert_mode(input_dir, output, source, 1, 1, progress,
                                   progress_context, error, error_size);
 }
 
 int granite42_convert_test(const char *input_dir, const char *output,
                            Qwen35Progress progress, void *progress_context,
                            char *error, size_t error_size) {
-    return granite42_convert_mode(input_dir, output, NULL, 0, progress,
+    return granite42_convert_mode(input_dir, output, NULL, 0, 0, progress,
                                   progress_context, error, error_size);
+}
+
+int granite42_convert_test_q4_k_m(const char *input_dir, const char *output,
+                                 Qwen35Progress progress, void *progress_context,
+                                 char *error, size_t error_size) {
+    return granite42_convert_mode(input_dir, output, NULL, 0, 1, progress,
+                                 progress_context, error, error_size);
 }

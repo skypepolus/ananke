@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert a Qwen3.5-architecture checkpoint (Qwen3.8-27B) into Moirae FP16 or Q8_0 AOT weights.
+"""Convert a Qwen3.5 checkpoint (Qwen3.8-27B) into Moirae FP16, Q8_0 or Q4_K_M AOT weights.
 
 The language model only: the vision tower (model.visual.*, which convert_vision_aot.py writes to a
 file of its own) and the multi-token-prediction head (mtp.*) are not written. Dimensions come from config.json and are checked against the structure the
@@ -38,13 +38,14 @@ except ImportError as error:
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qwen_export"))
 import q8_0  # noqa: E402
+import kquant  # noqa: E402
 
 PAGE_SIZE_BYTES = 16384
 HEADER_SIZE = 32
 TENSOR_ENTRY_SIZE = 64
 GGML_TYPE_F32 = 0
 GGML_TYPE_F16 = 1
-PRECISIONS = ("fp16", "q8_0", "q8_0-as-fp16")
+PRECISIONS = ("fp16", "q8_0", "q8_0-as-fp16", "q4_k_m")
 LINEAR, FULL = "linear_attention", "full_attention"
 DTYPE_BYTES = {"BF16": 2, "F16": 2, "F32": 4}
 SKIPPED_PREFIXES = ("model.visual.", "visual.", "mtp.")
@@ -306,56 +307,67 @@ def build_targets(dims, checkpoint):
     return sorted(targets, key=lambda target: target.name)
 
 
-def stored_size(target, precision):
-    if target.kind == "f32":
-        return target.values * 4
-    if target.kind == "matrix" and precision == "q8_0":
-        return q8_0.quantized_bytes(target.values)
-    return target.values * 2
-
-
-def stored_type(target, precision):
+def target_type(target, precision, layers):
     if target.kind == "f32":
         return GGML_TYPE_F32
-    return q8_0.GGML_TYPE_Q8_0 if target.kind == "matrix" and precision == "q8_0" else GGML_TYPE_F16
+    if target.kind == "matrix" and precision == "q8_0":
+        return q8_0.GGML_TYPE_Q8_0
+    if target.kind == "matrix" and precision == "q4_k_m":
+        return kquant.tensor_type(target.name, target.values, layers, True)
+    return GGML_TYPE_F16
+
+
+def stored_size(target, precision, layers):
+    type_id = target_type(target, precision, layers)
+    return kquant.stored_bytes(type_id, target.values)
 
 
 def encode(values, target, precision):
-    if target.kind == "f32":
+    if target.type == GGML_TYPE_F32:
         return values.astype("<f4").tobytes()
-    if target.kind == "matrix" and precision != "fp16":
+    if target.type == q8_0.GGML_TYPE_Q8_0 or (
+            precision == "q8_0-as-fp16" and target.kind == "matrix"):
         blocks = q8_0.quantize(values)
         return (q8_0.dequantize(blocks).astype("<f2") if precision == "q8_0-as-fp16" else blocks).tobytes()
     return values.astype("<f2").tobytes()
 
 
-def convert(input_dir, output, precision="fp16", chunk_values=32 * 1024 * 1024, progress=None, provider=None):
+def convert(input_dir, output, precision="fp16", chunk_values=32 * 1024 * 1024,
+            progress=None, provider=None, quantizer=None):
     input_dir, output = Path(input_dir), Path(output)
     if precision not in PRECISIONS:
         raise ValueError(f"precision must be one of {PRECISIONS}")
     dims = Dimensions(load_json(input_dir / "config.json"))
     checkpoint = Checkpoint(input_dir, provider)
     targets = build_targets(dims, checkpoint)
-    if chunk_values % q8_0.BLOCK_VALUES:
-        raise ValueError("chunk size must be a multiple of 32 values")
+    if chunk_values % (kquant.BLOCK_VALUES if precision == "q4_k_m" else q8_0.BLOCK_VALUES):
+        raise ValueError("chunk size must be a whole K-quant or Q8_0 block multiple")
+    if precision == "q4_k_m" and not quantizer:
+        raise ValueError("q4_k_m conversion needs moirae_quantize")
     offset = align_offset(HEADER_SIZE + len(targets) * TENSOR_ENTRY_SIZE)
     for target in targets:
-        target.offset, target.size = offset, stored_size(target, precision)
+        target.type = target_type(target, precision, dims.layers)
+        target.offset, target.size = offset, stored_size(target, precision, dims.layers)
         offset = align_offset(offset + target.size)
     output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("wb") as destination:
+    with output.open("wb", buffering=0) as destination:
         destination.write(struct.pack("<4sIIIQQ", b"AOTW", 1, len(targets), 0, offset, 0))
         for target in targets:
             destination.write(struct.pack("<40sIIQQ", target.name.encode("ascii").ljust(40, b"\0"),
-                                          stored_type(target, precision), 0, target.offset, target.size))
+                                          target.type, 0, target.offset, target.size))
         position = destination.tell()
         for index, target in enumerate(targets, 1):
             destination.write(b"\0" * (target.offset - position))
-            written = 0
-            for values in target.produce(chunk_values):
-                data = encode(values, target, precision)
-                destination.write(data)
-                written += len(data)
+            if target.type in (kquant.GGML_TYPE_Q4_K, kquant.GGML_TYPE_Q6_K):
+                written = kquant.write_quantized(
+                    destination, target.produce(chunk_values), target.values,
+                    target.type, quantizer)
+            else:
+                written = 0
+                for values in target.produce(chunk_values):
+                    data = encode(values, target, precision)
+                    destination.write(data)
+                    written += len(data)
             if written != target.size:
                 raise ValueError(f"{target.name}: wrote {written} bytes, expected {target.size}")
             position = destination.tell()
@@ -371,6 +383,8 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--precision", choices=PRECISIONS, default="fp16",
                         help="matrix format; q8_0-as-fp16 writes the Q8_0 values as FP16 for testing")
+    parser.add_argument("--quantizer", type=Path,
+                        help="moirae_quantize, required for direct q4_k_m conversion")
     parser.add_argument("--chunk-mib", type=int, default=64, help="values read at a time, in MiB of FP32")
     args = parser.parse_args()
 
@@ -379,7 +393,9 @@ def main():
             print(f"  {index}/{total} {name}", file=sys.stderr)
 
     try:
-        convert(args.input_dir, args.output, args.precision, args.chunk_mib * 1024 * 1024 // 4, progress)
+        convert(args.input_dir, args.output, args.precision,
+                args.chunk_mib * 1024 * 1024 // 4, progress,
+                quantizer=args.quantizer)
     except (OSError, ValueError, KeyError) as error:
         raise SystemExit(f"Conversion failed: {error}") from error
     print(f"Export completed: {args.output}")

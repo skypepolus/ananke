@@ -223,7 +223,8 @@ def set_tool_display(name, on, home=None):
 
 def models(name, home=None):
     """The installable models, with what is installed in installation `name`."""
-    return install.catalog(_paths(name, home)["moirae"])
+    paths = _paths(name, home)
+    return install.catalog(paths["moirae"], paths["moirai"])
 
 
 def find_model(name, model, home=None):

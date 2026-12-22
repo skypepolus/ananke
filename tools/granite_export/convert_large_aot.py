@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Convert the larger dense models (70B to 123B) into Moirae FP16 or Q8_0 AOT weights.
+"""Convert larger dense models (70B to 123B) into Moirae AOT weights.
 
-These run on the Granite 4.2 engine. Their FP16 weights (140 to 250 GB) are an
-intermediate for tools/moirae_quantize.c rather than something to run.
+These run on the Granite 4.2 engine. Q4_K_M is streamed directly through the
+K-quant worker, so no 140-250 GB FP16 intermediate is required.
 Devstral 2's FP8 weights are dequantized with their per-matrix scales.
 """
 
@@ -82,6 +82,8 @@ def main() -> None:
     parser.add_argument("--chunk-mib", type=int, default=64)
     parser.add_argument("--precision", choices=base.PRECISIONS, default="fp16",
                         help="matrix format; q8_0-as-fp16 writes the Q8_0 values as FP16 for testing")
+    parser.add_argument("--quantizer", type=Path,
+                        help="moirae_quantize, required for direct q4_k_m conversion")
     args = parser.parse_args()
     config, tensors_per_layer, mlp_padded = MODELS[args.model]
     base.MLP_PADDED_SIZE = mlp_padded
@@ -89,7 +91,8 @@ def main() -> None:
     base.TENSORS_PER_LAYER = tensors_per_layer
     base.PRECISION = args.precision
     try:
-        base.convert(args.input_dir, args.output, args.chunk_mib * 1024 * 1024)
+        base.convert(args.input_dir, args.output, args.chunk_mib * 1024 * 1024,
+                     quantizer=args.quantizer)
     except (OSError, ValueError) as error:
         raise SystemExit(f"Conversion failed: {error}") from error
     print(f"Export completed: {args.output}")

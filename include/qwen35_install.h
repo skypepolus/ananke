@@ -18,12 +18,21 @@ struct Qwen35Source {
 int qwen35_convert(const char *input_dir, const char *output, const Qwen35Source *source,
                    int vision, Qwen35Progress progress, void *progress_context,
                    char *error, size_t error_size);
+int qwen35_convert_q4_k_m(const char *input_dir, const char *output,
+                          const Qwen35Source *source, Qwen35Progress progress,
+                          void *progress_context, char *error, size_t error_size);
 int granite42_convert(const char *input_dir, const char *output, const Qwen35Source *source,
                       Qwen35Progress progress, void *progress_context,
                       char *error, size_t error_size);
+int granite42_convert_q4_k_m(const char *input_dir, const char *output,
+                             const Qwen35Source *source, Qwen35Progress progress,
+                             void *progress_context, char *error, size_t error_size);
 int granite42_convert_test(const char *input_dir, const char *output,
                            Qwen35Progress progress, void *progress_context,
                            char *error, size_t error_size);
+int granite42_convert_test_q4_k_m(const char *input_dir, const char *output,
+                                  Qwen35Progress progress, void *progress_context,
+                                  char *error, size_t error_size);
 int qwen35_convert_vocabulary(const char *tokenizer_path, const char *output,
                               char *error, size_t error_size);
 

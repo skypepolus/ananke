@@ -143,7 +143,10 @@ the gateway's Unix socket.
 For Qwen3.8 (including its 512K YaRN profile), Granite 4.2 30B Extended Q4, and MiniLM, the native admin starts and observes
 `ananke-aot-install` when it is present and executable. The native TUI and
 installed Swift window use this path directly. The legacy Python dashboard
-falls back to Python for unsupported model families.
+falls back to Python for unsupported model families. The Swift Models tab uses
+the full Python catalog when its script is available, so partial text-asset
+milestones such as Muse 1.5 appear with their scope warning; it retains the
+native catalog when Python is unavailable.
 The native TUI supports these native installs from its model
 prompt. Clone/export/import use the same native admin path. Other models and
 legacy archive/file-edit operations remain Python-backed.
@@ -441,9 +444,19 @@ downloaded in full before conversion:
 | --- | --- | --- |
 | `qwen3.8-27b`, `qwen3.5-27b` | `fp16`, `q4_k_m` | `bin/<model>/fp16/`, `bin/<model>/q4_k_m/`, the vision tower and the vocabulary beside them: what the engines read |
 | `qwen3.8-27b-512k-q4_k_m` | `q4_k_m` | the standard `bin/qwen3.8-27b/q4_k_m/` weights, vision tower and vocabulary; only the engine/session binaries are a separate 512K profile |
+| `muse-glimmer-1.5-30b` | `q4_k` | the streamed `bin/muse-glimmer-1.5-30b/q4_k/muse_glimmer_weights_aot.bin`, `muse_vocab_aot.bin`, and `models/muse-glimmer-1.5-30b/muse_tokens.c`; `muse_all` supplies the text backend and input/output/session programs (vision remains pending) |
 | `granite-4.2-30b` | `fp16`, `q8_0`, `q4_k_m` | `bin/granite-4.2/30b/<precision>/qwen_weights_aot.bin`, plus the shared vocabulary; used by ordinary and 512K profiles |
 | the sharded models (Codestral, Granite-H, DeepSeek, Kanana, RWKV-7) | `fp16`, `q8_0` | `weights/<model>-<precision>.aot` and `models/<model>/` |
 | MiniLM, TinyRoBERTa | (fixed) | `weights/<model>.aot` and `models/<model>/` |
+
+Muse's 202,048-entry vocabulary is a text encoder/detokenizer asset, not an
+execution engine. Its o200k/`inkling2` split is compiled from the 13 MiB GGUF
+metadata header; the 2,048 special IDs are emitted as a C control/decode table.
+The pinned AOT is checked to the repository's Python 3.9/Unicode 13 hash, so a
+different Unicode database refuses the install instead of silently changing
+token boundaries. The frontend handles Spark reasoning/user/commentary channels;
+the Q4_K backend supports text inference, while ATEM client-tool parsing and
+vision are not advertised yet.
 
 **Companion models.** A Qwen model offers `all-MiniLM-L6-v2`, the embedder of history search, until it is installed
 (`models --json` lists it under `companions`). The window's install sheet has an "Also install" switch and the terminal asks
@@ -466,13 +479,13 @@ original contents. These hashes do not authenticate the manifest itself.
 
 **Qwen3.5-architecture models.** The checkpoint (about 52 GiB for a 27B model) is read with range requests, never stored,
 so a pinned revision of the repository is converted straight to the FP16 AOT file (50.1 GiB), with the vision tower
-(0.9 GiB) and the vocabulary. Q4_K_M (15.1 GiB) is then made from the FP16 file by `moirae_quantize`, which is built with
-`make moirae_quantize` in moirae and found as `--quantizer`, `$MOIRAE_QUANTIZE`, `<prefix>/bin/moirae_quantize` or the
-sibling `moirae/build/`. Asking for Q4_K_M alone removes the FP16 file afterwards (an FP16 file that was there stays).
+(0.9 GiB) and the vocabulary. Q4_K_M (15.1 GiB) is packed directly from BF16 source chunks; it never needs a temporary
+FP16 AOT. The native installer contains the K-quant encoder. The Python fallback streams rounded FP16 chunks through
+`moirae_quantize --stream`, found as `--quantizer`, `$MOIRAE_QUANTIZE`, `<prefix>/bin/moirae_quantize` or the sibling
+`moirae/build/`. Asking for Q4_K_M alone leaves no FP16 file behind (an FP16 file that was there stays).
 A valid installed file is kept unless `--force`; invalid or incomplete files
 are rebuilt. The install needs free disk space for what it writes, about 53 GiB
-for FP16 alone and 68 GiB when Q4_K_M is made (the FP16 file is on disk while it is quantized, and a Q4_K_M-only install
-is 16 GiB once it is removed); see "Before it starts" below. Streaming
+for FP16 alone, 18 GiB for Q4_K_M alone, and 68 GiB when both precisions are requested; see "Before it starts" below. Streaming
 was checked against the real repositories: the headers and tensors read over the network equal the local files', and
 the vision tower matches the local converter. The native vocabulary matches
 the Python 3.9 converter's Unicode 13 tables, but not Python 3.12's Unicode 15
@@ -482,8 +495,8 @@ minutes at the 25 MB/s (decimal, as networks count) measured on this machine (pa
 **Progress and cancelling.** The native installer and `aot_install.py --progress-json` emit JSON events that the
 dashboard uses for phase and progress display. `ananke-admin install` turns
 these events into the UI state stream and forwards SIGINT/SIGTERM to the
-installer process group, preserving cleanup. Qwen conversion reports tensor progress and quantization reports elapsed
-time. Native MiniLM conversion reports completed tensors and emits one completion event.
+installer process group, preserving cleanup. Qwen conversion reports tensor progress for FP16 and Q4_K_M.
+Native MiniLM conversion reports completed tensors and emits one completion event.
 Cancelling (`x` in the native terminal, Cancel in the window, Ctrl-C in `install`) requests the installer to stop.
 An interrupted native MiniLM conversion removes its partial output. `q` in the native terminal also cancels a running
 install and waits for cleanup before exiting.
@@ -492,9 +505,11 @@ install and waits for cleanup before exiting.
 the machine before anything is downloaded, and `install` runs the same check and stops on a problem:
 
 - *Disk:* the free space under the installation's `moirae/` against what the install writes (and what it still needs
-  for a file that is already installed: nothing). For the Qwen3.5-architecture models this is known in advance. The
-  sharded models are sized by the Hub when they start (their checkpoint, or 60% of it for `q8_0`, plus 2 GiB), and the
-  installer stops there if the disk cannot take it, before it streams a byte; the window says the size is not known yet.
+  for a file that is already installed: nothing). For Qwen3.5-architecture models and Muse 1.5 this is known in
+  advance; Muse needs about 16.7 GiB for its 14.6 GiB weight AOT, 26.4 MiB tokenizer/detokenizer AOT and margin,
+  and a forced rebuild temporarily holds old and new assets. The other sharded models are sized by the Hub when they start (their checkpoint, or 60% of
+  it for `q8_0`, plus 2 GiB), and the installer stops there if the disk cannot take it, before it streams a byte; the
+  window says the size is not known yet.
   A disk shortage is a problem: the window disables Install and the terminal and `install` refuse.
 - *Memory:* the physical memory against what running each chosen precision needs, by the engine's own rule
   (`moirae/include/moirae_memory.h`: mapped weights plus reserved buffers must not exceed it). For Qwen3.8 and Qwen3.5 that is

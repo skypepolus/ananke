@@ -39,10 +39,10 @@ operations by name; see
 Qwen3.8, its static-YaRN 512K Q4 profile, the Granite 4.2 30B 512K Q4 profile, and all-MiniLM-L6-v2 can be
 installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
-vocabulary AOT files, and invokes native `moirae_quantize`. For MiniLM it
+vocabulary AOT files, and packs BF16 matrix tensors directly as Q4_K_M. For MiniLM it
 downloads the complete pinned checkpoint and converts it to `MINILM01` FP32
 in C. Granite uses the same C Safetensors range reader and tokenizer converter
-to create a temporary FP16 AOT, then invokes native `moirae_quantize`.
+to write its final Q4_K_M AOT directly.
 The Swift window and native TUI use `ananke-admin` to list
 these supported models, run preflight checks, stream JSON progress, and cancel
 the install process group.
@@ -67,6 +67,38 @@ make -C ../moirae auxiliary_weights \
   AOT_ACCEPT_FLAGS="--accept-license apache-2.0 --accept-license cc-by-4.0"
 ```
 
+Muse Glimmer 1.5's first AOT path is a bounded-memory GGUF stream:
+`tools/muse_export/convert_gguf_aot.py` accepts either a local file or an
+installer-compatible range reader, validates the published 1.5 text geometry
+and all 731 tensor shapes/types, and copies the official Q4_K/F32 bytes
+unchanged into 16 KiB-aligned AOT pages. The adjacent
+`convert_gguf_vocab.py` reads only the same file's tokenizer metadata and
+produces the AOT BPE encoder plus the control-token detokenizer table. Vision
+remains separate. The metadata table is buffered in 1 MiB
+ranges and payload copying defaults to 16 MiB ranges, so a 15.7 GB checkpoint
+is never loaded into memory or stored a second time before conversion.
+
+The Python installer exposes the official pinned revision:
+
+```bash
+python3 tools/aot_install.py muse-glimmer-1.5-30b \
+  --prefix ~/.moirae --precision q4_k \
+  --accept-license apache-2.0
+```
+
+This writes `muse_glimmer_weights_aot.bin`, a 202,048-entry
+`muse_vocab_aot.bin`, the 2,048-control `muse_tokens.c` detokenizer table and a
+manifest. The tokenizer metadata is streamed from the 13 MiB GGUF header:
+neither the 15.7 GiB payload nor a separate 28 MiB tokenizer JSON is stored.
+Vision conversion is intentionally not part of this AOT stage.
+The pinned tokenizer AOT uses the repository's Python 3.9/Unicode 13 category
+tables; another Unicode database refuses conversion instead of publishing a
+different vocabulary hash.
+Moirae's `muse_all` build consumes those assets: a
+Spark Open input frontend plus an output frontend that removes `assistant
+to=...` framing and maps the `self` channel onto the suite's reasoning markers,
+and a Q4_K text backend with 39 sliding-window layers and 13 global layers.
+
 For sharded Granite-H checkpoints, the installer can stream each tensor over
 verified HTTPS ranges instead of downloading a 5–10 GB shard:
 
@@ -77,7 +109,7 @@ python3 tools/aot_install.py mamba-codestral-7b \
 ```
 
 Granite 4.2 30B is also streamed into the engine's shared AOT layout. Q4_K_M is
-converted from a temporary FP16 AOT by `moirae_quantize` and can be used by both
+packed directly from the BF16 source and can be used by both
 the ordinary and 512K managed-context profiles without duplicating weights.
 The installed native dashboard uses:
 
@@ -108,10 +140,11 @@ passed with the streamed AOT selected explicitly. Live header-only validation
 also accepted all `5,291` DeepSeek-V2-Lite, `18,625` Kanana-2, and `771`
 DeepSeek-R1-Qwen tensor contracts across `4`, `13`, and `8` shards.
 
-The Python reference installer streams `qwen3.8-27b` and `qwen3.5-27b` straight into `<prefix>/bin/<model>/` as FP16 and, with
-`moirae_quantize`, Q4_K_M weights, plus the vision tower and vocabulary (`--precision fp16 --precision q4_k_m`,
+The Python reference installer streams `qwen3.8-27b` and `qwen3.5-27b` straight into `<prefix>/bin/<model>/` as FP16 and
+Q4_K_M weights, plus the vision tower and vocabulary (`--precision fp16 --precision q4_k_m`,
 `--accept-license apache-2.0`). It reads a pinned revision with range requests, so the 52 GiB checkpoint is never
-stored, and reports progress as JSON lines with `--progress-json`; [docs/DASHBOARD.md](docs/DASHBOARD.md) describes
+stored. The Python Q4_K_M path passes rounded FP16 chunks through the `moirae_quantize --stream` worker and never writes
+an intermediate FP16 AOT. It reports progress as JSON lines with `--progress-json`; [docs/DASHBOARD.md](docs/DASHBOARD.md) describes
 the terminal and window front ends that drive it.
 
 The installed Qwen3.8 path needs no Python process:
@@ -126,7 +159,7 @@ The installed Qwen3.8 path needs no Python process:
 ```
 
 The Qwen 512K profile is an asset alias: if the ordinary Qwen3.8 Q4 weights are
-already present, no model download or quantization is repeated. The dashboard
+already present, no model download or conversion is repeated. The dashboard
 selects this binary for both Qwen profiles when it is executable. The C
 converter is checked byte-for-byte against the Python converter on both the
 language model and vision checkpoint. The native Qwen3.8 vocabulary matches

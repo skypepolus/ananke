@@ -374,7 +374,7 @@ struct Conversation: Codable, Identifiable, Hashable {
 
 struct ModelEntry: Codable, Identifiable, Hashable {
     var name: String
-    var kind: String            // qwen35, sharded or small
+    var kind: String            // qwen35, gguf, sharded or small
     var repoId: String
     var revision: String
     var license: String
@@ -384,6 +384,7 @@ struct ModelEntry: Codable, Identifiable, Hashable {
     var precisions: [String]
     var sizes: [String: Int64]
     var quantizer: Bool?
+    var textAssetsOnly: Bool?
     var companions: [Companion]?    // models that work with this one and are not installed yet
     var id: String { name }
 
@@ -397,6 +398,7 @@ struct ModelEntry: Codable, Identifiable, Hashable {
         case repoId = "repo_id"
         case licenseUrl = "license_url"
         case repoUrl = "repo_url"
+        case textAssetsOnly = "text_assets_only"
     }
 
     var downloadBytes: Int64 { sizes["download"] ?? 0 }

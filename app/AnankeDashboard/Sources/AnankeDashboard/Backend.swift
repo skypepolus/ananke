@@ -225,16 +225,24 @@ struct Backend {
     }
 
     func models(_ name: String) async throws -> [ModelEntry] {
+        var nativeModels: [ModelEntry]?
         if let admin {
             if let data = try? await runProcess(executable: admin,
                                                 arguments: ["models", name, "--json"]) {
                 if let models = try? JSONDecoder().decode([ModelEntry].self, from: data) {
-                    return models
+                    nativeModels = models
                 }
             }
         }
-        return try JSONDecoder().decode([ModelEntry].self,
-                                        from: try await run(["models", name, "--json"]))
+        if let python, let script {
+            if let data = try? await runProcess(
+                executable: python, arguments: [script, "models", name, "--json"]),
+               let models = try? JSONDecoder().decode([ModelEntry].self, from: data) {
+                return models
+            }
+        }
+        if let nativeModels { return nativeModels }
+        throw CommandError(message: "could not list models")
     }
 
     /// Starts `install ... --json`, through the native admin for supported native models and Python otherwise.

@@ -114,6 +114,7 @@ struct InstallationSettings: Codable, Hashable {
     var environment: [String: String]
     var toolCalls: Bool
     var idleSuspendSeconds: Int?
+    var stopOnToolCall: Bool?
     var diskQuotaGib: Double?
     var proxyPort: Int?    // the OpenAI proxy started beside a gateway; 0 or nil: none
     var allocator: String?
@@ -123,6 +124,7 @@ struct InstallationSettings: Codable, Hashable {
     enum CodingKeys: String, CodingKey {
         case name, prompt, managed, environment
         case idleSuspendSeconds = "idle_suspend_seconds"
+        case stopOnToolCall = "stop_on_tool_call"
         case diskQuotaGib = "disk_quota_gib"
         case proxyPort = "proxy_port"
         case allocator

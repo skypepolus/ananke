@@ -465,6 +465,15 @@ final class DashboardModel: ObservableObject {
         }
     }
 
+    func setStopOnToolCall(_ enabled: Bool) {
+        guard let name = selection else { return }
+        change(["stop-on-tool-call", name, enabled ? "on" : "off"],
+               done: "stop on every tool call \(enabled ? "on" : "off") for \(name); the next gateway started here applies it") { [weak self] in
+            self?.loadDetail()
+            self?.refresh(full: true)
+        }
+    }
+
     // ---- the disk quota ----
 
     func setDiskQuota(_ gib: Int) {

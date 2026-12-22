@@ -255,11 +255,22 @@ static void test_json_and_configuration(void) {
     changed = admin_add_default_model((char *)source, "alpha");
     assert(changed && strstr(changed, "\"default_model\":\"alpha\""));
     free(changed);
-    changed = admin_apply_idle(source, 60);
+    changed = admin_apply_tool_suspension(source, 60, false);
     assert(changed);
     assert(strstr(changed,
                  "\"qwen3.8-27b-q4_k_m\":{\"chat_template\":\"qwen3.8-27b\","
                  "\"pressure_suspend\":{\"client_tool_idle_seconds\":60}}"));
+    assert(strstr(changed, "\"alpha\":{}"));
+    free(changed);
+    changed = admin_apply_tool_suspension(source, 0, true);
+    assert(changed);
+    assert(strstr(changed,
+                 "\"qwen3.8-27b-q4_k_m\":{\"chat_template\":\"qwen3.8-27b\","
+                 "\"pressure_suspend\":{\"client_tool_stop_on_call\":true}}"));
+    free(changed);
+    changed = admin_apply_tool_suspension(source, 60, true);
+    assert(changed);
+    assert(strstr(changed, "\"client_tool_idle_seconds\":60,\"client_tool_stop_on_call\":true"));
     assert(strstr(changed, "\"alpha\":{}"));
     free(changed);
 
@@ -399,7 +410,7 @@ static void test_settings_defaults_and_overrides(void) {
     const char text[] =
         "[builtin_mcp]\nclock = true\nreflection = false\n"
         "[display]\ntool_calls = true\n"
-        "[memory]\nidle_suspend_seconds = 90\n"
+        "[memory]\nidle_suspend_seconds = 90\nstop_on_tool_call = true\n"
         "[proxy]\nport = 0\n"
         "[gateway]\nallocator = \"proteus\"\n";
     assert(!system("rm -rf build/test-admin-state && mkdir -p build/test-admin-state/settings"));
@@ -417,7 +428,8 @@ static void test_settings_defaults_and_overrides(void) {
     close(descriptor);
     assert(admin_settings_load(&paths, &settings));
     assert(settings.managed && settings.clock_on && !settings.reflection_on);
-    assert(settings.tool_calls && settings.idle == 90 && settings.proxy_port == 0 && settings.proteus);
+    assert(settings.tool_calls && settings.idle == 90 && settings.stop_on_tool_call &&
+           settings.proxy_port == 0 && settings.proteus);
     free(path);
     admin_paths_free(&paths);
     assert(!system("rm -rf build/test-admin-state"));

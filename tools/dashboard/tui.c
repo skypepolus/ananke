@@ -211,7 +211,9 @@ static int refresh_dashboard(Dashboard *state) {
     JVal *info = json_parse_str(settings);
     const JVal *proxy = json_get(info, "proxy_port");
     const JVal *idle = json_get(info, "idle_suspend_seconds");
-    valid = info && info->type == J_OBJ && proxy && proxy->type == J_NUM && idle && idle->type == J_NUM;
+    const JVal *stop_on_tool = json_get(info, "stop_on_tool_call");
+    valid = info && info->type == J_OBJ && proxy && proxy->type == J_NUM && idle && idle->type == J_NUM &&
+            (!stop_on_tool || stop_on_tool->type == J_BOOL);
     json_free(info);
     if (!valid) {
         free(status);
@@ -371,16 +373,19 @@ static void draw(const Dashboard *state) {
         if (row < rows - 6) line(row++, columns - 1, text);
     }
     double idle = json_get(settings, "idle_suspend_seconds")->num;
+    const JVal *stop_on_tool_value = json_get(settings, "stop_on_tool_call");
+    bool stop_on_tool = stop_on_tool_value && stop_on_tool_value->type == J_BOOL &&
+                        stop_on_tool_value->boolean;
     if (idle > 0) {
-        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   allocator: %s   proxy port: %.0f   idle suspend: %.0f s",
+        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   allocator: %s   proxy port: %.0f   idle suspend: %.0f s   tool-call stop: %s",
                  process_count && process_count->type == J_NUM ? process_count->num : 0,
                  member_string(settings, "allocator"),
-                 json_get(settings, "proxy_port")->num, idle);
+                 json_get(settings, "proxy_port")->num, idle, stop_on_tool ? "on" : "off");
     } else {
-        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   allocator: %s   proxy port: %.0f   idle suspend: off",
+        snprintf(text, sizeof text, " gateway/proxy processes: %.0f   allocator: %s   proxy port: %.0f   idle suspend: off   tool-call stop: %s",
                  process_count && process_count->type == J_NUM ? process_count->num : 0,
                  member_string(settings, "allocator"),
-                 json_get(settings, "proxy_port")->num);
+                 json_get(settings, "proxy_port")->num, stop_on_tool ? "on" : "off");
     }
     if (row < rows - 6) line(row++, columns - 1, text);
     if (state->install_pid > 0 && columns >= 24 && rows >= 8) {
@@ -400,7 +405,7 @@ static void draw(const Dashboard *state) {
     snprintf(text, sizeof text, " %s", state->message);
     line(rows - 3, columns - 1, text);
     line(rows - 2, columns - 1,
-         " n models I install x cancel  a attach d detach f forget u start h stop A allocator p prompt s conversations q quit");
+         " n models I install x cancel  a attach d detach f forget u start h stop A allocator Z tool-stop p prompt s conversations q quit");
     snprintf(text, sizeof text, " auto-refresh %s, interval %d s", state->auto_refresh ? "on" : "off", state->interval);
     line(rows - 1, columns - 1, text);
     refresh();
@@ -1025,6 +1030,17 @@ static int dashboard_main(Dashboard *state) {
                 prompt_line(" Idle suspend seconds (off for none): ", value, sizeof value)) {
                 const char *const args[] = {"idle-suspend", name, value, NULL};
                 command_action(state, args, "saving idle suspend...", 0);
+            }
+        } else if (key == 'Z') {
+            char name[65] = "";
+            if (dashboard_name(state, name)) {
+                JVal *settings = state->settings ? json_parse_str(state->settings) : NULL;
+                const JVal *enabled = json_get(settings, "stop_on_tool_call");
+                const char *value = enabled && enabled->type == J_BOOL && enabled->boolean ?
+                    "off" : "on";
+                const char *const args[] = {"stop-on-tool-call", name, value, NULL};
+                command_action(state, args, "saving tool-call stop...", 0);
+                json_free(settings);
             }
         } else if (key == 'b') {
             char name[65] = "", value[32];

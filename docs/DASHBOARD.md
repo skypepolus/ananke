@@ -41,7 +41,8 @@ the bundle is.
 Terminal keys: up/down (or `k`/`j`) select, `r` auto-refresh on/off, `i` interval (1, 2, 5, 10 s), `g` refresh
 now, `c` clone, `a` attach, `d` detach, `f` forget, `o` export, `l` import, `p` default prompt, `m` built-in
 MCP, `s` conversations, `t` live-activity display, `n` list models, uppercase `I` install, `u` start a gateway, `h`
-stop it, `w` proxy setting, uppercase `A` gateway allocator, `z` idle suspend, `b` disk quota, `v` approvals, `x` cancel an active install, and `q`
+stop it, `w` proxy setting, uppercase `A` gateway allocator, `z` idle suspend, uppercase `Z` stop on every tool call,
+`b` disk quota, `v` approvals, `x` cancel an active install, and `q`
 cancel an active install and quit.
 
 ## Commands
@@ -77,6 +78,7 @@ window use those forms for supported flows.
 | `session-prompt NAME ID get\|set\|clear [--file F \| --text T]` | the system prompt of one conversation |
 | `display NAME on\|off` | the realtime model-activity display option |
 | `idle-suspend NAME SECONDS\|off` | stop a Qwen model that has waited this long for its client's tool results when memory is short (see "Starting a gateway") |
+| `stop-on-tool-call NAME on\|off` | stop a Qwen model after every client tool-call reply and resume when results arrive |
 | `disk NAME [--quota GIB\|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]` | the disk quota of an installation: show what it keeps, set the quota, bring it under the quota, list or restore archived conversations (see "Disk quota") |
 | `gateways NAME [--json]` | the gateways running against an installation, with their sockets and launch-config model (`{pid, socket, model, target}`) |
 | `tools NAME [--url unix:SOCKET] [--conversation ID] [--json] [--count N]` | follow a gateway's reasoning, tool calls and compaction progress as they happen |
@@ -238,6 +240,17 @@ the gateway stops the model's engine, and the client's next message starts it ag
 keeps of its state and its KV cache (a few seconds, whatever the length of the conversation; an engine without a
 checkpoint, as with a picture in the conversation, reads the whole history again). Other models are left alone, and it
 does not apply to a configuration you pass with `--config`.
+
+**Stopping after every tool call.** The independent `[memory] stop_on_tool_call` option
+(window: **Stop a model upon every tool call**; terminal: `Z` toggles it; command line:
+`stop-on-tool-call NAME on|off`; **default off**) is written as
+`pressure_suspend.client_tool_stop_on_call` for every Qwen model. The gateway first
+delivers the complete tool-call reply, then cleanly stops the engine regardless of memory
+pressure. The next client message resumes the same engine session from its checkpoint and
+submits the tool results. This is useful for slow or interactive tools that need model
+memory freed between every batch of calls. A reply may contain several calls; they are one
+batch and cause one stop. The option does not apply to gateway-owned MCP calls and does not
+change a running gateway until it is restarted.
 
 **Disk quota.** An installation keeps conversations (`moirai/session`), engine sessions with their KV caches and checkpoints
 (`moirae/session`, a 256K Qwen conversation holds up to 16 GiB of KV cache) and the archives below. The setting

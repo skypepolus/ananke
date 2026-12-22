@@ -16,6 +16,7 @@
     python3 tools/ananke_dash.py display NAME on|off
     python3 tools/ananke_dash.py approvals NAME [--approve ID | --deny ID | --suspend ID] [--url unix:SOCKET]
     python3 tools/ananke_dash.py idle-suspend NAME SECONDS|off
+    python3 tools/ananke_dash.py stop-on-tool-call NAME on|off
     python3 tools/ananke_dash.py allocator NAME system|proteus
     python3 tools/ananke_dash.py disk NAME [--quota GIB|off] [--collect [--dry-run]] [--archives] [--restore ID] [--json]
     python3 tools/ananke_dash.py gateways NAME [--json]
@@ -452,6 +453,11 @@ def main(argv=None):
                           "when memory is short (applies to the next gateway the dashboard starts)")
     idle.add_argument("name")
     idle.add_argument("seconds", help="whole seconds, or off")
+    stop_on_tool = sub.add_parser(
+        "stop-on-tool-call",
+        help="stop a Qwen model as every client tool-call reply completes (applies to the next gateway start)")
+    stop_on_tool.add_argument("name")
+    stop_on_tool.add_argument("state", choices=("on", "off"))
     quota = sub.add_parser("disk", help="what an installation keeps on disk against its quota, and what is done when it is over")
     quota.add_argument("name")
     quota.add_argument("--quota", metavar="GIB", help="set the quota, in GiB (off: none)")
@@ -634,6 +640,10 @@ def main(argv=None):
             seconds = api.set_idle_suspend(args.name, seconds)
             print("idle suspend %s for %s (a gateway started from the dashboard applies it)"
                   % ("off" if not seconds else "after %d s" % seconds, args.name))
+        elif args.command == "stop-on-tool-call":
+            enabled = api.set_stop_on_tool_call(args.name, args.state == "on")
+            print("stop on every tool call %s for %s (a gateway started from the dashboard applies it)"
+                  % ("on" if enabled else "off", args.name))
         elif args.command == "disk":
             return _disk(args)
         elif args.command == "gateways":

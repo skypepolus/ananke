@@ -110,7 +110,7 @@ struct Backend {
         return arguments.count > 1 &&
             ["prompt", "gateways", "proxies", "gateway-models", "start", "stop",
              "log", "settings", "sessions", "session-prompt", "detach", "forget", "mcp", "display",
-             "idle-suspend", "proxy", "allocator"].contains(command)
+             "idle-suspend", "stop-on-tool-call", "proxy", "allocator"].contains(command)
     }
 
     private func runProcess(executable: String, arguments: [String]) async throws -> Data {

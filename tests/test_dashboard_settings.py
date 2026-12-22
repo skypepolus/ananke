@@ -62,6 +62,7 @@ class SettingsTest(HomeCase):
 
         run("proxy", "default", "9001")
         run("idle-suspend", "default", "300")
+        run("stop-on-tool-call", "default", "on")
         run("display", "default", "on")
         run("disk", "default", "--quota", "2.5")
         run("mcp", "default", "on", "clock", "timers")
@@ -70,6 +71,7 @@ class SettingsTest(HomeCase):
         state = settings.load("default")
         self.assertEqual(state["proxy"]["port"], 9001)
         self.assertEqual(state["memory"]["idle_suspend_seconds"], 300)
+        self.assertTrue(state["memory"]["stop_on_tool_call"])
         self.assertTrue(state["display"]["tool_calls"])
         self.assertEqual(state["disk"]["quota_gib"], 2.5)
         self.assertTrue(state["managed"])
@@ -148,6 +150,31 @@ class SettingsTest(HomeCase):
         self.assertEqual(settings.set_idle_suspend("default", 0), 0)
         self.assertEqual(settings.apply_to_config("default", json.loads(json.dumps(config))), config)    # off: untouched
         self.assertEqual(settings.load("default")["memory"]["idle_suspend_seconds"], 0, "0 stays off, it is not unset")
+
+    def test_stop_on_tool_call_is_saved_and_applies_with_other_pressure_settings(self):
+        self.assertFalse(settings.load("default")["memory"]["stop_on_tool_call"])
+        for bad in (None, 0, 1, "on"):
+            with self.assertRaises(settings.SettingsError):
+                settings.set_stop_on_tool_call("default", bad)
+        settings.set_idle_suspend("default", 120)
+        self.assertTrue(settings.set_stop_on_tool_call("default", True))
+        config = {"models": {
+            "qwen": {"chat_template": "qwen3.8-27b"},
+            "other": {"chat_template": "granite-4.0-h-small"},
+        }}
+        applied = settings.apply_to_config("default", config)
+        self.assertEqual(applied["models"]["qwen"]["pressure_suspend"], {
+            "client_tool_idle_seconds": 120, "client_tool_stop_on_call": True})
+        self.assertNotIn("pressure_suspend", applied["models"]["other"])
+        settings.set_idle_suspend("default", 0)
+        applied = settings.apply_to_config("default", {"models": {
+            "qwen": {"chat_template": "qwen3.8-27b"}}})
+        self.assertEqual(applied["models"]["qwen"]["pressure_suspend"],
+                         {"client_tool_stop_on_call": True})
+        self.assertTrue(settings.load("default")["memory"]["stop_on_tool_call"],
+                        "turning idle suspend off preserves the independent option")
+        self.assertFalse(settings.set_stop_on_tool_call("default", False))
+        self.assertFalse(settings.load("default")["memory"]["stop_on_tool_call"])
 
     def test_environment_follows_what_was_saved(self):
         moirae, moirai = Path("/m1"), Path("/m2")
@@ -446,6 +473,16 @@ class CliSettingsTest(HomeCase):
         self.assertEqual(settings.summary("box")["idle_suspend_seconds"], 300)
         self.assertIn("off", self.run_cli("idle-suspend", "box", "off")[1][0])
         self.assertEqual(self.run_cli("idle-suspend", "box", "-5")[0], 1)
+
+    def test_stop_on_tool_call_command_and_view(self):
+        moirae, moirai = make_installation(self.root / "box")
+        registry.attach(self.root / "box", "box")
+        code, out, _ = self.run_cli("stop-on-tool-call", "box", "on")
+        self.assertEqual(code, 0)
+        self.assertIn("on", out[0])
+        self.assertTrue(api.settings_view("box", self.root)["stop_on_tool_call"])
+        self.assertTrue(settings.summary("box")["stop_on_tool_call"])
+        self.assertIn("off", self.run_cli("stop-on-tool-call", "box", "off")[1][0])
 
     def test_allocator_command_and_view(self):
         moirae, moirai = make_installation(self.root / "box")

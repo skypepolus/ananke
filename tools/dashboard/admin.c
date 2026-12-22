@@ -61,6 +61,7 @@ typedef struct {
     bool reflection_on;
     bool tool_calls;
     long idle;
+    bool stop_on_tool_call;
     double quota;
     bool quota_seen;
     long proxy_port;
@@ -404,7 +405,7 @@ static int admin_settings_mutation(const AdminPaths *paths, const char *operatio
                                    const char *value, const char *server, bool force) {
     AdminSettings settings;
     AdminBuffer body = {0};
-    char number[64];
+    char number[128];
     const char *section = NULL;
     if (!admin_settings_load(paths, &settings)) {
         admin_error("cannot read settings");
@@ -425,7 +426,16 @@ static int admin_settings_mutation(const AdminPaths *paths, const char *operatio
             return 2;
         }
         section = "memory";
-        snprintf(number, sizeof number, "idle_suspend_seconds = %ld", seconds);
+        snprintf(number, sizeof number, "idle_suspend_seconds = %ld\nstop_on_tool_call = %s",
+                 seconds, settings.stop_on_tool_call ? "true" : "false");
+    } else if (!strcmp(operation, "stop-on-tool-call")) {
+        if (strcmp(value, "on") && strcmp(value, "off")) {
+            admin_error("stop on tool call is on or off");
+            return 2;
+        }
+        section = "memory";
+        snprintf(number, sizeof number, "idle_suspend_seconds = %ld\nstop_on_tool_call = %s",
+                 settings.idle, !strcmp(value, "on") ? "true" : "false");
     } else if (!strcmp(operation, "allocator")) {
         char *library;
         if (strcmp(value, "system") && strcmp(value, "proteus")) {
@@ -667,9 +677,13 @@ static bool admin_settings_load(const AdminPaths *paths, AdminSettings *settings
             }
         } else if (strcmp(section, "display") == 0 && strcmp(key, "tool_calls") == 0) {
             settings->tool_calls = strcmp(value, "true") == 0;
-        } else if (strcmp(section, "memory") == 0 && strcmp(key, "idle_suspend_seconds") == 0) {
-            long number;
-            if (admin_parse_nonnegative(value, 86400, &number)) settings->idle = number;
+        } else if (strcmp(section, "memory") == 0) {
+            if (strcmp(key, "idle_suspend_seconds") == 0) {
+                long number;
+                if (admin_parse_nonnegative(value, 86400, &number)) settings->idle = number;
+            } else if (strcmp(key, "stop_on_tool_call") == 0) {
+                settings->stop_on_tool_call = strcmp(value, "true") == 0;
+            }
         } else if (strcmp(section, "disk") == 0 && strcmp(key, "quota_gib") == 0) {
             char *end;
             double number = strtod(value, &end);
@@ -2027,11 +2041,15 @@ done:
     return result;
 }
 
-static char *admin_add_idle_to_model(const char *model, size_t model_length, long seconds) {
+static char *admin_add_suspend_policy_to_model(const char *model, size_t model_length,
+                                               long seconds, bool stop_on_tool_call) {
     const char *pressure, *object_end;
     AdminBuffer output = {0};
-    char field[96];
-    snprintf(field, sizeof(field), "\"client_tool_idle_seconds\":%ld", seconds);
+    char idle_field[96] = "", stop_field[64] = "", fields[160] = "";
+    bool idle = seconds > 0;
+    if (idle) snprintf(idle_field, sizeof idle_field, "\"client_tool_idle_seconds\":%ld", seconds);
+    if (stop_on_tool_call) snprintf(stop_field, sizeof stop_field,
+                                    "\"client_tool_stop_on_call\":true");
     if (!model_length || model[model_length - 1] != '}') return NULL;
     object_end = model + model_length - 1;
     pressure = strstr(model, "\"pressure_suspend\"");
@@ -2040,11 +2058,18 @@ static char *admin_add_idle_to_model(const char *model, size_t model_length, lon
         const char *value = colon ? admin_skip_space(colon + 1) : NULL;
         if (value && value < object_end && *value == '{') {
             const char *value_end = admin_json_object_end(value);
-            if (value_end > value && value_end <= object_end + 1 &&
-                !strstr(value, "\"client_tool_idle_seconds\"")) {
+            if (value_end > value && value_end <= object_end + 1) {
+                if (!idle || strstr(value, "\"client_tool_idle_seconds\"")) idle_field[0] = '\0';
+                if (!stop_on_tool_call || strstr(value, "\"client_tool_stop_on_call\""))
+                    stop_field[0] = '\0';
+                if (!idle_field[0] && !stop_field[0]) return admin_strdup(model);
+                if (idle_field[0] && stop_field[0])
+                    snprintf(fields, sizeof fields, "%s,%s", idle_field, stop_field);
+                else
+                    snprintf(fields, sizeof fields, "%s", idle_field[0] ? idle_field : stop_field);
                 if (!admin_buffer_add(&output, model, (size_t)(value_end - 1 - model)) ||
-                    !admin_buffer_string(&output, value_end - 1 == value ? field : ",") ||
-                    !(value_end - 1 == value || admin_buffer_string(&output, field)) ||
+                    !admin_buffer_string(&output, value_end - 1 == value ? fields : ",") ||
+                    !(value_end - 1 == value || admin_buffer_string(&output, fields)) ||
                     !admin_buffer_add(&output, value_end - 1, model_length -
                                       (size_t)(value_end - 1 - model))) {
                     admin_buffer_free(&output);
@@ -2055,9 +2080,13 @@ static char *admin_add_idle_to_model(const char *model, size_t model_length, lon
         }
         return admin_strdup(model);
     }
+    if (idle && stop_on_tool_call)
+        snprintf(fields, sizeof fields, "%s,%s", idle_field, stop_field);
+    else
+        snprintf(fields, sizeof fields, "%s", idle ? idle_field : stop_field);
     if (!admin_buffer_add(&output, model, model_length - 1) ||
         !admin_buffer_string(&output, model_length > 2 ? ",\"pressure_suspend\":{" : "\"pressure_suspend\":{") ||
-        !admin_buffer_string(&output, field) || !admin_buffer_string(&output, "}}")) {
+        !admin_buffer_string(&output, fields) || !admin_buffer_string(&output, "}}")) {
         admin_buffer_free(&output);
         return NULL;
     }
@@ -2081,11 +2110,11 @@ static bool admin_model_uses_qwen_tools(const char *name, size_t name_length,
     return false;
 }
 
-static char *admin_apply_idle(const char *json, long seconds) {
+static char *admin_apply_tool_suspension(const char *json, long seconds, bool stop_on_tool_call) {
     const char *models_key = strstr(json, "\"models\"");
     const char *object, *object_end, *cursor;
     AdminBuffer output = {0};
-    if (!seconds || !models_key) return admin_strdup(json);
+    if ((!seconds && !stop_on_tool_call) || !models_key) return admin_strdup(json);
     cursor = strchr(models_key + strlen("\"models\""), ':');
     if (!cursor) return admin_strdup(json);
     object = admin_skip_space(cursor + 1);
@@ -2113,7 +2142,8 @@ static char *admin_apply_idle(const char *json, long seconds) {
         }
         if (*value == '{' && admin_model_uses_qwen_tools(name, strlen(name), value,
                                                         (size_t)(value_end - value)))
-            changed = admin_add_idle_to_model(value, (size_t)(value_end - value), seconds);
+            changed = admin_add_suspend_policy_to_model(
+                value, (size_t)(value_end - value), seconds, stop_on_tool_call);
         free(name);
         if (changed) {
             if (!admin_buffer_string(&output, changed)) {
@@ -3019,7 +3049,8 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
     config = model ? admin_add_default_model(discovery, model) : admin_strdup(discovery);
     if (!config) goto failure;
     {
-        char *with_idle = admin_apply_idle(config, settings.idle);
+        char *with_idle = admin_apply_tool_suspension(
+            config, settings.idle, settings.stop_on_tool_call);
         if (with_idle) {
             free(config);
             config = with_idle;
@@ -3387,6 +3418,8 @@ static int admin_settings_json(const AdminPaths *paths) {
         char number[64];
         snprintf(number, sizeof(number), "%ld", settings.idle);
         admin_buffer_string(&output, number);
+        admin_buffer_string(&output, ",\"stop_on_tool_call\":");
+        admin_buffer_string(&output, settings.stop_on_tool_call ? "true" : "false");
         admin_buffer_string(&output, ",\"disk_quota_gib\":");
         snprintf(number, sizeof(number), "%.17g", settings.quota);
         admin_buffer_string(&output, number);
@@ -3499,6 +3532,8 @@ static void admin_settings_summary_json(AdminBuffer *output, const AdminPaths *p
     admin_buffer_string(output, ",\"idle_suspend_seconds\":");
     snprintf(number, sizeof number, "%ld", settings.idle);
     admin_buffer_string(output, number);
+    admin_buffer_string(output, ",\"stop_on_tool_call\":");
+    admin_buffer_string(output, settings.stop_on_tool_call ? "true" : "false");
     admin_buffer_string(output, ",\"disk_quota_gib\":");
     snprintf(number, sizeof number, "%.17g", settings.quota);
     admin_buffer_string(output, number);
@@ -3859,6 +3894,7 @@ static void admin_usage(void) {
           "  proxy NAME PORT|off\n"
           "  allocator NAME system|proteus\n"
           "  idle-suspend NAME SECONDS|off\n"
+          "  stop-on-tool-call NAME on|off\n"
           "  display NAME on|off\n"
           "  mcp NAME on|off SERVER [--force]\n"
           "  disk NAME --quota GIB|off\n", stderr);
@@ -4194,6 +4230,7 @@ int main(int argc, char **argv) {
             lines = (int)(parsed ? parsed : 1);
         } else if (strcmp(command, "proxy") == 0 || strcmp(command, "allocator") == 0 ||
                    strcmp(command, "idle-suspend") == 0 ||
+                   strcmp(command, "stop-on-tool-call") == 0 ||
                    strcmp(command, "display") == 0 || strcmp(command, "mcp") == 0) {
             if (!setting_value) setting_value = argv[index];
             else if (strcmp(command, "mcp") == 0 && server_count < 16)
@@ -4290,6 +4327,7 @@ int main(int argc, char **argv) {
         result = admin_detach_or_forget(&paths, strcmp(command, "forget") == 0, force);
     } else if (strcmp(command, "proxy") == 0 || strcmp(command, "allocator") == 0 ||
                strcmp(command, "idle-suspend") == 0 ||
+               strcmp(command, "stop-on-tool-call") == 0 ||
                strcmp(command, "display") == 0 || strcmp(command, "mcp") == 0) {
         if (!setting_value || (strcmp(command, "mcp") == 0 && !server_count)) {
             admin_error("%s is missing an action value", command);

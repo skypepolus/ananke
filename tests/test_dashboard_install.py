@@ -337,6 +337,41 @@ class CommandTest(unittest.TestCase):
             self.assertIn("free disk", str(refused.exception))
             job.assert_not_called()
 
+    def test_muse_upgrade_detects_same_size_stale_projector(self):
+        name = "muse-glimmer-1.5-30b"
+        installer = install.installer_module()
+        spec = installer.MUSE_MODELS[name]
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        moirae = root / ".moirae"
+        env = dict(os.environ, MYTH_OF_ER_HOME=str(root), MOIRAE_PATH=str(moirae),
+                   MOIRAI_PATH=str(root / ".moirai"))
+        admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+        family, model = moirae / "bin" / name, moirae / "models" / name
+        (family / "q4_k").mkdir(parents=True)
+        model.mkdir(parents=True)
+        (family / "q4_k" / spec["weights_file"]).write_bytes(b"text")
+        (family / spec["vocabulary_file"]).write_bytes(b"vocab")
+        (family / spec["vision_file"]).write_bytes(b"vision")
+        (model / spec["controls_file"]).write_bytes(b"controls")
+        for digest, installed in (("0" * 64, []), (spec["vision_aot_sha256"], ["q4_k"])):
+            with self.subTest(digest=digest):
+                (model / "aot-manifest.json").write_text(json.dumps({
+                    "repo_id": spec["repo_id"], "revision": spec["revision"],
+                    "aot_sha256": "text", "vocab_sha256": "vocab", "controls_sha256": "controls",
+                    "vision_sha256": digest,
+                }))
+                catalog = json.loads(subprocess.check_output(
+                    [admin, "models", "default", "--json"], env=env))
+                self.assertEqual(next(item["installed"] for item in catalog if item["name"] == name), installed)
+                self.assertEqual(install.find(moirae, name)["installed"], installed)
+                native = json.loads(subprocess.check_output(
+                    [admin, "preflight", "default", name, "--precision", "q4_k", "--json"], env=env))
+                needed = 0 if installed else spec["sizes"]["vision"] + len(b"vision") + installer.DISK_MARGIN
+                self.assertEqual(native["disk"]["needed"], needed)
+                self.assertEqual(install.preflight(moirae, name, ["q4_k"])["disk"]["needed"], needed)
+
     def test_the_catalog_says_what_is_installed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -360,7 +395,9 @@ class CommandTest(unittest.TestCase):
             controls = root / "models" / "muse-glimmer-1.5-30b"
             controls.mkdir(parents=True)
             (controls / "muse_tokens.c").write_text("tokens")
-            (controls / "aot-manifest.json").write_text("{}")
+            spec = install.installer_module().MUSE_MODELS["muse-glimmer-1.5-30b"]
+            (controls / "aot-manifest.json").write_text(json.dumps({
+                "vision_sha256": spec["vision_aot_sha256"]}))
             found = {item["name"]: item for item in install.catalog(root)}
         self.assertEqual(found["mamba-codestral-7b"]["installed"], ["fp16", "q8_0"])
         self.assertEqual(found["qwen3.5-27b"]["installed"], ["q4_k_m"])

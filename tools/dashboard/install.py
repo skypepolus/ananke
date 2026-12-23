@@ -45,6 +45,14 @@ def _license_url(installer, license_id):
     return installer.LICENSE_URLS.get(license_id) or ""
 
 
+def _muse_vision_current(manifest, spec):
+    try:
+        record = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get("vision_sha256") == spec["vision_aot_sha256"]
+
+
 def catalog(moirae_root, moirai_root=None):
     """Every model the installer knows, as dictionaries, with what is installed under `moirae_root`."""
     installer = installer_module()
@@ -75,14 +83,16 @@ def catalog(moirae_root, moirai_root=None):
                 entry["precisions"] = list(spec["precisions"])
                 entry["sizes"] = dict(spec["sizes"], download=spec["download_bytes"])
                 family = root / "bin" / spec["family"]
+                manifest = root / "models" / name / "aot-manifest.json"
                 assets = (
                     family / "q4_k" / spec["weights_file"],
                     family / spec["vision_file"],
                     family / spec["vocabulary_file"],
                     root / "models" / name / spec["controls_file"],
-                    root / "models" / name / "aot-manifest.json",
+                    manifest,
                 )
-                entry["installed"] = ["q4_k"] if all(path.is_file() for path in assets) else []
+                if all(path.is_file() for path in assets) and _muse_vision_current(manifest, spec):
+                    entry["installed"] = ["q4_k"]
                 entry["text_assets_only"] = False
             else:
                 entry["precisions"] = list(spec.get(

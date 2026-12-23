@@ -96,6 +96,18 @@ neither the 15.7 GiB payload nor a separate 28 MiB tokenizer JSON is stored.
 Vision conversion is part of the same native stage. The C text, vision,
 vocabulary, and controls outputs have pinned SHA-256 contracts and byte-for-byte
 parity tests against the development Python oracles.
+
+**Upgrading an existing Muse installation:** update the installer and Moirae
+runtime together, then rerun the command above without `--force`. The projector
+now decodes each GGML Q4_1 byte into columns `i` and `i + 16`, not adjacent
+columns. The GGUF revision and size are unchanged; the corrected
+3,851,386,880-byte vision AOT has SHA-256
+`b2be179c0a5e849c3a55bb5b2d3eec6f0ee50405f3ecea557ca6677115338b89`.
+The installer replaces the old projector and updates the manifest without
+restreaming valid text weights, vocabulary or controls. Verify with
+`make -C ../moirae test_muse_oracle`, then restore the default sampler with
+`make -C ../moirae muse_all`.
+
 Moirae's `muse_all` build consumes those assets: a
 Spark Open input frontend plus an output frontend that removes `assistant
 to=...` framing and maps the `self` channel onto the suite's reasoning markers,

@@ -451,11 +451,13 @@ downloaded in full before conversion:
 Muse's 202,048-entry vocabulary is a text encoder/detokenizer asset, not an
 execution engine. Its o200k/`inkling2` split is compiled from the 13 MiB GGUF
 metadata header; the 2,048 special IDs are emitted as a C control/decode table.
-The pinned AOT is checked to the repository's Python 3.9/Unicode 13 hash, so a
-different Unicode database refuses the install instead of silently changing
-token boundaries. The frontend handles Spark reasoning/user/commentary channels;
-the Q4_K backend supports text inference, while ATEM client-tool parsing and
-vision are not advertised yet.
+The native installer has fixed Unicode 13 tables; only the development
+tokenizer oracle needs a matching Python Unicode database. The frontend
+handles Spark reasoning, user, commentary and ATEM tool recipients. The Q4_K
+backend accepts text, images and video. The Models list and disk preflight
+check the manifest's `vision_sha256` because the [corrected Q4_1
+projector](../README.md) has the same size as its predecessor. Install
+again without forcing a full conversion to replace only stale assets.
 
 **Companion models.** A Qwen model offers `all-MiniLM-L6-v2`, the embedder of history search, until it is installed
 (`models --json` lists it under `companions`). The window's install sheet has an "Also install" switch and the terminal asks

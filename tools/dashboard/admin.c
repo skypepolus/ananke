@@ -32,6 +32,7 @@
 
 #include "ananke_dashboard.h"
 #include "json.h"
+#include "muse_install.h"
 #include "transfer.h"
 #include "disk.h"
 
@@ -1491,6 +1492,17 @@ static bool admin_file_exists(const char *path) {
     return stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode);
 }
 
+static bool admin_muse_vision_current(const char *manifest) {
+    if (!manifest || !admin_file_exists(manifest)) return false;
+    char *text = admin_read_file(manifest, 64 * 1024);
+    JVal *record = json_parse_str(text);
+    const char *digest = json_str(json_get(record, "vision_sha256"));
+    bool current = digest && !strcmp(digest, MUSE_VISION_SHA256);
+    json_free(record);
+    free(text);
+    return current;
+}
+
 static uint64_t admin_free_bytes(const char *path) {
     struct statvfs volume;
     char *probe = admin_strdup(path);
@@ -1568,7 +1580,7 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
                 "%s/models/%s/muse_tokens.c",
                 paths->moirae, item->asset_model);
             if (has_q4 && vision && vocabulary && controls &&
-                manifest && admin_file_exists(manifest) &&
+                admin_muse_vision_current(manifest) &&
                 admin_file_exists(vision) &&
                 admin_file_exists(vocabulary) &&
                 admin_file_exists(controls))
@@ -1787,15 +1799,24 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
         char *controls = admin_format(
             "%s/models/%s/muse_tokens.c",
             paths->moirae, entry->asset_model);
+        char *manifest = admin_format(
+            "%s/models/%s/aot-manifest.json",
+            paths->moirae, entry->asset_model);
+        struct stat vision_info;
+        bool has_vision = vision && !stat(vision, &vision_info) &&
+            S_ISREG(vision_info.st_mode);
         bool make_weights = force || !weights ||
             !admin_file_exists(weights);
-        bool make_vision = force || !vision ||
-            !admin_file_exists(vision);
+        bool make_vision = force || !has_vision ||
+            !admin_muse_vision_current(manifest);
         bool make_vocabulary = force || !vocabulary ||
             !admin_file_exists(vocabulary) ||
             !controls || !admin_file_exists(controls);
         if (make_weights) needed += entry->q4;
-        if (make_vision) needed += entry->vision;
+        if (make_vision) {
+            needed += entry->vision;
+            if (has_vision) needed += (uint64_t)vision_info.st_size;
+        }
         if (make_vocabulary) needed += 27656192ULL + 122614ULL;
         if (make_weights || make_vision || make_vocabulary)
             needed += 2ULL * 1024ULL * 1024ULL * 1024ULL;
@@ -1814,6 +1835,7 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
         free(vision);
         free(vocabulary);
         free(controls);
+        free(manifest);
     }
     char number[64];
     admin_buffer_string(&output, "{\"disk\":{\"free\":");

@@ -60,8 +60,6 @@ static const char MUSE_CONTROLS[] =
     "muse_tokens.c";
 static const char MUSE_TEXT_SHA256[] =
     "5e2c43858387ff3c38948d546180f3cbfba63fb56e4e7d33e9fe55caac1c9340";
-static const char MUSE_VISION_SHA256[] =
-    "d302adf711b5892d3cdc042be439254b48885847a1ef0e1c90332d7607c822d4";
 static const char MUSE_VOCAB_SHA256[] =
     "22eee1b4e0b48a8bc5466769354d575e4f45310bbcaeb427356fa510edfe08c9";
 static const char MUSE_CONTROLS_SHA256[] =

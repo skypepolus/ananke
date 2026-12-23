@@ -26,11 +26,9 @@ def half_bytes(value):
 
 
 def q4_1_block(scale=2.0, minimum=-4.0):
-    values = np.arange(32, dtype=np.uint8) % 16
-    packed = values[0::2] | (values[1::2] << 4)
-    return (
-        half_bytes(scale) + half_bytes(minimum) +
-        packed.astype(np.uint8).tobytes())
+    # Fixed GGML block: the first 16 columns ascend, the last 16 descend.
+    packed = bytes.fromhex("f0 e1 d2 c3 b4 a5 96 87 78 69 5a 4b 3c 2d 1e 0f")
+    return half_bytes(scale) + half_bytes(minimum) + packed
 
 
 def q8_0_block(scale=1.5):
@@ -106,9 +104,8 @@ class MuseMmprojConverterTests(unittest.TestCase):
             kind, _rank, offset, size = entries["q4"]
             self.assertEqual((kind, size), (convert.GGML_F16, 64))
             q4 = np.frombuffer(raw[offset:offset + size], dtype="<f2")
-            np.testing.assert_allclose(
-                q4.astype(np.float32),
-                np.arange(32, dtype=np.float32) % 16 * 2.0 - 4.0)
+            np.testing.assert_array_equal(
+                q4, np.r_[0:16, 15:-1:-1] * 2.0 - 4.0)
 
             kind, _rank, offset, size = entries["q8"]
             q8 = np.frombuffer(raw[offset:offset + size], dtype="<f2")

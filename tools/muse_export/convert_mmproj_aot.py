@@ -39,7 +39,7 @@ OFFICIAL_MMPROJ_SHA256 = (
 )
 OFFICIAL_AOT_SIZE = 3851386880
 OFFICIAL_AOT_SHA256 = (
-    "d302adf711b5892d3cdc042be439254b48885847a1ef0e1c90332d7607c822d4"
+    "b2be179c0a5e849c3a55bb5b2d3eec6f0ee50405f3ecea557ca6677115338b89"
 )
 
 GGML_F32 = 0
@@ -198,11 +198,7 @@ def _q4_1_blocks(raw):
     scales = data[:, 0:2].copy().view("<f2").astype("<f4")
     minimums = data[:, 2:4].copy().view("<f2").astype("<f4")
     packed = data[:, 4:20]
-    low = packed & 0x0f
-    high = packed >> 4
-    quantized = np.empty((len(data), 32), dtype="<f4")
-    quantized[:, 0::2] = low
-    quantized[:, 1::2] = high
+    quantized = np.concatenate((packed & 0x0f, packed >> 4), axis=1)
     return quantized * scales + minimums
 
 

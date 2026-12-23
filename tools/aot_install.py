@@ -276,7 +276,7 @@ MUSE_MODELS = {
         "controls_file": "muse_tokens.c",
         "vision_file": "muse_glimmer_vision_aot.bin",
         "vision_aot_sha256":
-            "d302adf711b5892d3cdc042be439254b48885847a1ef0e1c90332d7607c822d4",
+            "b2be179c0a5e849c3a55bb5b2d3eec6f0ee50405f3ecea557ca6677115338b89",
         "vocabulary_sha256":
             "22eee1b4e0b48a8bc5466769354d575e4f45310bbcaeb427356fa510edfe08c9",
         "controls_sha256":

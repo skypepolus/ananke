@@ -25,6 +25,7 @@ test: $(ADMIN) $(QWEN35) $(MUSE) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) b
 	$(PYTHON) tests/test_tinyroberta_converter.py
 	$(PYTHON) tests/test_convert_muse_gguf_aot.py
 	$(PYTHON) tests/test_convert_muse_gguf_vocab.py
+	$(PYTHON) tests/test_convert_muse_mmproj_aot.py
 	$(PYTHON) tests/test_aot_install_muse.py
 	$(PYTHON) tests/test_aot_install.py
 	$(PYTHON) tests/test_aot_install_qwen35.py
@@ -42,7 +43,7 @@ test: $(ADMIN) $(QWEN35) $(MUSE) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) b
 	$(PYTHON) tests/test_dashboard_disk.py
 	$(PYTHON) tests/test_dashboard_suite.py
 
-$(ADMIN): tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h ../moirai/src/json.h $(DASHBOARD_CORE) | build
+$(ADMIN): tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h include/muse_install.h ../moirai/src/json.h $(DASHBOARD_CORE) | build
 	$(CC) $(CFLAGS) -I../moirai/src $< $(DASHBOARD_CORE) -lz -o $@
 
 build/dashboard-core.o: tools/dashboard/core.c include/ananke_dashboard.h ../moirai/src/json.h ../moirai/src/buf.h | build
@@ -127,7 +128,7 @@ build/minilm-native-test: tests/minilm_native_driver.c tools/minilm_install.c in
 	$(CC) $(CFLAGS) -I../moirai/src tests/minilm_native_driver.c tools/minilm_install.c \
 		../moirai/src/json.c ../moirai/src/buf.c -o $@
 
-build/test_admin: tests/test_admin.c tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h ../moirai/src/json.h $(DASHBOARD_CORE) | build
+build/test_admin: tests/test_admin.c tools/dashboard/admin.c tools/dashboard/disk.h include/ananke_dashboard.h include/muse_install.h ../moirai/src/json.h $(DASHBOARD_CORE) | build
 	$(CC) $(CFLAGS) -I../moirai/src -Wno-unused-function -I. $< $(DASHBOARD_CORE) -lz -o $@
 
 test-admin: build/test_admin

@@ -49,8 +49,6 @@ enum {
 
 static const char MUSE_TEXT_SHA256[] =
     "5e2c43858387ff3c38948d546180f3cbfba63fb56e4e7d33e9fe55caac1c9340";
-static const char MUSE_VISION_SHA256[] =
-    "d302adf711b5892d3cdc042be439254b48885847a1ef0e1c90332d7607c822d4";
 static const char MUSE_VOCAB_SHA256[] =
     "22eee1b4e0b48a8bc5466769354d575e4f45310bbcaeb427356fa510edfe08c9";
 static const char MUSE_CONTROLS_SHA256[] =
@@ -1662,10 +1660,11 @@ static int vision_payload(
                     get_u16(data));
                 const float minimum = half_to_float(
                     get_u16(data + 2));
+                /* GGML Q4_1 stores columns i and i + 16 in each byte. */
                 for (uint32_t index = 0; index < 32; index++) {
-                    const uint8_t packed = data[4 + index / 2];
-                    const uint8_t quantized = index & 1
-                        ? packed >> 4 : packed & 0x0f;
+                    const uint8_t packed = data[4 + index % 16];
+                    const uint8_t quantized = index < 16
+                        ? packed & 0x0f : packed >> 4;
                     volatile float weighted =
                         scale * (float)quantized;
                     const uint16_t half =

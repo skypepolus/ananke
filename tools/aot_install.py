@@ -259,15 +259,24 @@ MUSE_MODELS = {
         "license": "apache-2.0",
         "precisions": ("q4_k",),
         "file": "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "file_bytes": 15686273440,
         "file_sha256": "ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91",
-        "download_bytes": 15686273440,
+        "mmproj_file": "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+        "mmproj_sha256":
+            "7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827",
+        "mmproj_bytes": 1664293760,
+        "download_bytes": 17350567200,
         "sizes": {
             "q4_k": 15677014016,
             "vocabulary": 27656192,
             "controls": 122614,
+            "vision": 3851386880,
         },
         "vocabulary_file": "muse_vocab_aot.bin",
         "controls_file": "muse_tokens.c",
+        "vision_file": "muse_glimmer_vision_aot.bin",
+        "vision_aot_sha256":
+            "d302adf711b5892d3cdc042be439254b48885847a1ef0e1c90332d7607c822d4",
         "vocabulary_sha256":
             "22eee1b4e0b48a8bc5466769354d575e4f45310bbcaeb427356fa510edfe08c9",
         "controls_sha256":
@@ -854,9 +863,11 @@ def preflight(model, precisions, prefix, force=False):
         family = prefix / "bin" / spec["family"]
         output = family / "q4_k" / spec["weights_file"]
         vocabulary = family / spec["vocabulary_file"]
+        vision = family / spec["vision_file"]
         controls = prefix / "models" / model / spec["controls_file"]
         manifest = prefix / "models" / model / "aot-manifest.json"
-        pinned_manifest = weight_recorded = vocabulary_recorded = False
+        pinned_manifest = weight_recorded = (
+            vocabulary_recorded) = vision_recorded = False
         if manifest.is_file():
             try:
                 saved = json.loads(manifest.read_text(encoding="utf-8"))
@@ -867,12 +878,19 @@ def preflight(model, precisions, prefix, force=False):
                 vocabulary_recorded = (
                     pinned_manifest and saved.get("vocab_sha256") and
                     saved.get("controls_sha256"))
+                vision_recorded = (
+                    pinned_manifest and bool(saved.get("vision_sha256")) and
+                    (not spec.get("vision_aot_sha256") or
+                     saved.get("vision_sha256") ==
+                     spec["vision_aot_sha256"]))
             except (OSError, ValueError):
                 pass
         complete = (
-            output.is_file() and vocabulary.is_file() and controls.is_file() and
-            weight_recorded and vocabulary_recorded)
+            output.is_file() and vision.is_file() and
+            vocabulary.is_file() and controls.is_file() and
+            weight_recorded and vision_recorded and vocabulary_recorded)
         make_weights = force or not output.is_file() or not weight_recorded
+        make_vision = force or not vision.is_file() or not vision_recorded
         make_vocabulary = (
             force or not vocabulary.is_file() or not controls.is_file() or
             not vocabulary_recorded)
@@ -881,6 +899,8 @@ def preflight(model, precisions, prefix, force=False):
             work = []
             if make_weights:
                 work.append((output, spec["sizes"]["q4_k"]))
+            if make_vision:
+                work.append((vision, spec["sizes"]["vision"]))
             if make_vocabulary:
                 work.extend((
                     (vocabulary, spec["sizes"]["vocabulary"]),
@@ -993,6 +1013,7 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
     family = prefix / "bin" / spec["family"]
     output = family / "q4_k" / spec["weights_file"]
     vocabulary = family / spec["vocabulary_file"]
+    vision = family / spec["vision_file"]
     model_dir = prefix / "models" / name
     controls = model_dir / spec["controls_file"]
     manifest = model_dir / "aot-manifest.json"
@@ -1006,14 +1027,19 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
         old_manifest.get("revision") == spec["revision"] and
         old_manifest.get("repo_id") == spec["repo_id"])
     weight_recorded = pinned_manifest and bool(old_manifest.get("aot_sha256"))
+    vision_recorded = (
+        pinned_manifest and bool(old_manifest.get("vision_sha256")) and
+        (not spec.get("vision_aot_sha256") or
+         old_manifest.get("vision_sha256") == spec["vision_aot_sha256"]))
     vocabulary_recorded = (
         pinned_manifest and old_manifest.get("vocab_sha256") and
         old_manifest.get("controls_sha256"))
     make_weights = (force or not output.is_file() or not weight_recorded)
+    make_vision = force or not vision.is_file() or not vision_recorded
     make_vocabulary = (
         force or not vocabulary.is_file() or not controls.is_file() or
         not vocabulary_recorded)
-    if not force and not make_weights and not make_vocabulary:
+    if not force and not make_weights and not make_vision and not make_vocabulary:
         _phase("finish", "%s is already installed" % name)
         return
 
@@ -1023,6 +1049,8 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
     phases = ["metadata"]
     if make_weights:
         phases.append("weights_q4_k")
+    if make_vision:
+        phases.append("vision")
     if make_vocabulary:
         phases.append("vocabulary")
     phases.append("finish")
@@ -1035,8 +1063,14 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
         raise ValueError("model repository license changed; review before proceeding")
     source = files.get(spec["file"])
     if (not source or source.get("sha256") != spec["file_sha256"] or
-            source.get("size") != spec["download_bytes"]):
+            source.get("size") != spec["file_bytes"]):
         raise ValueError("pinned Muse GGUF metadata changed: %s" % spec["file"])
+    vision_source = files.get(spec["mmproj_file"])
+    if (not vision_source or
+            vision_source.get("sha256") != spec["mmproj_sha256"] or
+            vision_source.get("size") != spec["mmproj_bytes"]):
+        raise ValueError(
+            "pinned Muse mmproj metadata changed: %s" % spec["mmproj_file"])
 
     provider = HubShardProvider(spec, files)
     weight_result = None
@@ -1051,6 +1085,26 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
         if weight_result.size_bytes != spec["sizes"]["q4_k"]:
             raise ValueError("Muse AOT size changed: got %d, expected %d" % (
                 weight_result.size_bytes, spec["sizes"]["q4_k"]))
+    vision_result = None
+    if make_vision:
+        converter = _converter(
+            ROOT / "muse_export" / "convert_mmproj_aot.py")
+        _phase("vision", "Streaming Muse Glimmer 1.5 image projector")
+        progress = lambda tensor, done, count: _progress(
+            "tensor %d/%d %s" % (done, count, tensor), done, count)
+        vision_result = _stream_convert(
+            converter.convert, vision,
+            source_name=spec["mmproj_file"], provider=provider,
+            progress=progress)
+        if vision_result.size_bytes != spec["sizes"]["vision"]:
+            raise ValueError(
+                "Muse vision AOT size changed: got %d, expected %d" % (
+                    vision_result.size_bytes, spec["sizes"]["vision"]))
+        if (spec.get("vision_aot_sha256") and
+                vision_result.sha256 != spec["vision_aot_sha256"]):
+            raise ValueError(
+                "Muse vision AOT hash changed: got %s, expected %s" %
+                (vision_result.sha256, spec["vision_aot_sha256"]))
     vocabulary_result = None
     if make_vocabulary:
         converter = _converter(ROOT / "muse_export" / "convert_gguf_vocab.py")
@@ -1065,11 +1119,15 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
         _atomic_text(vocabulary_result.control_source, controls)
 
     aot_sha256 = (weight_result.sha256 if weight_result else old_manifest.get("aot_sha256"))
+    vision_sha256 = (
+        vision_result.sha256 if vision_result else
+        old_manifest.get("vision_sha256"))
     vocab_sha256 = (
         vocabulary_result.vocab_sha256 if vocabulary_result else old_manifest.get("vocab_sha256"))
     controls_sha256 = (
         vocabulary_result.controls_sha256 if vocabulary_result else old_manifest.get("controls_sha256"))
-    if not aot_sha256 or not vocab_sha256 or not controls_sha256:
+    if (not aot_sha256 or not vision_sha256 or
+            not vocab_sha256 or not controls_sha256):
         raise ValueError("existing Muse manifest lacks required AOT checksums")
     installed = {
         "q4_k": {"path": str(output.relative_to(prefix)), "bytes": output.stat().st_size,
@@ -1078,6 +1136,11 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
             "path": str(vocabulary.relative_to(prefix)),
             "bytes": vocabulary.stat().st_size,
             "sha256": vocab_sha256,
+        },
+        "vision": {
+            "path": str(vision.relative_to(prefix)),
+            "bytes": vision.stat().st_size,
+            "sha256": vision_sha256,
         },
         "controls": {
             "path": str(controls.relative_to(prefix)),
@@ -1089,9 +1152,14 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
         "repo_id": spec["repo_id"], "revision": spec["revision"],
         "license": spec["license"], "license_accepted": True,
         "source_file": spec["file"], "source_sha256": spec["file_sha256"],
+        "vision_source_file": spec["mmproj_file"],
+        "vision_source_sha256": spec["mmproj_sha256"],
         "streamed_weights": True, "streamed_tokenizer": True,
+        "streamed_vision": True,
         "text_assets_only": False,
         "aot_sha256": aot_sha256, "aot_bytes": output.stat().st_size,
+        "vision_sha256": vision_sha256,
+        "vision_bytes": vision.stat().st_size,
         "vocab_sha256": vocab_sha256, "vocab_bytes": vocabulary.stat().st_size,
         "controls_sha256": controls_sha256, "controls_bytes": controls.stat().st_size,
         "tokenizer": {
@@ -1101,7 +1169,8 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
         },
         "installed": installed,
     }, model_dir / "aot-manifest.json")
-    _phase("finish", "Installed %s text assets under %s" % (name, family))
+    _phase("finish", "Installed %s text and image assets under %s" %
+           (name, family))
 
 
 def install_qwen35(name, prefix, accepted_licenses, precisions=("fp16",), quantizer=None, force=False):

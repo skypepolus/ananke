@@ -98,7 +98,7 @@ struct InstallSheet: View {
     private var diskBytes: Int64 {
         if entry.kind == "gguf" {
             return (entry.sizes["q4_k"] ?? 0) + (entry.sizes["vocabulary"] ?? 0) +
-                (entry.sizes["controls"] ?? 0)
+                (entry.sizes["controls"] ?? 0) + (entry.sizes["vision"] ?? 0)
         }
         if entry.name == "granite-4.2-30b-512k-q4_k_m" {
             return (entry.sizes["fp16"] ?? 0) + (entry.sizes["q4_k_m"] ?? 0)
@@ -116,7 +116,7 @@ struct InstallSheet: View {
             Text("\(entry.repoId) at revision \(entry.revision.prefix(10))").font(.callout.monospaced())
                 .foregroundStyle(.secondary)
             if entry.textAssetsOnly == true {
-                Label("This stage installs text weights plus tokenizer/detokenizer AOT. The execution engine and vision path are not included yet.",
+                Label("This stage installs only the text assets; the execution engine is not included yet.",
                       systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange)
             }

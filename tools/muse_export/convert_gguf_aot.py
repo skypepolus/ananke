@@ -269,6 +269,7 @@ class GGUF:
             value_type = cursor.scalar(GGUF_UINT32)
             capture = (key == "general.architecture" or key == "general.alignment" or
                        key.startswith("muse-glimmer.") or
+                       key.startswith("clip.vision.") or
                        capture_tokenizer and key in TOKENIZER_KEYS)
             metadata[key] = self._value(cursor, value_type, capture, key)
 

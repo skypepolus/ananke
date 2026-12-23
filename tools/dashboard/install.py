@@ -77,6 +77,7 @@ def catalog(moirae_root, moirai_root=None):
                 family = root / "bin" / spec["family"]
                 assets = (
                     family / "q4_k" / spec["weights_file"],
+                    family / spec["vision_file"],
                     family / spec["vocabulary_file"],
                     root / "models" / name / spec["controls_file"],
                     root / "models" / name / "aot-manifest.json",

@@ -22,5 +22,5 @@
   "qwen3.8-27b": {"style": "qwen3_5", "default_system": null, "thinking": true},
   "qwen3.8-27b-512k": {"style": "qwen3_5", "default_system": null, "thinking": true},
   "qwen3.5-27b": {"style": "qwen3_5", "default_system": null, "thinking": true, "reasoning_effort": false, "preserve_thinking": false},
-  "muse-glimmer-1.5-30b": {"style": "muse", "default_system": null, "thinking": true, "vision": false}
+  "muse-glimmer-1.5-30b": {"style": "muse", "default_system": null, "thinking": true, "vision": true}
 }

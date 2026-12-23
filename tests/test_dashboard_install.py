@@ -339,6 +339,7 @@ class CommandTest(unittest.TestCase):
             muse.mkdir(parents=True)
             (muse / "muse_glimmer_weights_aot.bin").write_bytes(b"x")
             (muse.parent / "muse_vocab_aot.bin").write_bytes(b"x")
+            (muse.parent / "muse_glimmer_vision_aot.bin").write_bytes(b"x")
             controls = root / "models" / "muse-glimmer-1.5-30b"
             controls.mkdir(parents=True)
             (controls / "muse_tokens.c").write_text("tokens")

@@ -444,7 +444,7 @@ downloaded in full before conversion:
 | --- | --- | --- |
 | `qwen3.8-27b`, `qwen3.5-27b` | `fp16`, `q4_k_m` | `bin/<model>/fp16/`, `bin/<model>/q4_k_m/`, the vision tower and the vocabulary beside them: what the engines read |
 | `qwen3.8-27b-512k-q4_k_m` | `q4_k_m` | the standard `bin/qwen3.8-27b/q4_k_m/` weights, vision tower and vocabulary; only the engine/session binaries are a separate 512K profile |
-| `muse-glimmer-1.5-30b` | `q4_k` | the streamed `bin/muse-glimmer-1.5-30b/q4_k/muse_glimmer_weights_aot.bin`, `muse_vocab_aot.bin`, and `models/muse-glimmer-1.5-30b/muse_tokens.c`; `muse_all` supplies the text backend and input/output/session programs (vision remains pending) |
+| `muse-glimmer-1.5-30b` | `q4_k` | the streamed text weights, `muse_vocab_aot.bin`, `muse_glimmer_vision_aot.bin`, and `models/muse-glimmer-1.5-30b/muse_tokens.c`; `muse_all` supplies the multimodal backend and input/output/session programs |
 | `granite-4.2-30b` | `fp16`, `q8_0`, `q4_k_m` | `bin/granite-4.2/30b/<precision>/qwen_weights_aot.bin`, plus the shared vocabulary; used by ordinary and 512K profiles |
 | the sharded models (Codestral, Granite-H, DeepSeek, Kanana, RWKV-7) | `fp16`, `q8_0` | `weights/<model>-<precision>.aot` and `models/<model>/` |
 | MiniLM, TinyRoBERTa | (fixed) | `weights/<model>.aot` and `models/<model>/` |

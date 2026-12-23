@@ -1335,9 +1335,11 @@ static int admin_install(const AdminPaths *paths, const char *model,
     }
     if (strcmp(model, "qwen3.8-27b") && strcmp(model, "qwen3.8-27b-512k-q4_k_m") &&
         strcmp(model, "all-MiniLM-L6-v2") &&
-        strcmp(model, "granite-4.2-30b-512k-q4_k_m")) {
+        strcmp(model, "granite-4.2-30b-512k-q4_k_m") &&
+        strcmp(model, "muse-glimmer-1.5-30b")) {
         admin_error("the native installer supports qwen3.8-27b, qwen3.8-27b-512k-q4_k_m, "
-                    "granite-4.2-30b-512k-q4_k_m, and all-MiniLM-L6-v2");
+                    "granite-4.2-30b-512k-q4_k_m, muse-glimmer-1.5-30b, "
+                    "and all-MiniLM-L6-v2");
         free(installer);
         return 2;
     }
@@ -1470,7 +1472,12 @@ static const AdminModelCatalog ADMIN_MODELS[] = {
      "9e668ce1c538387ef24d3644e9b0606647762636", "apache-2.0",
      "granite-4.2/30b", "granite-4.2-30b", "granite42",
      58553607904ULL, 58554646528ULL, 17717919744ULL, 0,
-     70ULL * 1024ULL * 1024ULL * 1024ULL}
+     70ULL * 1024ULL * 1024ULL * 1024ULL},
+    {"muse-glimmer-1.5-30b", "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+     "916bf4e6737f6e99751310a7d4c569f21da516aa", "apache-2.0",
+     "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b", "muse",
+     17350567200ULL, 0, 15677014016ULL, 3851386880ULL,
+     19ULL * 1024ULL * 1024ULL * 1024ULL}
 };
 
 static const AdminModelCatalog *admin_catalog_entry(const char *name) {
@@ -1509,12 +1516,17 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
     for (size_t i = 0; i < sizeof ADMIN_MODELS / sizeof ADMIN_MODELS[0]; ++i) {
         const AdminModelCatalog *item = &ADMIN_MODELS[i];
         bool q4_only = !strcmp(item->name, "qwen3.8-27b-512k-q4_k_m");
-        const char *weights_name = !strcmp(item->kind, "granite42") ?
+        bool is_muse = !strcmp(item->kind, "muse");
+        const char *weights_name = is_muse ?
+            "muse_glimmer_weights_aot.bin" :
+            !strcmp(item->kind, "granite42") ?
             "qwen_weights_aot.bin" : "qwen3_5_weights_aot.bin";
         char *fp16 = !strcmp(item->kind, "small") ? NULL :
             admin_format("%s/bin/%s/fp16/%s",
                          paths->moirae, item->family, weights_name);
-        char *q4 = !strcmp(item->kind, "small") ? NULL :
+        char *q4 = !strcmp(item->kind, "small") ? NULL : is_muse ?
+            admin_format("%s/bin/%s/q4_k/%s",
+                         paths->moirae, item->family, weights_name) :
             admin_format("%s/bin/%s/q4_k_m/%s",
                          paths->moirae, item->family, weights_name);
         char *manifest = admin_format("%s/models/%s/aot-manifest.json",
@@ -1526,7 +1538,8 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
         admin_json_string(output, item->name);
         admin_buffer_string(output, ",\"kind\":");
         admin_json_string(output,
-            !strcmp(item->kind, "granite42") ? "sharded" : item->kind);
+            !strcmp(item->kind, "granite42") ? "sharded" :
+            is_muse ? "gguf" : item->kind);
         admin_buffer_string(output, ",\"repo_id\":");
         admin_json_string(output, item->repo);
         admin_buffer_string(output, ",\"revision\":");
@@ -1544,11 +1557,31 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
             if (has_q4) { if (!first) admin_buffer_string(output, ","); admin_buffer_string(output, "\"q4_k_m\""); }
         } else if (!strcmp(item->kind, "granite42")) {
             if (has_q4) admin_buffer_string(output, "\"q4_k_m\"");
+        } else if (is_muse) {
+            char *vision = admin_format(
+                "%s/bin/%s/muse_glimmer_vision_aot.bin",
+                paths->moirae, item->family);
+            char *vocabulary = admin_format(
+                "%s/bin/%s/muse_vocab_aot.bin",
+                paths->moirae, item->family);
+            char *controls = admin_format(
+                "%s/models/%s/muse_tokens.c",
+                paths->moirae, item->asset_model);
+            if (has_q4 && vision && vocabulary && controls &&
+                manifest && admin_file_exists(manifest) &&
+                admin_file_exists(vision) &&
+                admin_file_exists(vocabulary) &&
+                admin_file_exists(controls))
+                admin_buffer_string(output, "\"q4_k\"");
+            free(vision);
+            free(vocabulary);
+            free(controls);
         } else if (manifest && admin_file_exists(manifest)) admin_buffer_string(output, "\"fp32\"");
         admin_buffer_string(output, "],\"precisions\":[");
         admin_buffer_string(output, !strcmp(item->kind, "qwen35") ?
                             (q4_only ? "\"q4_k_m\"" : "\"fp16\",\"q4_k_m\"") :
-                            !strcmp(item->kind, "granite42") ? "\"q4_k_m\"" : "\"fp32\"");
+                            !strcmp(item->kind, "granite42") ? "\"q4_k_m\"" :
+                            is_muse ? "\"q4_k\"" : "\"fp32\"");
         admin_buffer_string(output, "],\"sizes\":");
         if (!strcmp(item->kind, "qwen35")) {
             char number[64];
@@ -1577,6 +1610,24 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
             snprintf(number, sizeof number, "%llu", (unsigned long long)item->download);
             admin_buffer_string(output, number);
             admin_buffer_string(output, "}");
+        } else if (is_muse) {
+            char number[64];
+            admin_buffer_string(output, "{\"q4_k\":");
+            snprintf(number, sizeof number, "%llu",
+                     (unsigned long long)item->q4);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"vocabulary\":27656192"
+                                 ",\"controls\":122614,\"vision\":");
+            snprintf(number, sizeof number, "%llu",
+                     (unsigned long long)item->vision);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"download\":");
+            snprintf(number, sizeof number, "%llu",
+                     (unsigned long long)item->download);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, "}");
+            admin_buffer_string(
+                output, ",\"text_assets_only\":false");
         } else admin_buffer_string(output, "{}");
         if (!strcmp(item->kind, "qwen35") || !strcmp(item->kind, "granite42")) {
             char *quantizer = admin_format("%s/bin/moirae_quantize", paths->moirae);
@@ -1716,13 +1767,62 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
         }
         free(q4_path);
         free(vocabulary);
+    } else if (!strcmp(entry->kind, "muse")) {
+        if (precision_count) {
+            for (size_t i = 0; i < precision_count; ++i)
+                if (strcmp(precisions[i], "q4_k")) {
+                    admin_error("%s comes in q4_k", model);
+                    return 2;
+                }
+        }
+        char *weights = admin_format(
+            "%s/bin/%s/q4_k/muse_glimmer_weights_aot.bin",
+            paths->moirae, entry->family);
+        char *vision = admin_format(
+            "%s/bin/%s/muse_glimmer_vision_aot.bin",
+            paths->moirae, entry->family);
+        char *vocabulary = admin_format(
+            "%s/bin/%s/muse_vocab_aot.bin",
+            paths->moirae, entry->family);
+        char *controls = admin_format(
+            "%s/models/%s/muse_tokens.c",
+            paths->moirae, entry->asset_model);
+        bool make_weights = force || !weights ||
+            !admin_file_exists(weights);
+        bool make_vision = force || !vision ||
+            !admin_file_exists(vision);
+        bool make_vocabulary = force || !vocabulary ||
+            !admin_file_exists(vocabulary) ||
+            !controls || !admin_file_exists(controls);
+        if (make_weights) needed += entry->q4;
+        if (make_vision) needed += entry->vision;
+        if (make_vocabulary) needed += 27656192ULL + 122614ULL;
+        if (make_weights || make_vision || make_vocabulary)
+            needed += 2ULL * 1024ULL * 1024ULL * 1024ULL;
+        disk_ok = free_bytes >= needed;
+        if (!disk_ok) {
+            char text[512];
+            snprintf(
+                text, sizeof text,
+                "this install needs about %.1f GiB of free disk under %s "
+                "and %.1f GiB is available",
+                (double)needed / (1ULL << 30), paths->moirae,
+                (double)free_bytes / (1ULL << 30));
+            admin_json_string(&problems, text);
+        }
+        free(weights);
+        free(vision);
+        free(vocabulary);
+        free(controls);
     }
     char number[64];
     admin_buffer_string(&output, "{\"disk\":{\"free\":");
     snprintf(number, sizeof number, "%llu", (unsigned long long)free_bytes);
     admin_buffer_string(&output, number);
     admin_buffer_string(&output, ",\"needed\":");
-    if (!strcmp(entry->kind, "qwen35") || !strcmp(entry->kind, "granite42")) {
+    if (!strcmp(entry->kind, "qwen35") ||
+        !strcmp(entry->kind, "granite42") ||
+        !strcmp(entry->kind, "muse")) {
         snprintf(number, sizeof number, "%llu", (unsigned long long)needed);
         admin_buffer_string(&output, number);
     } else admin_buffer_string(&output, "null");
@@ -1735,15 +1835,17 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
     admin_buffer_string(&output, number);
     admin_buffer_string(&output, ",\"runs\":{");
     bool first = true;
-    if (!strcmp(entry->kind, "qwen35") || !strcmp(entry->kind, "granite42")) {
+    if (!strcmp(entry->kind, "qwen35") ||
+        !strcmp(entry->kind, "granite42")) {
         size_t count = precision_count ? precision_count : 1;
         const char *fallback = !strcmp(entry->kind, "granite42") ||
             !strcmp(entry->name, "qwen3.8-27b-512k-q4_k_m") ?
             "q4_k_m" : "fp16";
         for (size_t i = 0; i < count; ++i) {
             const char *precision = precision_count ? precisions[i] : fallback;
-            uint64_t run = (!strcmp(precision, "fp16") ? entry->fp16 :
-                            entry->q4) + entry->reserve;
+            uint64_t run = (!strcmp(precision, "fp16") ?
+                            entry->fp16 : entry->q4) +
+                entry->reserve;
             bool ok = !physical || run <= physical;
             if (!first) admin_buffer_string(&output, ",");
             first = false;

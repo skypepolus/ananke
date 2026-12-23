@@ -1,4 +1,5 @@
 #include "qwen35_install.h"
+#include "muse_install.h"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <curl/curl.h>
@@ -31,6 +32,40 @@ enum { DISK_MARGIN_GIB = 2, MAX_URL = 2048, MAX_PATH = 4096 };
 #define QWEN_WEIGHTS "qwen3_5_weights_aot.bin"
 #define QWEN_VISION "qwen3_5_vision_aot.bin"
 #define QWEN_VOCAB "qwen_vocab_aot.bin"
+
+static const char *MUSE_MODEL = "muse-glimmer-1.5-30b";
+static const char *MUSE_REPOSITORY =
+    "meta-models/Muse-Glimmer-1.5-30B-GGUF";
+static const char *MUSE_REVISION =
+    "916bf4e6737f6e99751310a7d4c569f21da516aa";
+static const char *MUSE_GGUF =
+    "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf";
+static const char *MUSE_GGUF_SHA256 =
+    "ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91";
+static const char *MUSE_MMPROJ =
+    "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf";
+static const char *MUSE_MMPROJ_SHA256 =
+    "7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827";
+static const uint64_t MUSE_GGUF_BYTES =
+    UINT64_C(15686273440);
+static const uint64_t MUSE_MMPROJ_BYTES =
+    UINT64_C(1664293760);
+static const char MUSE_WEIGHTS[] =
+    "muse_glimmer_weights_aot.bin";
+static const char MUSE_VISION[] =
+    "muse_glimmer_vision_aot.bin";
+static const char MUSE_VOCAB[] =
+    "muse_vocab_aot.bin";
+static const char MUSE_CONTROLS[] =
+    "muse_tokens.c";
+static const char MUSE_TEXT_SHA256[] =
+    "5e2c43858387ff3c38948d546180f3cbfba63fb56e4e7d33e9fe55caac1c9340";
+static const char MUSE_VISION_SHA256[] =
+    "d302adf711b5892d3cdc042be439254b48885847a1ef0e1c90332d7607c822d4";
+static const char MUSE_VOCAB_SHA256[] =
+    "22eee1b4e0b48a8bc5466769354d575e4f45310bbcaeb427356fa510edfe08c9";
+static const char MUSE_CONTROLS_SHA256[] =
+    "3db8b81e9a0a00e338a4f7b2c19456f73f6fad1465cd15274594bd4f70ae2bfc";
 
 static const char *MODEL = "qwen3.8-27b";
 static const char *QWEN_512K_NATIVE_MODEL = "qwen3.8-27b-512k-q4_k_m";
@@ -114,6 +149,34 @@ typedef struct {
     char source[MAX_PATH];
     int make_q4, make_vocabulary, force;
 } GraniteWork;
+
+typedef struct {
+    char prefix[MAX_PATH];
+    char family[MAX_PATH];
+    char weights[MAX_PATH];
+    char vision[MAX_PATH];
+    char vocabulary[MAX_PATH];
+    char controls[MAX_PATH];
+    char manifest[MAX_PATH];
+    int force;
+    int make_weights;
+    int make_vision;
+    int make_vocabulary;
+} MuseWork;
+
+static void converter_progress(
+    void *opaque, const char *tensor, size_t done, size_t total);
+static int atomic_muse_weights(
+    const char *input, uint64_t input_size, const char *destination,
+    const Qwen35Source *source, int vision,
+    char *error, size_t error_size);
+static int atomic_muse_vocabulary(
+    const char *input, uint64_t input_size,
+    const char *vocabulary, const char *controls,
+    const Qwen35Source *source, char *error, size_t error_size);
+static int invalidate_manifest(
+    const char *prefix, const char *model,
+    char *error, size_t error_size);
 
 static double monotonic_seconds(void) {
     struct timespec time;
@@ -828,6 +891,369 @@ static int granite_work_init(GraniteWork *work, const char *prefix, int force,
     return 0;
 }
 
+static int exact_file(
+    const char *path, const char *expected, int vocabulary,
+    int aot) {
+    char digest[65];
+    if (!regular_file(path)) return 0;
+    if ((vocabulary || aot) &&
+        !qwen_asset_valid(path, vocabulary))
+        return 0;
+    return !sha_file(path, digest) &&
+        !strcmp(digest, expected);
+}
+
+static int muse_manifest_complete(const MuseWork *work) {
+    JVal *manifest = read_manifest(work->manifest);
+    const JVal *aot = manifest ? json_get(
+        manifest, "aot_sha256") : NULL;
+    const JVal *vision = manifest ? json_get(
+        manifest, "vision_sha256") : NULL;
+    const JVal *vocab = manifest ? json_get(
+        manifest, "vocab_sha256") : NULL;
+    const JVal *controls = manifest ? json_get(
+        manifest, "controls_sha256") : NULL;
+    int complete =
+        manifest &&
+        manifest_matches(manifest, MUSE_REPOSITORY, MUSE_REVISION) &&
+        aot && aot->type == J_STR &&
+        !strcmp(aot->str, MUSE_TEXT_SHA256) &&
+        vision && vision->type == J_STR &&
+        !strcmp(vision->str, MUSE_VISION_SHA256) &&
+        vocab && vocab->type == J_STR &&
+        !strcmp(vocab->str, MUSE_VOCAB_SHA256) &&
+        controls && controls->type == J_STR &&
+        !strcmp(controls->str, MUSE_CONTROLS_SHA256) &&
+        exact_file(
+            work->weights, MUSE_TEXT_SHA256, 0, 1) &&
+        exact_file(
+            work->vision, MUSE_VISION_SHA256, 0, 1) &&
+        exact_file(
+            work->vocabulary, MUSE_VOCAB_SHA256, 1, 0) &&
+        exact_file(
+            work->controls, MUSE_CONTROLS_SHA256, 0, 0);
+    json_free(manifest);
+    return complete;
+}
+
+static int muse_work_init(
+    MuseWork *work, const char *prefix, int force,
+    char *error, size_t error_size) {
+    memset(work, 0, sizeof *work);
+    if (!prefix[0] || prefix[0] != '/' ||
+        snprintf(
+            work->prefix, sizeof work->prefix,
+            "%s", prefix) >= (int)sizeof work->prefix ||
+        snprintf(
+            work->family, sizeof work->family,
+            "%s/bin/%s", prefix, MUSE_MODEL) >=
+            (int)sizeof work->family ||
+        snprintf(
+            work->weights, sizeof work->weights,
+            "%s/q4_k/%s", work->family, MUSE_WEIGHTS) >=
+            (int)sizeof work->weights ||
+        snprintf(
+            work->vision, sizeof work->vision,
+            "%s/%s", work->family, MUSE_VISION) >=
+            (int)sizeof work->vision ||
+        snprintf(
+            work->vocabulary, sizeof work->vocabulary,
+            "%s/%s", work->family, MUSE_VOCAB) >=
+            (int)sizeof work->vocabulary ||
+        snprintf(
+            work->controls, sizeof work->controls,
+            "%s/models/%s/%s", prefix, MUSE_MODEL,
+            MUSE_CONTROLS) >= (int)sizeof work->controls ||
+        snprintf(
+            work->manifest, sizeof work->manifest,
+            "%s/models/%s/aot-manifest.json", prefix,
+            MUSE_MODEL) >= (int)sizeof work->manifest)
+        return snprintf(
+            error, error_size,
+            "Muse install path is too long or not absolute"), -1;
+    if (make_directory(prefix, 0755)) return -1;
+    work->force = force;
+    work->make_weights =
+        force ||
+        !exact_file(
+            work->weights, MUSE_TEXT_SHA256, 0, 1);
+    work->make_vision =
+        force ||
+        !exact_file(
+            work->vision, MUSE_VISION_SHA256, 0, 1);
+    work->make_vocabulary =
+        force ||
+        !exact_file(
+            work->vocabulary, MUSE_VOCAB_SHA256, 1, 0) ||
+        !exact_file(
+            work->controls, MUSE_CONTROLS_SHA256, 0, 0);
+    return 0;
+}
+
+static int muse_disk_preflight(
+    const MuseWork *work, char *error, size_t error_size) {
+    uint64_t needed = 0, available = free_bytes(work->prefix);
+    if (work->make_weights)
+        needed += MUSE_OFFICIAL_TEXT_AOT_SIZE;
+    if (work->make_vision)
+        needed += MUSE_OFFICIAL_VISION_AOT_SIZE;
+    if (work->make_vocabulary)
+        needed += MUSE_OFFICIAL_VOCAB_SIZE +
+            MUSE_OFFICIAL_CONTROLS_SIZE;
+    if (needed) needed += DISK_MARGIN;
+    if (needed > available)
+        return snprintf(
+            error, error_size,
+            "this install needs about %.1f GiB of free disk under %s "
+            "and %.1f GiB is available",
+            (double)needed / (1ULL << 30),
+            work->prefix,
+            (double)available / (1ULL << 30)), -1;
+    return 0;
+}
+
+static void emit_muse_plan(const MuseWork *work) {
+    const char *names[] = {
+        "metadata", "weights_q4_k", "vision", "vocabulary"
+    };
+    int wanted[] = {
+        1, work->make_weights, work->make_vision,
+        work->make_vocabulary
+    };
+    int any = 0;
+    Buf output = {0};
+    buf_puts(
+        &output,
+        "{\"event\":\"plan\",\"model\":\""
+        "muse-glimmer-1.5-30b\",\"revision\":\"");
+    buf_puts(&output, MUSE_REVISION);
+    buf_puts(&output, "\",\"precisions\":[\"q4_k\"],\"phases\":[");
+    for (size_t index = 0;
+         index < sizeof names / sizeof names[0]; index++) {
+        if (!wanted[index]) continue;
+        if (any) buf_putc(&output, ',');
+        json_put_str(&output, names[index]);
+        any = 1;
+    }
+    buf_puts(&output, "]}");
+    if (progress_json)
+        printf("%s\n", output.p), fflush(stdout);
+    buf_free(&output);
+}
+
+static int write_muse_manifest(
+    const MuseWork *work, char *error, size_t error_size) {
+    char temporary[MAX_PATH];
+    struct stat information = {0};
+    FILE *file;
+    if (snprintf(
+            temporary, sizeof temporary,
+            "%s.tmp", work->manifest) >= (int)sizeof temporary)
+        return -1;
+    unlink(temporary);
+    file = fopen(temporary, "wb");
+    if (!file)
+        return snprintf(
+            error, error_size, "cannot create Muse manifest"), -1;
+    int failed =
+        fprintf(
+            file,
+            "{\n"
+            "  \"repo_id\":\"%s\",\n"
+            "  \"revision\":\"%s\",\n"
+            "  \"license\":\"apache-2.0\",\n"
+            "  \"license_accepted\":true,\n"
+            "  \"installer\":\"ananke-aot-install\",\n"
+            "  \"source_file\":\"%s\",\n"
+            "  \"source_sha256\":\"%s\",\n"
+            "  \"vision_source_file\":\"%s\",\n"
+            "  \"vision_source_sha256\":\"%s\",\n"
+            "  \"streamed_weights\":true,\n"
+            "  \"streamed_tokenizer\":true,\n"
+            "  \"streamed_vision\":true,\n"
+            "  \"text_assets_only\":false,\n"
+            "  \"aot_sha256\":\"%s\",\n",
+            MUSE_REPOSITORY, MUSE_REVISION, MUSE_GGUF,
+            MUSE_GGUF_SHA256, MUSE_MMPROJ, MUSE_MMPROJ_SHA256,
+            MUSE_TEXT_SHA256) < 0;
+    failed |= stat(work->weights, &information);
+    failed |= fprintf(
+        file,
+        "  \"aot_bytes\":%" PRIu64 ",\n"
+        "  \"vision_sha256\":\"%s\",\n",
+        (uint64_t)information.st_size,
+        MUSE_VISION_SHA256) < 0;
+    failed |= stat(work->vision, &information);
+    failed |= fprintf(
+        file,
+        "  \"vision_bytes\":%" PRIu64 ",\n"
+        "  \"vocab_sha256\":\"%s\",\n",
+        (uint64_t)information.st_size,
+        MUSE_VOCAB_SHA256) < 0;
+    failed |= stat(work->vocabulary, &information);
+    failed |= fprintf(
+        file,
+        "  \"vocab_bytes\":%" PRIu64 ",\n"
+        "  \"controls_sha256\":\"%s\",\n",
+        (uint64_t)information.st_size,
+        MUSE_CONTROLS_SHA256) < 0;
+    failed |= stat(work->controls, &information);
+    failed |= fprintf(
+        file,
+        "  \"controls_bytes\":%" PRIu64 ",\n"
+        "  \"tokenizer\":{\"vocab_size\":202048,"
+        "\"ordinary_tokens\":200000,\"control_tokens\":2048,"
+        "\"bos_token_id\":200000,\"eos_token_id\":200001,"
+        "\"eot_token_id\":200008,\"padding_token_id\":200018},\n"
+        "  \"installed\":{\n"
+        "    \"q4_k\":{\"path\":\"bin/%s/q4_k/%s\","
+        "\"bytes\":",
+        (uint64_t)information.st_size,
+        MUSE_MODEL, MUSE_WEIGHTS) < 0;
+    struct stat weights_info = {0};
+    struct stat vision_info = {0};
+    struct stat vocabulary_info = {0};
+    failed |= stat(work->weights, &weights_info);
+    failed |= stat(work->vision, &vision_info);
+    failed |= stat(work->vocabulary, &vocabulary_info);
+    failed |= fprintf(
+        file,
+        "%" PRIu64 ",\"sha256\":\"%s\"},\n"
+        "    \"vocabulary\":{\"path\":\"bin/%s/%s\","
+        "\"bytes\":%" PRIu64 ",\"sha256\":\"%s\"},\n"
+        "    \"vision\":{\"path\":\"bin/%s/%s\","
+        "\"bytes\":%" PRIu64 ",\"sha256\":\"%s\"},\n",
+        (uint64_t)weights_info.st_size, MUSE_TEXT_SHA256,
+        MUSE_MODEL, MUSE_VOCAB,
+        (uint64_t)vocabulary_info.st_size, MUSE_VOCAB_SHA256,
+        MUSE_MODEL, MUSE_VISION,
+        (uint64_t)vision_info.st_size, MUSE_VISION_SHA256) < 0;
+    failed |= fprintf(
+        file,
+        "    \"controls\":{\"path\":\"models/%s/%s\","
+        "\"bytes\":%" PRIu64 ",\"sha256\":\"%s\"}\n"
+        "  }\n}\n",
+        MUSE_MODEL, MUSE_CONTROLS,
+        (uint64_t)information.st_size,
+        MUSE_CONTROLS_SHA256) < 0;
+    if (failed || fflush(file) || fsync(fileno(file))) {
+        fclose(file);
+        unlink(temporary);
+        return snprintf(
+            error, error_size, "cannot write Muse manifest"), -1;
+    }
+    if (fclose(file) || cancelled ||
+        chmod(temporary, 0644) ||
+        rename(temporary, work->manifest)) {
+        unlink(temporary);
+        return snprintf(
+            error, error_size,
+            "cannot publish Muse manifest"), -1;
+    }
+    return 0;
+}
+
+static int install_muse(
+    MuseWork *work, char *error, size_t error_size) {
+    Manifest manifest = {0};
+    Remote remote = {0};
+    Qwen35Source source;
+    RemoteFile *weights, *vision;
+    int result = -1;
+    if (!work->make_weights && !work->make_vision &&
+        !work->make_vocabulary &&
+        muse_manifest_complete(work)) {
+        phase(
+            "finish",
+            "muse-glimmer-1.5-30b is already installed");
+        return 0;
+    }
+    if (cancelled)
+        return snprintf(
+            error, error_size, "installation cancelled"), -1;
+    if (muse_disk_preflight(work, error, error_size) ||
+        invalidate_manifest(
+            work->prefix, MUSE_MODEL, error, error_size))
+        return -1;
+    emit_muse_plan(work);
+    snprintf(
+        remote.base, sizeof remote.base,
+        "https://huggingface.co/%s/resolve/%s",
+        MUSE_REPOSITORY, MUSE_REVISION);
+    if (getenv("HF_TOKEN"))
+        snprintf(
+            remote.token, sizeof remote.token,
+            "%s", getenv("HF_TOKEN"));
+    remote.curl = curl_easy_init();
+    if (!remote.curl)
+        return snprintf(
+            error, error_size, "cannot initialize HTTPS"), -1;
+    source.context = &remote;
+    source.read_range = remote_read;
+    phase(
+        "metadata",
+        "Checking Meta Muse Glimmer 1.5 at the pinned revision");
+    if (manifest_load_for(
+            &remote, &manifest, MUSE_REPOSITORY, MUSE_REVISION,
+            MUSE_MODEL, error, error_size))
+        goto done;
+    weights = manifest_get(&manifest, MUSE_GGUF);
+    vision = manifest_get(&manifest, MUSE_MMPROJ);
+    if (!weights || !weights->sha256 ||
+        !vision || !vision->sha256 ||
+        weights->size != MUSE_GGUF_BYTES ||
+        vision->size != MUSE_MMPROJ_BYTES ||
+        strcmp(weights->sha256, MUSE_GGUF_SHA256) ||
+        strcmp(vision->sha256, MUSE_MMPROJ_SHA256)) {
+        snprintf(
+            error, error_size,
+            "pinned Muse source metadata changed");
+        goto done;
+    }
+    if (work->make_weights) {
+        phase(
+            "weights_q4_k",
+            "Streaming Muse Glimmer 1.5 Q4_K weights");
+        if (atomic_muse_weights(
+                MUSE_GGUF, MUSE_GGUF_BYTES, work->weights,
+                &source, 0, error, error_size))
+            goto done;
+    }
+    if (work->make_vision) {
+        phase(
+            "vision",
+            "Streaming Muse Glimmer 1.5 image projector");
+        if (atomic_muse_weights(
+                MUSE_MMPROJ, MUSE_MMPROJ_BYTES, work->vision,
+                &source, 1, error, error_size))
+            goto done;
+    }
+    if (work->make_vocabulary) {
+        phase(
+            "vocabulary",
+            "Streaming Muse Glimmer 1.5 tokenizer and detokenizer");
+        if (atomic_muse_vocabulary(
+                MUSE_GGUF, MUSE_GGUF_BYTES,
+                work->vocabulary, work->controls,
+                &source, error, error_size))
+            goto done;
+    }
+    if (cancelled ||
+        write_muse_manifest(work, error, error_size))
+        goto done;
+    phase(
+        "finish",
+        "Installed muse-glimmer-1.5-30b text, image, and video assets");
+    result = 0;
+done:
+    if (cancelled && !error[0])
+        snprintf(
+            error, error_size, "installation cancelled");
+    curl_easy_cleanup(remote.curl);
+    manifest_free(&manifest);
+    return result;
+}
+
 static void converter_progress(void *opaque, const char *tensor, size_t done, size_t total) {
     char label[512];
     (void)opaque;
@@ -905,6 +1331,105 @@ static int atomic_granite_conversion(const char *input, const char *destination,
     if (rename(temporary, destination)) {
         unlink(temporary);
         return snprintf(error, error_size, "cannot finish %s", destination), -1;
+    }
+    return 0;
+}
+
+static int atomic_muse_weights(
+    const char *input, uint64_t input_size, const char *destination,
+    const Qwen35Source *source, int vision,
+    char *error, size_t error_size) {
+    char parent[MAX_PATH], temporary[MAX_PATH];
+    if (parent_directory(destination, parent, sizeof parent) ||
+        make_directory(parent, 0755) ||
+        snprintf(
+            temporary, sizeof temporary,
+            "%s.tmp", destination) >= (int)sizeof temporary)
+        return -1;
+    unlink(temporary);
+    int failed = vision
+        ? muse_convert_vision(
+            input, input_size, temporary, source, 1,
+            converter_progress, NULL, error, error_size)
+        : muse_convert_text(
+            input, input_size, temporary, source, 1,
+            converter_progress, NULL, error, error_size);
+    if (failed) {
+        unlink(temporary);
+        return -1;
+    }
+    if (!qwen_asset_valid(temporary, 0)) {
+        unlink(temporary);
+        return snprintf(
+            error, error_size,
+            "invalid converted Muse AOT output"), -1;
+    }
+    if (cancelled || chmod(temporary, 0644) ||
+        rename(temporary, destination)) {
+        unlink(temporary);
+        return snprintf(
+            error, error_size, "%s",
+            cancelled
+                ? "installation cancelled"
+                : "cannot publish converted Muse AOT"), -1;
+    }
+    return 0;
+}
+
+static int atomic_muse_vocabulary(
+    const char *input, uint64_t input_size,
+    const char *vocabulary, const char *controls,
+    const Qwen35Source *source, char *error, size_t error_size) {
+    char vocabulary_parent[MAX_PATH], controls_parent[MAX_PATH];
+    char vocabulary_tmp[MAX_PATH], controls_tmp[MAX_PATH];
+    if (parent_directory(
+            vocabulary, vocabulary_parent,
+            sizeof vocabulary_parent) ||
+        parent_directory(
+            controls, controls_parent,
+            sizeof controls_parent) ||
+        make_directory(vocabulary_parent, 0755) ||
+        make_directory(controls_parent, 0755) ||
+        snprintf(
+            vocabulary_tmp, sizeof vocabulary_tmp,
+            "%s.tmp", vocabulary) >= (int)sizeof vocabulary_tmp ||
+        snprintf(
+            controls_tmp, sizeof controls_tmp,
+            "%s.tmp", controls) >= (int)sizeof controls_tmp)
+        return -1;
+    unlink(vocabulary_tmp);
+    unlink(controls_tmp);
+    if (muse_convert_vocabulary(
+            input, input_size, vocabulary_tmp, controls_tmp,
+            source, 1, error, error_size)) {
+        unlink(vocabulary_tmp);
+        unlink(controls_tmp);
+        return -1;
+    }
+    if (!qwen_asset_valid(vocabulary_tmp, 1) ||
+        !regular_file(controls_tmp)) {
+        unlink(vocabulary_tmp);
+        unlink(controls_tmp);
+        return snprintf(
+            error, error_size,
+            "invalid converted Muse vocabulary output"), -1;
+    }
+    if (cancelled || chmod(vocabulary_tmp, 0644) ||
+        chmod(controls_tmp, 0644) ||
+        rename(vocabulary_tmp, vocabulary)) {
+        unlink(vocabulary_tmp);
+        unlink(controls_tmp);
+        return snprintf(
+            error, error_size, "%s",
+            cancelled
+                ? "installation cancelled"
+                : "cannot publish Muse vocabulary"), -1;
+    }
+    if (cancelled || rename(controls_tmp, controls)) {
+        unlink(controls_tmp);
+        return snprintf(
+            error, error_size,
+            "cannot publish Muse controls"), -1;
     }
     return 0;
 }
@@ -1765,6 +2290,8 @@ static void usage(FILE *file) {
             "       ananke-aot-install granite-4.2-30b-512k-q4_k_m [--prefix PATH]\n"
             "       --accept-license apache-2.0 [--precision q4_k_m] [--quantizer PATH]\n"
             "       [--force] [--progress-json]\n"
+            "       ananke-aot-install muse-glimmer-1.5-30b [--prefix PATH]\n"
+            "       --accept-license apache-2.0 [--precision q4_k] [--force] [--progress-json]\n"
             "       ananke-aot-install all-MiniLM-L6-v2 [--prefix PATH] --accept-license apache-2.0 [--force] [--progress-json]\n");
 }
 
@@ -1773,13 +2300,17 @@ int main(int argc, char **argv) {
     int fp16 = 0, q4 = 0, force = 0;
     Work work;
     GraniteWork granite;
+    MuseWork muse;
     int lock_fd = -1;
     char error[2048] = {0};
     int is_granite = argc >= 2 && !strcmp(argv[1], GRANITE_NATIVE_MODEL);
     int is_qwen_512k = argc >= 2 && !strcmp(argv[1], QWEN_512K_NATIVE_MODEL);
+    int is_muse = argc >= 2 && !strcmp(argv[1], MUSE_MODEL);
+    for (int i = 2; i < argc; i++)
+        if (!strcmp(argv[i], "--progress-json")) progress_json = 1;
     if (argc < 2 || (strcmp(argv[1], MODEL) &&
                      strcmp(argv[1], "all-MiniLM-L6-v2") &&
-                     !is_granite && !is_qwen_512k)) {
+                     !is_granite && !is_qwen_512k && !is_muse)) {
         usage(stderr);
         return 2;
     }
@@ -1787,10 +2318,23 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--prefix") && i + 1 < argc) prefix = argv[++i];
         else if (!strcmp(argv[i], "--accept-license") && i + 1 < argc) accepted = argv[++i];
         else if (!strcmp(argv[i], "--precision") && i + 1 < argc) {
-            if (!strcmp(argv[1], "all-MiniLM-L6-v2") && !strcmp(argv[i + 1], "fp32")) { i++; }
-            else if (is_granite && !strcmp(argv[++i], "q4_k_m")) q4 = 1;
-            else if (is_qwen_512k && !strcmp(argv[++i], "q4_k_m")) q4 = 1;
-            else if (is_granite) {
+            const char *precision = argv[++i];
+            if (!strcmp(
+                    argv[1], "all-MiniLM-L6-v2") &&
+                !strcmp(precision, "fp32")) {
+            } else if (is_muse && !strcmp(precision, "q4_k")) {
+                q4 = 1;
+            } else if (is_granite &&
+                       !strcmp(precision, "q4_k_m")) {
+                q4 = 1;
+            } else if (is_qwen_512k &&
+                       !strcmp(precision, "q4_k_m")) {
+                q4 = 1;
+            } else if (is_muse) {
+                snprintf(error, sizeof error,
+                         "muse-glimmer-1.5-30b comes in q4_k");
+                goto fail;
+            } else if (is_granite) {
                 snprintf(error, sizeof error,
                          "granite-4.2-30b-512k-q4_k_m comes in q4_k_m");
                 goto fail;
@@ -1798,8 +2342,11 @@ int main(int argc, char **argv) {
                 snprintf(error, sizeof error,
                          "qwen3.8-27b-512k-q4_k_m comes in q4_k_m");
                 goto fail;
-            } else if (!strcmp(argv[++i], "fp16")) fp16 = 1;
-            else if (!strcmp(argv[i], "q4_k_m")) q4 = 1;
+            } else if (!strcmp(precision, "fp16")) {
+                fp16 = 1;
+            } else if (!strcmp(precision, "q4_k_m")) {
+                q4 = 1;
+            }
             else { snprintf(error, sizeof error, "qwen3.8-27b comes in fp16 and q4_k_m"); goto fail; }
         } else if (!strcmp(argv[i], "--quantizer") && i + 1 < argc) quantizer = argv[++i];
         else if (!strcmp(argv[i], "--force")) force = 1;
@@ -1807,7 +2354,7 @@ int main(int argc, char **argv) {
         else { snprintf(error, sizeof error, "unknown argument: %s", argv[i]); goto fail; }
     }
     if (!fp16 && !q4) {
-        if (is_granite || is_qwen_512k) q4 = 1;
+        if (is_granite || is_qwen_512k || is_muse) q4 = 1;
         else fp16 = 1;
     }
     if (!strcmp(argv[1], "all-MiniLM-L6-v2")) {
@@ -1846,6 +2393,7 @@ int main(int argc, char **argv) {
                            error, sizeof error);
     if (lock_fd < 0) goto fail;
     if (strcmp(argv[1], "all-MiniLM-L6-v2") && !is_granite &&
+        !is_muse &&
         work_init(&work, prefix, fp16, q4, force, error, sizeof error)) {
         if (!error[0]) snprintf(error, sizeof error, "cannot prepare Qwen installation paths");
         goto fail;
@@ -1854,6 +2402,14 @@ int main(int argc, char **argv) {
         granite_work_init(&granite, prefix, force, error, sizeof error)) {
         if (!error[0]) snprintf(error, sizeof error,
                                 "cannot prepare Granite installation paths");
+        goto fail;
+    }
+    if (is_muse &&
+        muse_work_init(
+            &muse, prefix, force, error, sizeof error)) {
+        if (!error[0]) snprintf(
+            error, sizeof error,
+            "cannot prepare Muse installation paths");
         goto fail;
     }
     if (!strcmp(argv[1], "all-MiniLM-L6-v2")) {
@@ -1870,6 +2426,8 @@ int main(int argc, char **argv) {
         if (install_minilm(prefix, force, error, sizeof error)) goto fail;
     } else if (is_granite) {
         if (install_granite(&granite, quantizer, error, sizeof error)) goto fail;
+    } else if (is_muse) {
+        if (install_muse(&muse, error, sizeof error)) goto fail;
     } else if (install_model(&work, quantizer, error, sizeof error)) goto fail;
     event("done", NULL, NULL, NULL, 0, 0);
     close(lock_fd);

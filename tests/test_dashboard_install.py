@@ -154,6 +154,7 @@ printf '%s\\n' '{"event":"done"}'
                   if item["name"] in (
                       "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
                       "granite-4.2-30b-512k-q4_k_m",
+                      "muse-glimmer-1.5-30b",
                       "all-MiniLM-L6-v2")}
         for name in native:
             self.assertEqual(native[name], python[name])
@@ -162,6 +163,15 @@ printf '%s\\n' '{"event":"done"}'
                                    env=environment, capture_output=True, text=True, check=True)
         native = json.loads(completed.stdout)
         python = install.preflight(moirae, "qwen3.8-27b", ["q4_k_m"])
+        self.assertEqual(native["disk"], python["disk"])
+        self.assertEqual(native["memory"], python["memory"])
+        completed = subprocess.run(
+            [admin, "preflight", "default", "muse-glimmer-1.5-30b",
+             "--precision", "q4_k", "--json"],
+            env=environment, capture_output=True, text=True, check=True)
+        native = json.loads(completed.stdout)
+        python = install.preflight(
+            moirae, "muse-glimmer-1.5-30b", ["q4_k"])
         self.assertEqual(native["disk"], python["disk"])
         self.assertEqual(native["memory"], python["memory"])
         completed = subprocess.run(
@@ -264,6 +274,9 @@ class CommandTest(unittest.TestCase):
             qwen_512 = install.command(
                 "qwen3.8-27b-512k-q4_k_m", "/p", ["q4_k_m"],
                 "apache-2.0", native_installer=native)
+            muse = install.command(
+                "muse-glimmer-1.5-30b", "/p", ["q4_k"],
+                "apache-2.0", native_installer=native)
         self.assertEqual(arguments, [str(native), "all-MiniLM-L6-v2", "--prefix", "/p",
                                      "--accept-license", "apache-2.0", "--progress-json",
                                      "--precision", "fp32"])
@@ -275,6 +288,10 @@ class CommandTest(unittest.TestCase):
             str(native), "qwen3.8-27b-512k-q4_k_m", "--prefix", "/p",
             "--accept-license", "apache-2.0", "--progress-json",
             "--precision", "q4_k_m"])
+        self.assertEqual(muse, [
+            str(native), "muse-glimmer-1.5-30b", "--prefix", "/p",
+            "--accept-license", "apache-2.0", "--progress-json",
+            "--precision", "q4_k"])
 
     def test_preflight_compares_the_disk_and_memory_with_what_the_install_needs(self):
         installer = install.installer_module()

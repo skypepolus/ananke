@@ -143,12 +143,14 @@ def command(model, prefix, precisions, accept, quantizer=None, force=False, nati
     native_models = (
         "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
         "granite-4.2-30b-512k-q4_k_m",
+        "muse-glimmer-1.5-30b",
         "all-MiniLM-L6-v2",
     )
     if native_installer is not None and model not in native_models:
         raise InstallError(
             "the native installer supports only Qwen3.8, its 512K Q4 profile, "
-            "the Granite 4.2 30B 512K Q4 profile, and MiniLM")
+            "the Granite 4.2 30B 512K Q4 profile, Muse Glimmer 1.5, "
+            "and MiniLM")
     if native_installer is not None and (
             not Path(native_installer).is_file() or not os.access(native_installer, os.X_OK)):
         raise InstallError("native installer is not installed: %s" % native_installer)

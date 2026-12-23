@@ -140,13 +140,12 @@ status JSON therefore carry `model`, `precision`, and `default_model`.
 Attach/detach/forget and settings mutations route to the native admin in the
 Swift window. Tool events, conversation listing and approval list/answer use
 the gateway's Unix socket.
-For Qwen3.8 (including its 512K YaRN profile), Granite 4.2 30B Extended Q4, and MiniLM, the native admin starts and observes
+For Qwen3.8 (including its 512K YaRN profile), Granite 4.2 30B Extended Q4, Muse Glimmer 1.5, and MiniLM, the native admin starts and observes
 `ananke-aot-install` when it is present and executable. The native TUI and
 installed Swift window use this path directly. The legacy Python dashboard
-falls back to Python for unsupported model families. The Swift Models tab uses
-the full Python catalog when its script is available, so partial text-asset
-milestones such as Muse 1.5 appear with their scope warning; it retains the
-native catalog when Python is unavailable.
+falls back to Python for unsupported model families. The Muse text, vision,
+vocabulary and controls artifacts are all converted by the C streaming
+installer; Python and NumPy are no longer part of its install path.
 The native TUI supports these native installs from its model
 prompt. Clone/export/import use the same native admin path. Other models and
 legacy archive/file-edit operations remain Python-backed.

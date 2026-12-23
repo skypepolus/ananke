@@ -4,6 +4,7 @@ CFLAGS ?= -O2 -std=c99 -Wall -Wextra -pedantic -Iinclude
 PREFIX ?= $(if $(MOIRAI_PATH),$(MOIRAI_PATH),$(if $(MYTH_OF_ER_HOME),$(MYTH_OF_ER_HOME)/.moirai,$(HOME)/.moirai))
 ADMIN = build/ananke-admin
 QWEN35 = build/ananke-qwen35
+MUSE = build/ananke-muse
 AOT_INSTALL = build/ananke-aot-install
 KQUANT_OBJECT = build/ananke-kquant.o
 APPROVALS_TUI = build/ananke-approvals
@@ -11,10 +12,10 @@ NATIVE_TUI = build/ananke-tui
 DASHBOARD_CORE = build/libananke-dashboard.a
 DASHBOARD_OBJECTS = build/dashboard-core.o build/dashboard-prompt.o build/dashboard-registry.o build/dashboard-disk.o build/dashboard-conversations.o build/dashboard-clone.o build/dashboard-transfer.o build/dashboard-json.o build/dashboard-buf.o
 
-.PHONY: all test test-admin test-tui tokenizer qwen35 aot-install install uninstall
-all: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) tokenizer
+.PHONY: all test test-admin test-tui tokenizer qwen35 muse aot-install install uninstall
+all: $(ADMIN) $(QWEN35) $(MUSE) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) tokenizer
 
-test: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) build/minilm-native-test test-admin test-tui tokenizer
+test: $(ADMIN) $(QWEN35) $(MUSE) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) build/minilm-native-test test-admin test-tui tokenizer
 	$(PYTHON) tests/test_convert_deepseek_safetensors_aot.py
 	$(PYTHON) tests/test_convert_deepseek_v2_safetensors_aot.py
 	$(PYTHON) tests/test_convert_kanana_safetensors_aot.py
@@ -29,6 +30,7 @@ test: $(ADMIN) $(QWEN35) $(AOT_INSTALL) $(APPROVALS_TUI) $(NATIVE_TUI) build/min
 	$(PYTHON) tests/test_aot_install_qwen35.py
 	$(PYTHON) tests/test_aot_install_native.py
 	$(PYTHON) tests/test_qwen35_native_converter.py
+	$(PYTHON) tests/test_muse_native_converter.py
 	$(PYTHON) tests/test_qwen35_direct_kquant.py
 	$(PYTHON) tests/test_granite_native_converter.py
 	$(PYTHON) tests/test_dashboard.py
@@ -98,12 +100,24 @@ $(QWEN35): tools/qwen35_cli.c tools/qwen35_install.c tools/qwen35_vocab.c $(KQUA
 
 qwen35: $(QWEN35)
 
+$(MUSE): tools/muse_cli.c tools/muse_install.c tools/qwen35_vocab.c \
+		include/muse_install.h include/muse_tokenizer_static.inc \
+		../moirai/src/json.c ../moirai/src/buf.c | build
+	$(CC) $(CFLAGS) -Iinclude -I../moirai/src tools/muse_cli.c \
+		tools/muse_install.c tools/qwen35_vocab.c \
+		../moirai/src/json.c ../moirai/src/buf.c -o $@
+
+muse: $(MUSE)
+
 $(AOT_INSTALL): tools/aot_install.c tools/qwen35_install.c tools/qwen35_vocab.c \
-		tools/minilm_install.c $(KQUANT_OBJECT) include/qwen35_install.h include/ananke_kquant.h \
+		tools/muse_install.c tools/minilm_install.c $(KQUANT_OBJECT) \
+		include/muse_install.h include/muse_tokenizer_static.inc \
+		include/qwen35_install.h include/ananke_kquant.h \
 		include/qwen35_tokenizer_static.inc include/granite42_tokenizer_static.inc \
 		../moirai/src/json.c ../moirai/src/buf.c | build
 	$(CC) $(CFLAGS) -Iinclude -I../moirai/src tools/aot_install.c tools/qwen35_install.c \
-		tools/qwen35_vocab.c tools/minilm_install.c $(KQUANT_OBJECT) ../moirai/src/json.c ../moirai/src/buf.c \
+		tools/qwen35_vocab.c tools/muse_install.c tools/minilm_install.c $(KQUANT_OBJECT) \
+		../moirai/src/json.c ../moirai/src/buf.c \
 		-lcurl -framework Security -o $@
 
 aot-install: $(AOT_INSTALL)

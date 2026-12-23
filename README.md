@@ -36,13 +36,16 @@ The Python-free `ananke-tui` is
 currently a separate view that lists registered sandboxes and routes supported
 operations by name; see
 [`docs/DASHBOARD.md`](docs/DASHBOARD.md) for its exact limits.
-Qwen3.8, its static-YaRN 512K Q4 profile, the Granite 4.2 30B 512K Q4 profile, and all-MiniLM-L6-v2 can be
+Qwen3.8, its static-YaRN 512K Q4 profile, the Granite 4.2 30B 512K Q4 profile, Muse Glimmer 1.5, and all-MiniLM-L6-v2 can be
 installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
 vocabulary AOT files, and packs BF16 matrix tensors directly as Q4_K_M. For MiniLM it
 downloads the complete pinned checkpoint and converts it to `MINILM01` FP32
 in C. Granite uses the same C Safetensors range reader and tokenizer converter
-to write its final Q4_K_M AOT directly.
+to write its final Q4_K_M AOT directly. Muse uses the C GGUF range reader:
+it stream-copies the Q4_K text file, dequantizes the INT4/INT8 mmproj to
+FP16/FP32, and builds the vocabulary/trie plus generated control source with
+fixed Inkling2 tokenizer tables.
 The Swift window and native TUI use `ananke-admin` to list
 these supported models, run preflight checks, stream JSON progress, and cancel
 the install process group.
@@ -67,33 +70,32 @@ make -C ../moirae auxiliary_weights \
   AOT_ACCEPT_FLAGS="--accept-license apache-2.0 --accept-license cc-by-4.0"
 ```
 
-Muse Glimmer 1.5's first AOT path is a bounded-memory GGUF stream:
-`tools/muse_export/convert_gguf_aot.py` accepts either a local file or an
-installer-compatible range reader, validates the published 1.5 text geometry
-and all 731 tensor shapes/types, and copies the official Q4_K/F32 bytes
-unchanged into 16 KiB-aligned AOT pages. The adjacent
-`convert_gguf_vocab.py` reads only the same file's tokenizer metadata and
-produces the AOT BPE encoder plus the control-token detokenizer table. Vision
-remains separate. The metadata table is buffered in 1 MiB
-ranges and payload copying defaults to 16 MiB ranges, so a 15.7 GB checkpoint
-is never loaded into memory or stored a second time before conversion.
+Muse Glimmer 1.5's native AOT path is a bounded-memory GGUF stream. The C
+converters validate the published 1.5 text geometry and all 731 tensor
+shapes/types, copy the official Q4_K/F32 bytes unchanged into 16 KiB-aligned
+AOT pages, and dequantize the separate 810-tensor mmproj. The tokenizer
+converter reads only the same GGUF's 13 MiB metadata region and produces the
+AOT BPE encoder plus the 2,048-control detokenizer table. Fixed Unicode 13
+Inkling2 regex tables are compiled into the installer, so Python, NumPy,
+Unicode-regex packages, and the 15.7 GiB payload are not required at install
+time.
 
-The Python installer exposes the official pinned revision:
+The native installer exposes the official pinned revision:
 
 ```bash
-python3 tools/aot_install.py muse-glimmer-1.5-30b \
+~/.moirai/bin/ananke-aot-install muse-glimmer-1.5-30b \
   --prefix ~/.moirae --precision q4_k \
   --accept-license apache-2.0
 ```
 
-This writes `muse_glimmer_weights_aot.bin`, a 202,048-entry
-`muse_vocab_aot.bin`, the 2,048-control `muse_tokens.c` detokenizer table and a
-manifest. The tokenizer metadata is streamed from the 13 MiB GGUF header:
+This writes `muse_glimmer_weights_aot.bin`, a 200,000-token
+`muse_vocab_aot.bin`, the 2,048-control `muse_tokens.c` detokenizer table,
+`muse_glimmer_vision_aot.bin`, and a manifest. The tokenizer metadata is
+streamed from the 13 MiB GGUF header:
 neither the 15.7 GiB payload nor a separate 28 MiB tokenizer JSON is stored.
-Vision conversion is intentionally not part of this AOT stage.
-The pinned tokenizer AOT uses the repository's Python 3.9/Unicode 13 category
-tables; another Unicode database refuses conversion instead of publishing a
-different vocabulary hash.
+Vision conversion is part of the same native stage. The C text, vision,
+vocabulary, and controls outputs have pinned SHA-256 contracts and byte-for-byte
+parity tests against the development Python oracles.
 Moirae's `muse_all` build consumes those assets: a
 Spark Open input frontend plus an output frontend that removes `assistant
 to=...` framing and maps the `self` channel onto the suite's reasoning markers,

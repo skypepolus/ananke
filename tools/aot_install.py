@@ -1299,6 +1299,28 @@ def default_prefix():
     directory, see dashboard/suite.py), else ~/.moirae."""
     return Path(os.environ.get("MOIRAE_PATH") or os.path.join(os.environ.get("MYTH_OF_ER_HOME") or "~", ".moirae"))
 
+def native_installer():
+    """The native installer used for Muse production streaming."""
+    candidates = [
+        os.environ.get("ANANKE_AOT_INSTALL"),
+        str(ROOT.parent / "build" / "ananke-aot-install"),
+    ]
+    if os.environ.get("MOIRAI_PATH"):
+        candidates.append(os.path.join(
+            os.environ["MOIRAI_PATH"], "bin",
+            "ananke-aot-install"))
+    if os.environ.get("MYTH_OF_ER_HOME"):
+        candidates.append(os.path.join(
+            os.environ["MYTH_OF_ER_HOME"], ".moirai",
+            "bin", "ananke-aot-install"))
+    candidates.extend((
+        os.path.expanduser("~/.moirai/bin/ananke-aot-install"),
+    ))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
 
 def main(argv=None):
     global EVENTS
@@ -1355,6 +1377,27 @@ def main(argv=None):
                     spec["repo_id"], spec["license"])).strip().lower()
             if answer in ("y", "yes"):
                 accepted.add(spec["license"])
+    if args.model == "muse-glimmer-1.5-30b":
+        native = native_installer()
+        if not native:
+            parser.exit(
+                1,
+                "aot-install: Muse streaming needs ananke-aot-install; "
+                "build/install the native installer first\n")
+        native_arguments = [
+            native, args.model,
+            "--prefix", str(args.prefix.expanduser()),
+        ]
+        license_id = MUSE_MODELS[args.model]["license"]
+        if license_id in accepted:
+            native_arguments += ["--accept-license", license_id]
+        for precision in precisions:
+            native_arguments += ["--precision", precision]
+        if args.force:
+            native_arguments.append("--force")
+        if args.progress_json:
+            native_arguments.append("--progress-json")
+        os.execv(native, native_arguments)
     for spec in selected.values():
         print("Model %s at %s: %s (%s)" % (
             spec["repo_id"], spec["revision"], spec["license"],

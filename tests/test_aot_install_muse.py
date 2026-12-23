@@ -237,6 +237,32 @@ class MuseInstallerTests(unittest.TestCase):
         self.assertEqual(events[0]["precisions"], ["q4_k"])
         self.assertEqual(events[-1]["event"], "done")
 
+    def test_official_cli_delegates_streaming_to_native_c(self):
+        with mock.patch.object(
+                INSTALLER, "native_installer",
+                return_value="/native/ananke-aot-install"), \
+                mock.patch.object(
+                    INSTALLER.os, "execv",
+                    side_effect=SystemExit(7)) as execute:
+            with self.assertRaisesRegex(SystemExit, "7"):
+                INSTALLER.main([
+                    "muse-glimmer-1.5-30b",
+                    "--prefix", str(self.prefix),
+                    "--accept-license", "apache-2.0",
+                    "--precision", "q4_k",
+                    "--force", "--progress-json",
+                ])
+        execute.assert_called_once_with(
+            "/native/ananke-aot-install",
+            [
+                "/native/ananke-aot-install",
+                "muse-glimmer-1.5-30b",
+                "--prefix", str(self.prefix),
+                "--accept-license", "apache-2.0",
+                "--precision", "q4_k",
+                "--force", "--progress-json",
+            ])
+
     def test_preflight_counts_a_rebuilt_output_twice(self):
         output = self.prefix / "bin/tiny-muse/q4_k/muse_glimmer_weights_aot.bin"
         output.parent.mkdir(parents=True)

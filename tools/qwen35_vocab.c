@@ -10,6 +10,7 @@
 #include "json.h"
 #include "qwen35_tokenizer_static.inc"
 #include "granite42_tokenizer_static.inc"
+#include "muse_tokenizer_static.inc"
 
 enum { PAGE_SIZE_BYTES = 16384, VOCAB_HEADER_SIZE = 64 };
 #define EMPTY UINT32_MAX
@@ -309,6 +310,17 @@ static const TokenizerTables GRANITE42_TOKENIZER = {
     .stage_count = granite42_tokenizer_stage_count,
 };
 
+static const TokenizerTables MUSE_TOKENIZER = {
+    .stages = muse_tokenizer_stages,
+    .stages_size = sizeof(muse_tokenizer_stages),
+    .program = muse_tokenizer_program,
+    .program_size = sizeof(muse_tokenizer_program),
+    .ranges = muse_tokenizer_ranges,
+    .ranges_size = sizeof(muse_tokenizer_ranges),
+    .flags = MUSE_TOKENIZER_FLAGS,
+    .stage_count = MUSE_TOKENIZER_STAGE_COUNT,
+};
+
 static int string_field(const JVal *object, const char *name, const char *value) {
     const JVal *field = json_get(object, name);
     return field && field->type == J_STR && !strcmp(field->str, value);
@@ -327,6 +339,9 @@ static int null_field(const JVal *object, const char *name) {
 static const TokenizerTables *tokenizer_tables(const JVal *root, const JVal *model) {
     const JVal *normalizer = json_get(root, "normalizer");
     const JVal *pre = json_get(root, "pre_tokenizer");
+    const JVal *muse = json_get(root, "muse_glimmer");
+    if (muse && muse->type == J_BOOL && muse->boolean)
+        return &MUSE_TOKENIZER;
     if (normalizer && normalizer->type == J_OBJ &&
         string_field(normalizer, "type", "NFC")) return &QWEN35_TOKENIZER;
     if (normalizer && normalizer->type == J_NULL && pre && pre->type == J_OBJ &&

@@ -1925,6 +1925,82 @@ static int write_json_string(
     return fputc('"', file) == EOF ? -1 : 0;
 }
 
+static const char MUSE_INKLING2_PATTERN[] =
+    "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]*"
+    "[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
+    "[^\\r\\n\\p{L}\\p{N}]?[\\p{Lu}\\p{Lt}\\p{Lm}\\p{Lo}\\p{M}]+"
+    "[\\p{Ll}\\p{Lm}\\p{Lo}\\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|"
+    "\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n/]*|\\s*[\\r\\n]+|"
+    "\\s+(?!\\S)|\\s+";
+
+static int write_runtime_tokenizer_json(
+    const MuseGguf *gguf, const char *path,
+    char *error, size_t error_size) {
+    FILE *file = fopen(path, "wb");
+    if (!file)
+        return errorf(
+            error, error_size, "cannot create Muse tokenizer JSON %s",
+            path);
+    int failed = fputs(
+        "{\"version\":\"1.0\",\"normalizer\":null,"
+        "\"pre_tokenizer\":{\"type\":\"Sequence\",\"pretokenizers\":["
+        "{\"type\":\"Split\",\"pattern\":{\"Regex\":",
+        file) == EOF;
+    failed |= write_json_string(file, MUSE_INKLING2_PATTERN);
+    failed |= fputs(
+        "},\"behavior\":\"Isolated\",\"invert\":false},"
+        "{\"type\":\"ByteLevel\",\"add_prefix_space\":false,"
+        "\"trim_offsets\":true,\"use_regex\":false}]},"
+        "\"post_processor\":null,\"decoder\":{\"type\":\"ByteLevel\","
+        "\"add_prefix_space\":true,\"trim_offsets\":true,"
+        "\"use_regex\":true},\"model\":{\"type\":\"BPE\","
+        "\"dropout\":null,\"unk_token\":null,"
+        "\"continuing_subword_prefix\":null,\"end_of_word_suffix\":null,"
+        "\"fuse_unk\":false,\"byte_fallback\":false,"
+        "\"ignore_merges\":true,\"vocab\":{",
+        file) == EOF;
+    for (uint32_t index = 0;
+         !failed && index < 200000; index++) {
+        if (index) failed |= fputc(',', file) == EOF;
+        failed |= write_json_string(file, gguf->tokens[index]);
+        failed |= fprintf(file, ":%u", index) < 0;
+    }
+    failed |= fputs("},\"merges\":[", file) == EOF;
+    for (uint32_t index = 0;
+         !failed && index < gguf->merge_count; index++) {
+        if (index) failed |= fputc(',', file) == EOF;
+        failed |= write_json_string(file, gguf->merges[index]);
+    }
+    failed |= fputs("]},\"added_tokens\":[", file) == EOF;
+    for (uint32_t index = 200000;
+         !failed && index < gguf->token_count; index++) {
+        if (index != 200000)
+            failed |= fputc(',', file) == EOF;
+        failed |= fputs("{\"id\":", file) == EOF;
+        failed |= fprintf(file, "%u,\"content\":", index) < 0;
+        failed |= write_json_string(file, gguf->tokens[index]);
+        failed |= fputs(
+            ",\"single_word\":false,\"lstrip\":false,"
+            "\"rstrip\":false,\"normalized\":false,"
+            "\"special\":true}", file) == EOF;
+    }
+    failed |= fputs("]}", file) == EOF;
+    if (fflush(file) || fsync(fileno(file)) || failed) {
+        fclose(file);
+        unlink(path);
+        return errorf(
+            error, error_size,
+            "cannot write Muse tokenizer JSON %s", path);
+    }
+    if (fclose(file)) {
+        unlink(path);
+        return errorf(
+            error, error_size,
+            "cannot close Muse tokenizer JSON %s", path);
+    }
+    return 0;
+}
+
 static int write_tokenizer_json(
     const MuseGguf *gguf, const char *path,
     char *error, size_t error_size) {
@@ -2120,16 +2196,20 @@ static int write_controls_source(
 
 int muse_convert_vocabulary(
     const char *input, uint64_t input_size, const char *vocabulary_output,
-    const char *controls_output, const Qwen35Source *source, int strict,
+    const char *controls_output, const char *tokenizer_output,
+    const Qwen35Source *source, int strict,
     char *error, size_t error_size) {
     MuseGguf gguf;
     if (!source &&
         (same_file(input, vocabulary_output) ||
-         same_file(input, controls_output)))
+         same_file(input, controls_output) ||
+         (tokenizer_output &&
+          same_file(input, tokenizer_output))))
         return error_plain(
             error, error_size,
             "Muse GGUF source and tokenizer output are the same file");
     char tokenizer_path[4096], vocab_hash[65], controls_hash[65];
+    char tokenizer_hash[65];
     struct stat information;
     if (parse_gguf(
             &gguf, input, input_size, source, 1,
@@ -2181,11 +2261,17 @@ int muse_convert_vocabulary(
     if (!result)
         result = write_controls_source(
             &gguf, controls_output, error, error_size);
+    if (!result && tokenizer_output)
+        result = write_runtime_tokenizer_json(
+            &gguf, tokenizer_output, error, error_size);
     if (!result && file_hash(
             vocabulary_output, vocab_hash, error, error_size))
         result = -1;
     if (!result && file_hash(
             controls_output, controls_hash, error, error_size))
+        result = -1;
+    if (!result && tokenizer_output && file_hash(
+            tokenizer_output, tokenizer_hash, error, error_size))
         result = -1;
     if (!result && strict &&
         ((stat(vocabulary_output, &information) ||
@@ -2193,7 +2279,11 @@ int muse_convert_vocabulary(
           strcmp(vocab_hash, MUSE_VOCAB_SHA256)) ||
          (stat(controls_output, &information) ||
           information.st_size != MUSE_OFFICIAL_CONTROLS_SIZE ||
-          strcmp(controls_hash, MUSE_CONTROLS_SHA256)))) {
+          strcmp(controls_hash, MUSE_CONTROLS_SHA256)) ||
+         (tokenizer_output &&
+          (stat(tokenizer_output, &information) ||
+           information.st_size != MUSE_OFFICIAL_TOKENIZER_SIZE ||
+           strcmp(tokenizer_hash, MUSE_TOKENIZER_SHA256))))) {
         error_plain(
             error, error_size,
             "Muse tokenizer AOT artifacts changed from pinned C parity");
@@ -2202,6 +2292,7 @@ int muse_convert_vocabulary(
     if (result) {
         unlink(vocabulary_output);
         unlink(controls_output);
+        if (tokenizer_output) unlink(tokenizer_output);
     }
     gguf_free(&gguf);
     return result;

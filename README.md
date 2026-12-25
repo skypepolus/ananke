@@ -90,9 +90,12 @@ The native installer exposes the official pinned revision:
 
 This writes `muse_glimmer_weights_aot.bin`, a 200,000-token
 `muse_vocab_aot.bin`, the 2,048-control `muse_tokens.c` detokenizer table,
+the matching `tokenizer.json` for managed-compaction token counts,
 `muse_glimmer_vision_aot.bin`, and a manifest. The tokenizer metadata is
 streamed from the 13 MiB GGUF header:
-neither the 15.7 GiB payload nor a separate 28 MiB tokenizer JSON is stored.
+neither the 15.7 GiB payload nor a separate tokenizer file is downloaded
+from another repository; the installed 10.1 MiB JSON is reconstructed from
+that pinned header for Moirai's compaction counters.
 Vision conversion is part of the same native stage. The C text, vision,
 vocabulary, and controls outputs have pinned SHA-256 contracts and byte-for-byte
 parity tests against the development Python oracles.

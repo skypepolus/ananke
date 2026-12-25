@@ -1,6 +1,7 @@
 """The native Muse converters are byte-compatible with the Python oracles."""
 
 import importlib.util
+import json
 import struct
 import subprocess
 import sys
@@ -103,6 +104,7 @@ def tokenizer_gguf(path):
 
 def tokenizer_definition(tokens):
     return {
+        "version": "1.0",
         "normalizer": None,
         "pre_tokenizer": {
             "type": "Sequence",
@@ -223,14 +225,21 @@ class MuseNativeConverterTests(unittest.TestCase):
                     controls,
                     "tools/muse_export/convert_gguf_vocab.py",
                     "muse_tokens.h").encode())
+            definition = tokenizer_definition(tokens)
+            expected_tokenizer = json.dumps(
+                definition, ensure_ascii=False,
+                separators=(",", ":")).encode()
             actual = root / "vocabulary.aot"
             actual_controls = root / "muse_tokens.c"
+            actual_tokenizer = root / "tokenizer.json"
             self.run_converter(
                 "vocabulary", source, actual, actual_controls,
-                "--skip-validation")
+                actual_tokenizer, "--skip-validation")
             self.assertEqual(actual.read_bytes(), expected)
             self.assertEqual(
                 actual_controls.read_bytes(), expected_controls)
+            self.assertEqual(
+                actual_tokenizer.read_bytes(), expected_tokenizer)
 
 
 if __name__ == "__main__":

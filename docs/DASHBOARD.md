@@ -443,7 +443,7 @@ downloaded in full before conversion:
 | --- | --- | --- |
 | `qwen3.8-27b`, `qwen3.5-27b` | `fp16`, `q4_k_m` | `bin/<model>/fp16/`, `bin/<model>/q4_k_m/`, the vision tower and the vocabulary beside them: what the engines read |
 | `qwen3.8-27b-512k-q4_k_m` | `q4_k_m` | the standard `bin/qwen3.8-27b/q4_k_m/` weights, vision tower and vocabulary; only the engine/session binaries are a separate 512K profile |
-| `muse-glimmer-1.5-30b` | `q4_k` | the streamed text weights, `muse_vocab_aot.bin`, `muse_glimmer_vision_aot.bin`, and `models/muse-glimmer-1.5-30b/muse_tokens.c`; `muse_all` supplies the multimodal backend and input/output/session programs |
+| `muse-glimmer-1.5-30b` | `q4_k` | the streamed text weights, `muse_vocab_aot.bin`, `muse_glimmer_vision_aot.bin`, `models/muse-glimmer-1.5-30b/muse_tokens.c` and `tokenizer.json`; `muse_all` supplies the multimodal backend and input/output/session programs |
 | `granite-4.2-30b` | `fp16`, `q8_0`, `q4_k_m` | `bin/granite-4.2/30b/<precision>/qwen_weights_aot.bin`, plus the shared vocabulary; used by ordinary and 512K profiles |
 | the sharded models (Codestral, Granite-H, DeepSeek, Kanana, RWKV-7) | `fp16`, `q8_0` | `weights/<model>-<precision>.aot` and `models/<model>/` |
 | MiniLM, TinyRoBERTa | (fixed) | `weights/<model>.aot` and `models/<model>/` |
@@ -454,9 +454,11 @@ metadata header; the 2,048 special IDs are emitted as a C control/decode table.
 The native installer has fixed Unicode 13 tables; only the development
 tokenizer oracle needs a matching Python Unicode database. The frontend
 handles Spark reasoning, user, commentary and ATEM tool recipients. The Q4_K
-backend accepts text, images and video. The Models list and disk preflight
-check the manifest's `vision_sha256` because the [corrected Q4_1
-projector](../README.md) has the same size as its predecessor. Install
+backend accepts text, images and video. Managed Muse conversations compact at
+50% of the 1M context, and `/compact` can force the checkpoint earlier. The
+Models list and disk preflight
+check the manifest's `vision_sha256` and `tokenizer_sha256`; the [corrected
+Q4_1 projector](../README.md) has the same size as its predecessor. Install
 again without forcing a full conversion to replace only stale assets.
 
 **Companion models.** A Qwen model offers `all-MiniLM-L6-v2`, the embedder of history search, until it is installed

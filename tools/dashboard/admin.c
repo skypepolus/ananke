@@ -1492,12 +1492,13 @@ static bool admin_file_exists(const char *path) {
     return stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode);
 }
 
-static bool admin_muse_vision_current(const char *manifest) {
+static bool admin_muse_digest_current(
+    const char *manifest, const char *key, const char *expected) {
     if (!manifest || !admin_file_exists(manifest)) return false;
     char *text = admin_read_file(manifest, 64 * 1024);
     JVal *record = json_parse_str(text);
-    const char *digest = json_str(json_get(record, "vision_sha256"));
-    bool current = digest && !strcmp(digest, MUSE_VISION_SHA256);
+    const char *digest = json_str(json_get(record, key));
+    bool current = digest && !strcmp(digest, expected);
     json_free(record);
     free(text);
     return current;
@@ -1579,15 +1580,22 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
             char *controls = admin_format(
                 "%s/models/%s/muse_tokens.c",
                 paths->moirae, item->asset_model);
+            char *tokenizer = admin_format(
+                "%s/models/%s/tokenizer.json",
+                paths->moirae, item->asset_model);
             if (has_q4 && vision && vocabulary && controls &&
-                admin_muse_vision_current(manifest) &&
+                tokenizer &&
+                admin_muse_digest_current(manifest, "vision_sha256", MUSE_VISION_SHA256) &&
+                admin_muse_digest_current(manifest, "tokenizer_sha256", MUSE_TOKENIZER_SHA256) &&
                 admin_file_exists(vision) &&
                 admin_file_exists(vocabulary) &&
-                admin_file_exists(controls))
+                admin_file_exists(controls) &&
+                admin_file_exists(tokenizer))
                 admin_buffer_string(output, "\"q4_k\"");
             free(vision);
             free(vocabulary);
             free(controls);
+            free(tokenizer);
         } else if (manifest && admin_file_exists(manifest)) admin_buffer_string(output, "\"fp32\"");
         admin_buffer_string(output, "],\"precisions\":[");
         admin_buffer_string(output, !strcmp(item->kind, "qwen35") ?
@@ -1629,7 +1637,11 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
                      (unsigned long long)item->q4);
             admin_buffer_string(output, number);
             admin_buffer_string(output, ",\"vocabulary\":27656192"
-                                 ",\"controls\":122614,\"vision\":");
+                                 ",\"controls\":122614,\"tokenizer\":");
+            snprintf(number, sizeof number, "%llu",
+                     (unsigned long long)MUSE_OFFICIAL_TOKENIZER_SIZE);
+            admin_buffer_string(output, number);
+            admin_buffer_string(output, ",\"vision\":");
             snprintf(number, sizeof number, "%llu",
                      (unsigned long long)item->vision);
             admin_buffer_string(output, number);
@@ -1799,25 +1811,50 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
         char *controls = admin_format(
             "%s/models/%s/muse_tokens.c",
             paths->moirae, entry->asset_model);
+        char *tokenizer = admin_format(
+            "%s/models/%s/tokenizer.json",
+            paths->moirae, entry->asset_model);
         char *manifest = admin_format(
             "%s/models/%s/aot-manifest.json",
             paths->moirae, entry->asset_model);
         struct stat vision_info;
         bool has_vision = vision && !stat(vision, &vision_info) &&
             S_ISREG(vision_info.st_mode);
+        struct stat tokenizer_info;
+        bool has_tokenizer = tokenizer &&
+            !stat(tokenizer, &tokenizer_info) &&
+            S_ISREG(tokenizer_info.st_mode);
+        struct stat vocabulary_info, controls_info;
+        bool has_vocabulary = vocabulary &&
+            !stat(vocabulary, &vocabulary_info) &&
+            S_ISREG(vocabulary_info.st_mode);
+        bool has_controls = controls &&
+            !stat(controls, &controls_info) &&
+            S_ISREG(controls_info.st_mode);
         bool make_weights = force || !weights ||
             !admin_file_exists(weights);
         bool make_vision = force || !has_vision ||
-            !admin_muse_vision_current(manifest);
-        bool make_vocabulary = force || !vocabulary ||
-            !admin_file_exists(vocabulary) ||
-            !controls || !admin_file_exists(controls);
+            !admin_muse_digest_current(
+                manifest, "vision_sha256", MUSE_VISION_SHA256);
+        bool make_tokenizer = force || !has_tokenizer ||
+            !admin_muse_digest_current(
+                manifest, "tokenizer_sha256", MUSE_TOKENIZER_SHA256);
+        bool make_vocabulary = force || !has_vocabulary ||
+            !has_controls || make_tokenizer;
         if (make_weights) needed += entry->q4;
         if (make_vision) {
             needed += entry->vision;
             if (has_vision) needed += (uint64_t)vision_info.st_size;
         }
-        if (make_vocabulary) needed += 27656192ULL + 122614ULL;
+        if (make_vocabulary) {
+            needed += 27656192ULL + 122614ULL + MUSE_OFFICIAL_TOKENIZER_SIZE;
+            if (has_vocabulary)
+                needed += (uint64_t)vocabulary_info.st_size;
+            if (has_controls)
+                needed += (uint64_t)controls_info.st_size;
+            if (has_tokenizer)
+                needed += (uint64_t)tokenizer_info.st_size;
+        }
         if (make_weights || make_vision || make_vocabulary)
             needed += 2ULL * 1024ULL * 1024ULL * 1024ULL;
         disk_ok = free_bytes >= needed;
@@ -1835,6 +1872,7 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
         free(vision);
         free(vocabulary);
         free(controls);
+        free(tokenizer);
         free(manifest);
     }
     char number[64];

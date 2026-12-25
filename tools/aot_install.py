@@ -270,10 +270,12 @@ MUSE_MODELS = {
             "q4_k": 15677014016,
             "vocabulary": 27656192,
             "controls": 122614,
+            "tokenizer": 10560633,
             "vision": 3851386880,
         },
         "vocabulary_file": "muse_vocab_aot.bin",
         "controls_file": "muse_tokens.c",
+        "tokenizer_file": "tokenizer.json",
         "vision_file": "muse_glimmer_vision_aot.bin",
         "vision_aot_sha256":
             "b2be179c0a5e849c3a55bb5b2d3eec6f0ee50405f3ecea557ca6677115338b89",
@@ -281,6 +283,8 @@ MUSE_MODELS = {
             "22eee1b4e0b48a8bc5466769354d575e4f45310bbcaeb427356fa510edfe08c9",
         "controls_sha256":
             "3db8b81e9a0a00e338a4f7b2c19456f73f6fad1465cd15274594bd4f70ae2bfc",
+        "tokenizer_sha256":
+            "9911769d730b83c742651fde7c96f0e728f07cf464ba3325277594b6f2ecca71",
         "family": "muse-glimmer-1.5-30b",
         "weights_file": "muse_glimmer_weights_aot.bin",
         "runtime_files": (),
@@ -865,6 +869,7 @@ def preflight(model, precisions, prefix, force=False):
         vocabulary = family / spec["vocabulary_file"]
         vision = family / spec["vision_file"]
         controls = prefix / "models" / model / spec["controls_file"]
+        tokenizer = prefix / "models" / model / spec["tokenizer_file"]
         manifest = prefix / "models" / model / "aot-manifest.json"
         pinned_manifest = weight_recorded = (
             vocabulary_recorded) = vision_recorded = False
@@ -877,7 +882,9 @@ def preflight(model, precisions, prefix, force=False):
                 weight_recorded = pinned_manifest and bool(saved.get("aot_sha256"))
                 vocabulary_recorded = (
                     pinned_manifest and saved.get("vocab_sha256") and
-                    saved.get("controls_sha256"))
+                    saved.get("controls_sha256") and
+                    saved.get("tokenizer_sha256") ==
+                    spec["tokenizer_sha256"])
                 vision_recorded = (
                     pinned_manifest and bool(saved.get("vision_sha256")) and
                     (not spec.get("vision_aot_sha256") or
@@ -887,12 +894,13 @@ def preflight(model, precisions, prefix, force=False):
                 pass
         complete = (
             output.is_file() and vision.is_file() and
-            vocabulary.is_file() and controls.is_file() and
+            vocabulary.is_file() and controls.is_file() and tokenizer.is_file() and
             weight_recorded and vision_recorded and vocabulary_recorded)
         make_weights = force or not output.is_file() or not weight_recorded
         make_vision = force or not vision.is_file() or not vision_recorded
         make_vocabulary = (
             force or not vocabulary.is_file() or not controls.is_file() or
+            not tokenizer.is_file() or
             not vocabulary_recorded)
         needed = 0
         if not complete or force:
@@ -905,6 +913,7 @@ def preflight(model, precisions, prefix, force=False):
                 work.extend((
                     (vocabulary, spec["sizes"]["vocabulary"]),
                     (controls, spec["sizes"]["controls"]),
+                    (tokenizer, spec["sizes"]["tokenizer"]),
                 ))
             for path, size in work:
                 needed += size
@@ -1016,6 +1025,7 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
     vision = family / spec["vision_file"]
     model_dir = prefix / "models" / name
     controls = model_dir / spec["controls_file"]
+    tokenizer = model_dir / spec["tokenizer_file"]
     manifest = model_dir / "aot-manifest.json"
     old_manifest = {}
     if manifest.is_file():
@@ -1033,11 +1043,13 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
          old_manifest.get("vision_sha256") == spec["vision_aot_sha256"]))
     vocabulary_recorded = (
         pinned_manifest and old_manifest.get("vocab_sha256") and
-        old_manifest.get("controls_sha256"))
+        old_manifest.get("controls_sha256") and
+        old_manifest.get("tokenizer_sha256") == spec["tokenizer_sha256"])
     make_weights = (force or not output.is_file() or not weight_recorded)
     make_vision = force or not vision.is_file() or not vision_recorded
     make_vocabulary = (
         force or not vocabulary.is_file() or not controls.is_file() or
+        not tokenizer.is_file() or
         not vocabulary_recorded)
     if not force and not make_weights and not make_vision and not make_vocabulary:
         _phase("finish", "%s is already installed" % name)
@@ -1114,9 +1126,12 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
         if (vocabulary_result.vocab_size != spec["sizes"]["vocabulary"] or
                 vocabulary_result.vocab_sha256 != spec["vocabulary_sha256"] or
                 vocabulary_result.controls_size != spec["sizes"]["controls"] or
-                vocabulary_result.controls_sha256 != spec["controls_sha256"]):
+                vocabulary_result.controls_sha256 != spec["controls_sha256"] or
+                vocabulary_result.tokenizer_size != spec["sizes"]["tokenizer"] or
+                vocabulary_result.tokenizer_sha256 != spec["tokenizer_sha256"]):
             raise ValueError("Muse tokenizer AOT artifacts changed from the pinned conversion")
         _atomic_text(vocabulary_result.control_source, controls)
+        _atomic_text(vocabulary_result.tokenizer_source, tokenizer)
 
     aot_sha256 = (weight_result.sha256 if weight_result else old_manifest.get("aot_sha256"))
     vision_sha256 = (
@@ -1126,8 +1141,10 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
         vocabulary_result.vocab_sha256 if vocabulary_result else old_manifest.get("vocab_sha256"))
     controls_sha256 = (
         vocabulary_result.controls_sha256 if vocabulary_result else old_manifest.get("controls_sha256"))
+    tokenizer_sha256 = (
+        vocabulary_result.tokenizer_sha256 if vocabulary_result else old_manifest.get("tokenizer_sha256"))
     if (not aot_sha256 or not vision_sha256 or
-            not vocab_sha256 or not controls_sha256):
+            not vocab_sha256 or not controls_sha256 or not tokenizer_sha256):
         raise ValueError("existing Muse manifest lacks required AOT checksums")
     installed = {
         "q4_k": {"path": str(output.relative_to(prefix)), "bytes": output.stat().st_size,
@@ -1147,6 +1164,11 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
             "bytes": controls.stat().st_size,
             "sha256": controls_sha256,
         },
+        "tokenizer": {
+            "path": str(tokenizer.relative_to(prefix)),
+            "bytes": tokenizer.stat().st_size,
+            "sha256": tokenizer_sha256,
+        },
     }
     _atomic_json({
         "repo_id": spec["repo_id"], "revision": spec["revision"],
@@ -1162,6 +1184,7 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
         "vision_bytes": vision.stat().st_size,
         "vocab_sha256": vocab_sha256, "vocab_bytes": vocabulary.stat().st_size,
         "controls_sha256": controls_sha256, "controls_bytes": controls.stat().st_size,
+        "tokenizer_sha256": tokenizer_sha256, "tokenizer_json_bytes": tokenizer.stat().st_size,
         "tokenizer": {
             "vocab_size": 202048, "ordinary_tokens": 200000, "control_tokens": 2048,
             "bos_token_id": 200000, "eos_token_id": 200001,

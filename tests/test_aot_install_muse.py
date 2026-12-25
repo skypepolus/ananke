@@ -49,14 +49,17 @@ class MuseInstallerTests(unittest.TestCase):
             "mmproj_bytes": len(b"VISION SOURCE"),
             "download_bytes": len(self.payload) + len(b"VISION SOURCE"),
             "sizes": {
-                "q4_k": 7, "vocabulary": 5, "controls": 3, "vision": 6},
+                "q4_k": 7, "vocabulary": 5, "controls": 3,
+                "tokenizer": 8, "vision": 6},
             "family": "tiny-muse",
             "weights_file": "muse_glimmer_weights_aot.bin",
             "vocabulary_file": "muse_vocab_aot.bin",
             "controls_file": "muse_tokens.c",
+            "tokenizer_file": "tokenizer.json",
             "vision_file": "muse_glimmer_vision_aot.bin",
             "vocabulary_sha256": hashlib.sha256(b"VOCAB").hexdigest(),
             "controls_sha256": hashlib.sha256(b"SRC").hexdigest(),
+            "tokenizer_sha256": hashlib.sha256(b'{"ok":1}').hexdigest(),
             "runtime_files": (),
         }
         self.files = {
@@ -98,7 +101,10 @@ class MuseInstallerTests(unittest.TestCase):
                     controls_sha256=hashlib.sha256(b"SRC").hexdigest(),
                     vocab_count=2,
                     control_count=1,
-                    control_source="SRC")
+                    control_source="SRC",
+                    tokenizer_size=8,
+                    tokenizer_sha256=hashlib.sha256(b'{"ok":1}').hexdigest(),
+                    tokenizer_source='{"ok":1}')
 
         class VisionConverter:
             @staticmethod
@@ -146,6 +152,7 @@ class MuseInstallerTests(unittest.TestCase):
             (output.parent.parent / "muse_glimmer_vision_aot.bin").read_bytes(),
             b"VISION")
         self.assertEqual((self.prefix / "models/tiny-muse/muse_tokens.c").read_text(), "SRC")
+        self.assertEqual((self.prefix / "models/tiny-muse/tokenizer.json").read_text(), '{"ok":1}')
         self.assertTrue(INSTALLER.HubShardProvider.called)
         manifest = json.loads(
             (self.prefix / "models/tiny-muse/aot-manifest.json").read_text())
@@ -156,6 +163,9 @@ class MuseInstallerTests(unittest.TestCase):
         self.assertEqual(manifest["tokenizer"]["vocab_size"], 202048)
         self.assertEqual(manifest["tokenizer"]["control_tokens"], 2048)
         self.assertEqual(manifest["source_sha256"], self.spec["file_sha256"])
+        self.assertEqual(
+            sorted(manifest["installed"]),
+            ["controls", "q4_k", "tokenizer", "vision", "vocabulary"])
         self.assertEqual(
             manifest["vision_source_sha256"], self.spec["mmproj_sha256"])
         self.assertEqual(manifest["aot_sha256"],
@@ -185,6 +195,8 @@ class MuseInstallerTests(unittest.TestCase):
         self.assertEqual(spec["sizes"]["controls"], VOCAB.OFFICIAL_CONTROLS_SIZE)
         self.assertEqual(spec["vocabulary_sha256"], VOCAB.OFFICIAL_VOCAB_SHA256)
         self.assertEqual(spec["controls_sha256"], VOCAB.OFFICIAL_CONTROLS_SHA256)
+        self.assertEqual(spec["sizes"]["tokenizer"], VOCAB.OFFICIAL_TOKENIZER_SIZE)
+        self.assertEqual(spec["tokenizer_sha256"], VOCAB.OFFICIAL_TOKENIZER_SHA256)
 
     def test_installed_weights_are_kept_without_a_new_hub_request(self):
         self.install()
@@ -211,7 +223,7 @@ class MuseInstallerTests(unittest.TestCase):
             "tiny-muse", ["q4_k"], self.prefix, force=False)
         self.assertEqual(
             check["disk"]["needed"],
-            6 + 5 + 3 + INSTALLER.DISK_MARGIN)
+            6 + 5 + 3 + 8 + INSTALLER.DISK_MARGIN)
         self.install()
         self.assertEqual(output.stat().st_mtime_ns, stamp)
         paths = [str(call.args[0]) for call in INSTALLER._converter.call_args_list]
@@ -271,12 +283,12 @@ class MuseInstallerTests(unittest.TestCase):
             "tiny-muse", ["q4_k"], self.prefix, force=True)
         self.assertEqual(
             result["disk"]["needed"],
-            7 + 6 + 5 + 3 + 7 + INSTALLER.DISK_MARGIN)
+            7 + 6 + 5 + 3 + 8 + 7 + INSTALLER.DISK_MARGIN)
         result = INSTALLER.preflight(
             "tiny-muse", ["q4_k"], self.prefix, force=False)
         self.assertEqual(
             result["disk"]["needed"],
-            7 + 6 + 5 + 3 + 7 + INSTALLER.DISK_MARGIN,
+            7 + 6 + 5 + 3 + 8 + 7 + INSTALLER.DISK_MARGIN,
             "an output without its manifest is still being rebuilt")
 
 

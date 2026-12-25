@@ -355,11 +355,22 @@ class CommandTest(unittest.TestCase):
         (family / spec["vocabulary_file"]).write_bytes(b"vocab")
         (family / spec["vision_file"]).write_bytes(b"vision")
         (model / spec["controls_file"]).write_bytes(b"controls")
-        for digest, installed in (("0" * 64, []), (spec["vision_aot_sha256"], ["q4_k"])):
-            with self.subTest(digest=digest):
+        (model / spec["tokenizer_file"]).write_bytes(b'{"tiny":true}')
+        cases = (
+            ("0" * 64, spec["tokenizer_sha256"], [],
+             spec["sizes"]["vision"] + len(b"vision")),
+            (spec["vision_aot_sha256"], spec["tokenizer_sha256"], ["q4_k"], 0),
+            (spec["vision_aot_sha256"], "0" * 64, [],
+             spec["sizes"]["vocabulary"] + spec["sizes"]["controls"] +
+             spec["sizes"]["tokenizer"] + len(b"vocab") +
+             len(b"controls") + len(b'{"tiny":true}')),
+        )
+        for digest, tokenizer_digest, installed, outputs in cases:
+            with self.subTest(digest=digest, tokenizer=tokenizer_digest):
                 (model / "aot-manifest.json").write_text(json.dumps({
                     "repo_id": spec["repo_id"], "revision": spec["revision"],
                     "aot_sha256": "text", "vocab_sha256": "vocab", "controls_sha256": "controls",
+                    "tokenizer_sha256": tokenizer_digest,
                     "vision_sha256": digest,
                 }))
                 catalog = json.loads(subprocess.check_output(
@@ -368,7 +379,7 @@ class CommandTest(unittest.TestCase):
                 self.assertEqual(install.find(moirae, name)["installed"], installed)
                 native = json.loads(subprocess.check_output(
                     [admin, "preflight", "default", name, "--precision", "q4_k", "--json"], env=env))
-                needed = 0 if installed else spec["sizes"]["vision"] + len(b"vision") + installer.DISK_MARGIN
+                needed = outputs + (installer.DISK_MARGIN if outputs else 0)
                 self.assertEqual(native["disk"]["needed"], needed)
                 self.assertEqual(install.preflight(moirae, name, ["q4_k"])["disk"]["needed"], needed)
 
@@ -396,8 +407,10 @@ class CommandTest(unittest.TestCase):
             controls.mkdir(parents=True)
             (controls / "muse_tokens.c").write_text("tokens")
             spec = install.installer_module().MUSE_MODELS["muse-glimmer-1.5-30b"]
+            (controls / spec["tokenizer_file"]).write_text("{}")
             (controls / "aot-manifest.json").write_text(json.dumps({
-                "vision_sha256": spec["vision_aot_sha256"]}))
+                "vision_sha256": spec["vision_aot_sha256"],
+                "tokenizer_sha256": spec["tokenizer_sha256"]}))
             found = {item["name"]: item for item in install.catalog(root)}
         self.assertEqual(found["mamba-codestral-7b"]["installed"], ["fp16", "q8_0"])
         self.assertEqual(found["qwen3.5-27b"]["installed"], ["q4_k_m"])

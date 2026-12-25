@@ -9,6 +9,7 @@ decoding and protocol framing.
 
 import argparse
 import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -38,6 +39,10 @@ OFFICIAL_CONTROLS_SIZE = 122614
 OFFICIAL_CONTROLS_SHA256 = (
     "3db8b81e9a0a00e338a4f7b2c19456f73f6fad1465cd15274594bd4f70ae2bfc"
 )
+OFFICIAL_TOKENIZER_SIZE = 10560633
+OFFICIAL_TOKENIZER_SHA256 = (
+    "9911769d730b83c742651fde7c96f0e728f07cf464ba3325277594b6f2ecca71"
+)
 GENERATOR = "tools/muse_export/convert_gguf_vocab.py"
 CONTROL_HEADER = "muse_tokens.h"
 
@@ -60,6 +65,9 @@ class VocabConversion:
     vocab_count: int
     control_count: int
     control_source: str = field(repr=False)
+    tokenizer_sha256: str
+    tokenizer_size: int
+    tokenizer_source: str = field(repr=False)
 
 
 def _required(gguf, key):
@@ -178,6 +186,9 @@ def convert(source_name, output, provider=None, controls_output=None,
         source.close()
     validate_muse(gguf)
     tokenizer = tokenizer_definition(gguf)
+    tokenizer_bytes = json.dumps(
+        tokenizer, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    tokenizer_sha256 = hashlib.sha256(tokenizer_bytes).hexdigest()
     vocab, controls = compile_vocabulary(tokenizer)
     source_controls = render_control_tokens_source(
         controls, GENERATOR, CONTROL_HEADER)
@@ -190,6 +201,10 @@ def convert(source_name, output, provider=None, controls_output=None,
              len(controls_bytes) != OFFICIAL_CONTROLS_SIZE or
              controls_sha256 != OFFICIAL_CONTROLS_SHA256)):
         raise ValueError("Muse tokenizer AOT artifacts changed from the pinned conversion")
+    if (source_size == OFFICIAL_GGUF_SIZE and
+            (len(tokenizer_bytes) != OFFICIAL_TOKENIZER_SIZE or
+             tokenizer_sha256 != OFFICIAL_TOKENIZER_SHA256)):
+        raise ValueError("Muse tokenizer JSON changed from the pinned conversion")
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("wb") as destination:
@@ -211,6 +226,9 @@ def convert(source_name, output, provider=None, controls_output=None,
         len(tokenizer["model"]["vocab"]),
         len(controls),
         source_controls,
+        tokenizer_sha256,
+        len(tokenizer_bytes),
+        tokenizer_bytes.decode("utf-8"),
     )
 
 
@@ -219,10 +237,12 @@ def main():
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--controls-output", type=Path)
+    parser.add_argument("--tokenizer-output", type=Path)
     arguments = parser.parse_args()
     output = arguments.output
     output.parent.mkdir(parents=True, exist_ok=True)
     controls_path = arguments.controls_output
+    tokenizer_path = arguments.tokenizer_output
     temporary_controls = None
     if controls_path is not None:
         controls_path.parent.mkdir(parents=True, exist_ok=True)
@@ -230,6 +250,13 @@ def main():
             prefix=".%s-" % controls_path.name, dir=controls_path.parent)
         os.close(handle)
         temporary_controls = Path(temporary_controls)
+    temporary_tokenizer = None
+    if tokenizer_path is not None:
+        tokenizer_path.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary_tokenizer = tempfile.mkstemp(
+            prefix=".%s-" % tokenizer_path.name, dir=tokenizer_path.parent)
+        os.close(handle)
+        temporary_tokenizer = Path(temporary_tokenizer)
     handle, temporary = tempfile.mkstemp(
         prefix=".%s-" % output.name, dir=output.parent)
     os.close(handle)
@@ -241,6 +268,9 @@ def main():
             os.replace(temporary, output)
             if controls_path is not None:
                 os.replace(temporary_controls, controls_path)
+            if tokenizer_path is not None:
+                temporary_tokenizer.write_text(result.tokenizer_source, encoding="utf-8")
+                os.replace(temporary_tokenizer, tokenizer_path)
         except (OSError, ValueError) as error:
             raise SystemExit("Conversion failed: %s" % error) from error
     finally:
@@ -248,6 +278,8 @@ def main():
             temporary.unlink()
         if temporary_controls is not None and temporary_controls.exists():
             temporary_controls.unlink()
+        if temporary_tokenizer is not None and temporary_tokenizer.exists():
+            temporary_tokenizer.unlink()
     print("Export completed: %s (%d text tokens, %d controls, sha256 %s)" %
           (output, result.vocab_count, result.control_count, result.vocab_sha256))
 

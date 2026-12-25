@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import json
 import types
 import tempfile
 import unittest
@@ -70,6 +71,9 @@ class MuseVocabConverterTests(unittest.TestCase):
         fake = types.SimpleNamespace(metadata=metadata())
         vocabulary = b"AOTV"
         controls = {"<|control|>": 200000}
+        tokenizer_bytes = json.dumps(
+            CONVERT.tokenizer_definition(fake),
+            ensure_ascii=False, separators=(",", ":")).encode()
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.object(CONVERT, "_source", return_value=(source, 1234)), \
                 mock.patch.object(CONVERT, "GGUF", return_value=fake) as reader, \
@@ -81,6 +85,11 @@ class MuseVocabConverterTests(unittest.TestCase):
                 mock.patch.object(CONVERT, "OFFICIAL_CONTROLS_SIZE", 6), \
                 mock.patch.object(CONVERT, "OFFICIAL_CONTROLS_SHA256",
                                   hashlib.sha256(b"SOURCE").hexdigest()), \
+                mock.patch.object(
+                    CONVERT, "OFFICIAL_TOKENIZER_SIZE", len(tokenizer_bytes)), \
+                mock.patch.object(
+                    CONVERT, "OFFICIAL_TOKENIZER_SHA256",
+                    hashlib.sha256(tokenizer_bytes).hexdigest()), \
                 mock.patch.object(CONVERT.unicodedata, "unidata_version",
                                   "13.0.0"), \
                 mock.patch.object(CONVERT, "compile_vocabulary",
@@ -100,12 +109,15 @@ class MuseVocabConverterTests(unittest.TestCase):
             self.assertEqual(result.vocab_sha256, hashlib.sha256(vocabulary).hexdigest())
             self.assertEqual(result.controls_sha256, hashlib.sha256(b"SOURCE").hexdigest())
             self.assertEqual((result.vocab_count, result.control_count), (200000, 1))
+            self.assertEqual(json.loads(result.tokenizer_source)["model"]["vocab"]["ordinary-0"], 0)
 
     def test_official_tokenizer_artifacts_are_pinned(self):
         self.assertEqual(CONVERT.OFFICIAL_VOCAB_SIZE, 27656192)
         self.assertRegex(CONVERT.OFFICIAL_VOCAB_SHA256, r"^[0-9a-f]{64}$")
         self.assertEqual(CONVERT.OFFICIAL_CONTROLS_SIZE, 122614)
         self.assertRegex(CONVERT.OFFICIAL_CONTROLS_SHA256, r"^[0-9a-f]{64}$")
+        self.assertEqual(CONVERT.OFFICIAL_TOKENIZER_SIZE, 10560633)
+        self.assertRegex(CONVERT.OFFICIAL_TOKENIZER_SHA256, r"^[0-9a-f]{64}$")
 
     def test_refuses_a_different_unicode_database_before_reading_gguf(self):
         with mock.patch.object(CONVERT.unicodedata, "unidata_version", "15.1.0"), \

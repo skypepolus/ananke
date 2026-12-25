@@ -45,12 +45,16 @@ def _license_url(installer, license_id):
     return installer.LICENSE_URLS.get(license_id) or ""
 
 
-def _muse_vision_current(manifest, spec):
+def _muse_manifest_current(manifest, spec):
     try:
         record = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return isinstance(record, dict) and record.get("vision_sha256") == spec["vision_aot_sha256"]
+    return (
+        isinstance(record, dict) and
+        record.get("vision_sha256") == spec["vision_aot_sha256"] and
+        record.get("tokenizer_sha256") == spec["tokenizer_sha256"]
+    )
 
 
 def catalog(moirae_root, moirai_root=None):
@@ -89,9 +93,10 @@ def catalog(moirae_root, moirai_root=None):
                     family / spec["vision_file"],
                     family / spec["vocabulary_file"],
                     root / "models" / name / spec["controls_file"],
+                    root / "models" / name / spec["tokenizer_file"],
                     manifest,
                 )
-                if all(path.is_file() for path in assets) and _muse_vision_current(manifest, spec):
+                if all(path.is_file() for path in assets) and _muse_manifest_current(manifest, spec):
                     entry["installed"] = ["q4_k"]
                 entry["text_assets_only"] = False
             else:

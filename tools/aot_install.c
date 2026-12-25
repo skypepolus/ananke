@@ -58,6 +58,8 @@ static const char MUSE_VOCAB[] =
     "muse_vocab_aot.bin";
 static const char MUSE_CONTROLS[] =
     "muse_tokens.c";
+static const char MUSE_TOKENIZER[] =
+    "tokenizer.json";
 static const char MUSE_TEXT_SHA256[] =
     "5e2c43858387ff3c38948d546180f3cbfba63fb56e4e7d33e9fe55caac1c9340";
 static const char MUSE_VOCAB_SHA256[] =
@@ -155,6 +157,7 @@ typedef struct {
     char vision[MAX_PATH];
     char vocabulary[MAX_PATH];
     char controls[MAX_PATH];
+    char tokenizer[MAX_PATH];
     char manifest[MAX_PATH];
     int force;
     int make_weights;
@@ -170,7 +173,7 @@ static int atomic_muse_weights(
     char *error, size_t error_size);
 static int atomic_muse_vocabulary(
     const char *input, uint64_t input_size,
-    const char *vocabulary, const char *controls,
+    const char *vocabulary, const char *controls, const char *tokenizer,
     const Qwen35Source *source, char *error, size_t error_size);
 static int invalidate_manifest(
     const char *prefix, const char *model,
@@ -911,6 +914,8 @@ static int muse_manifest_complete(const MuseWork *work) {
         manifest, "vocab_sha256") : NULL;
     const JVal *controls = manifest ? json_get(
         manifest, "controls_sha256") : NULL;
+    const JVal *tokenizer = manifest ? json_get(
+        manifest, "tokenizer_sha256") : NULL;
     int complete =
         manifest &&
         manifest_matches(manifest, MUSE_REPOSITORY, MUSE_REVISION) &&
@@ -922,6 +927,8 @@ static int muse_manifest_complete(const MuseWork *work) {
         !strcmp(vocab->str, MUSE_VOCAB_SHA256) &&
         controls && controls->type == J_STR &&
         !strcmp(controls->str, MUSE_CONTROLS_SHA256) &&
+        tokenizer && tokenizer->type == J_STR &&
+        !strcmp(tokenizer->str, MUSE_TOKENIZER_SHA256) &&
         exact_file(
             work->weights, MUSE_TEXT_SHA256, 0, 1) &&
         exact_file(
@@ -929,7 +936,9 @@ static int muse_manifest_complete(const MuseWork *work) {
         exact_file(
             work->vocabulary, MUSE_VOCAB_SHA256, 1, 0) &&
         exact_file(
-            work->controls, MUSE_CONTROLS_SHA256, 0, 0);
+            work->controls, MUSE_CONTROLS_SHA256, 0, 0) &&
+        exact_file(
+            work->tokenizer, MUSE_TOKENIZER_SHA256, 0, 0);
     json_free(manifest);
     return complete;
 }
@@ -963,6 +972,10 @@ static int muse_work_init(
             "%s/models/%s/%s", prefix, MUSE_MODEL,
             MUSE_CONTROLS) >= (int)sizeof work->controls ||
         snprintf(
+            work->tokenizer, sizeof work->tokenizer,
+            "%s/models/%s/%s", prefix, MUSE_MODEL,
+            MUSE_TOKENIZER) >= (int)sizeof work->tokenizer ||
+        snprintf(
             work->manifest, sizeof work->manifest,
             "%s/models/%s/aot-manifest.json", prefix,
             MUSE_MODEL) >= (int)sizeof work->manifest)
@@ -984,7 +997,9 @@ static int muse_work_init(
         !exact_file(
             work->vocabulary, MUSE_VOCAB_SHA256, 1, 0) ||
         !exact_file(
-            work->controls, MUSE_CONTROLS_SHA256, 0, 0);
+            work->controls, MUSE_CONTROLS_SHA256, 0, 0) ||
+        !exact_file(
+            work->tokenizer, MUSE_TOKENIZER_SHA256, 0, 0);
     return 0;
 }
 
@@ -997,7 +1012,8 @@ static int muse_disk_preflight(
         needed += MUSE_OFFICIAL_VISION_AOT_SIZE;
     if (work->make_vocabulary)
         needed += MUSE_OFFICIAL_VOCAB_SIZE +
-            MUSE_OFFICIAL_CONTROLS_SIZE;
+            MUSE_OFFICIAL_CONTROLS_SIZE +
+            MUSE_OFFICIAL_TOKENIZER_SIZE;
     if (needed) needed += DISK_MARGIN;
     if (needed > available)
         return snprintf(
@@ -1099,6 +1115,13 @@ static int write_muse_manifest(
     failed |= fprintf(
         file,
         "  \"controls_bytes\":%" PRIu64 ",\n"
+        "  \"tokenizer_sha256\":\"%s\",\n",
+        (uint64_t)information.st_size,
+        MUSE_TOKENIZER_SHA256) < 0;
+    failed |= stat(work->tokenizer, &information);
+    failed |= fprintf(
+        file,
+        "  \"tokenizer_json_bytes\":%" PRIu64 ",\n"
         "  \"tokenizer\":{\"vocab_size\":202048,"
         "\"ordinary_tokens\":200000,\"control_tokens\":2048,"
         "\"bos_token_id\":200000,\"eos_token_id\":200001,"
@@ -1111,9 +1134,13 @@ static int write_muse_manifest(
     struct stat weights_info = {0};
     struct stat vision_info = {0};
     struct stat vocabulary_info = {0};
+    struct stat controls_info = {0};
+    struct stat tokenizer_info = {0};
     failed |= stat(work->weights, &weights_info);
     failed |= stat(work->vision, &vision_info);
     failed |= stat(work->vocabulary, &vocabulary_info);
+    failed |= stat(work->controls, &controls_info);
+    failed |= stat(work->tokenizer, &tokenizer_info);
     failed |= fprintf(
         file,
         "%" PRIu64 ",\"sha256\":\"%s\"},\n"
@@ -1129,11 +1156,16 @@ static int write_muse_manifest(
     failed |= fprintf(
         file,
         "    \"controls\":{\"path\":\"models/%s/%s\","
+        "\"bytes\":%" PRIu64 ",\"sha256\":\"%s\"},\n"
+        "    \"tokenizer\":{\"path\":\"models/%s/%s\","
         "\"bytes\":%" PRIu64 ",\"sha256\":\"%s\"}\n"
         "  }\n}\n",
         MUSE_MODEL, MUSE_CONTROLS,
-        (uint64_t)information.st_size,
-        MUSE_CONTROLS_SHA256) < 0;
+        (uint64_t)controls_info.st_size,
+        MUSE_CONTROLS_SHA256,
+        MUSE_MODEL, MUSE_TOKENIZER,
+        (uint64_t)tokenizer_info.st_size,
+        MUSE_TOKENIZER_SHA256) < 0;
     if (failed || fflush(file) || fsync(fileno(file))) {
         fclose(file);
         unlink(temporary);
@@ -1232,7 +1264,7 @@ static int install_muse(
             "Streaming Muse Glimmer 1.5 tokenizer and detokenizer");
         if (atomic_muse_vocabulary(
                 MUSE_GGUF, MUSE_GGUF_BYTES,
-                work->vocabulary, work->controls,
+                work->vocabulary, work->controls, work->tokenizer,
                 &source, error, error_size))
             goto done;
     }
@@ -1376,47 +1408,61 @@ static int atomic_muse_weights(
 
 static int atomic_muse_vocabulary(
     const char *input, uint64_t input_size,
-    const char *vocabulary, const char *controls,
+    const char *vocabulary, const char *controls, const char *tokenizer,
     const Qwen35Source *source, char *error, size_t error_size) {
     char vocabulary_parent[MAX_PATH], controls_parent[MAX_PATH];
-    char vocabulary_tmp[MAX_PATH], controls_tmp[MAX_PATH];
+    char tokenizer_parent[MAX_PATH];
+    char vocabulary_tmp[MAX_PATH], controls_tmp[MAX_PATH], tokenizer_tmp[MAX_PATH];
     if (parent_directory(
             vocabulary, vocabulary_parent,
             sizeof vocabulary_parent) ||
         parent_directory(
             controls, controls_parent,
             sizeof controls_parent) ||
+        parent_directory(
+            tokenizer, tokenizer_parent,
+            sizeof tokenizer_parent) ||
         make_directory(vocabulary_parent, 0755) ||
         make_directory(controls_parent, 0755) ||
+        make_directory(tokenizer_parent, 0755) ||
         snprintf(
             vocabulary_tmp, sizeof vocabulary_tmp,
             "%s.tmp", vocabulary) >= (int)sizeof vocabulary_tmp ||
         snprintf(
             controls_tmp, sizeof controls_tmp,
-            "%s.tmp", controls) >= (int)sizeof controls_tmp)
+            "%s.tmp", controls) >= (int)sizeof controls_tmp ||
+        snprintf(
+            tokenizer_tmp, sizeof tokenizer_tmp,
+            "%s.tmp", tokenizer) >= (int)sizeof tokenizer_tmp)
         return -1;
     unlink(vocabulary_tmp);
     unlink(controls_tmp);
+    unlink(tokenizer_tmp);
     if (muse_convert_vocabulary(
-            input, input_size, vocabulary_tmp, controls_tmp,
+            input, input_size, vocabulary_tmp, controls_tmp, tokenizer_tmp,
             source, 1, error, error_size)) {
         unlink(vocabulary_tmp);
         unlink(controls_tmp);
+        unlink(tokenizer_tmp);
         return -1;
     }
     if (!qwen_asset_valid(vocabulary_tmp, 1) ||
-        !regular_file(controls_tmp)) {
+        !regular_file(controls_tmp) ||
+        !regular_file(tokenizer_tmp)) {
         unlink(vocabulary_tmp);
         unlink(controls_tmp);
+        unlink(tokenizer_tmp);
         return snprintf(
             error, error_size,
             "invalid converted Muse vocabulary output"), -1;
     }
     if (cancelled || chmod(vocabulary_tmp, 0644) ||
         chmod(controls_tmp, 0644) ||
+        chmod(tokenizer_tmp, 0644) ||
         rename(vocabulary_tmp, vocabulary)) {
         unlink(vocabulary_tmp);
         unlink(controls_tmp);
+        unlink(tokenizer_tmp);
         return snprintf(
             error, error_size, "%s",
             cancelled
@@ -1425,9 +1471,16 @@ static int atomic_muse_vocabulary(
     }
     if (cancelled || rename(controls_tmp, controls)) {
         unlink(controls_tmp);
+        unlink(tokenizer_tmp);
         return snprintf(
             error, error_size,
             "cannot publish Muse controls"), -1;
+    }
+    if (cancelled || rename(tokenizer_tmp, tokenizer)) {
+        unlink(tokenizer_tmp);
+        return snprintf(
+            error, error_size,
+            "cannot publish Muse tokenizer"), -1;
     }
     return 0;
 }

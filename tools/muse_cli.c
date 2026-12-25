@@ -16,7 +16,7 @@ static void usage(void) {
         stderr,
         "usage: ananke-muse text INPUT.gguf OUTPUT.aot [--skip-validation]\n"
         "       ananke-muse vision INPUT.gguf OUTPUT.aot [--skip-validation]\n"
-        "       ananke-muse vocabulary INPUT.gguf VOCAB.aot CONTROLS.c "
+        "       ananke-muse vocabulary INPUT.gguf VOCAB.aot CONTROLS.c [TOKENIZER.json] "
         "[--skip-validation]\n");
 }
 
@@ -39,7 +39,11 @@ int main(int argc, char **argv) {
             progress, NULL, error, sizeof error);
     } else if (argc == 5 && !strcmp(argv[1], "vocabulary")) {
         result = muse_convert_vocabulary(
-            argv[2], 0, argv[3], argv[4], NULL, strict,
+            argv[2], 0, argv[3], argv[4], NULL, NULL, strict,
+            error, sizeof error);
+    } else if (argc == 6 && !strcmp(argv[1], "vocabulary")) {
+        result = muse_convert_vocabulary(
+            argv[2], 0, argv[3], argv[4], argv[5], NULL, strict,
             error, sizeof error);
     } else {
         usage();

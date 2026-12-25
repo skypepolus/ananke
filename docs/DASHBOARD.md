@@ -254,6 +254,16 @@ memory freed between every batch of calls. A reply may contain several calls; th
 batch and cause one stop. The option does not apply to gateway-owned MCP calls and does not
 change a running gateway until it is restarted.
 
+**Stopping upon every turn.** The independent `[memory] stop_on_every_turn` option
+(window: **Stop a model upon every turn**; terminal: `Y` toggles it; command line:
+`stop-on-every-turn NAME on|off`; **default off**) is written as
+`pressure_suspend.client_tool_stop_on_every_turn` for every Qwen model. The gateway
+delivers the complete reply, then cleanly stops the engine after every completed
+managed turn, whether or not it called a tool, regardless of memory pressure. The
+next message resumes the same engine session from its checkpoint. It does not
+apply to gateway-owned MCP calls and does not change a running gateway until it is
+restarted.
+
 **Disk quota.** An installation keeps conversations (`moirai/session`), engine sessions with their KV caches and checkpoints
 (`moirae/session`, a 256K Qwen conversation holds up to 16 GiB of KV cache) and the archives below. The setting
 `[disk] quota_gib` (window: Gateway box, with **Collect now**; terminal: `b` asks for GiB, `off`, or nothing to show the

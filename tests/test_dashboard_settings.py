@@ -176,6 +176,34 @@ class SettingsTest(HomeCase):
         self.assertFalse(settings.set_stop_on_tool_call("default", False))
         self.assertFalse(settings.load("default")["memory"]["stop_on_tool_call"])
 
+    def test_stop_on_every_turn_is_saved_and_applies_with_other_pressure_settings(self):
+        self.assertFalse(settings.load("default")["memory"]["stop_on_every_turn"])
+        for bad in (None, 0, 1, "on"):
+            with self.assertRaises(settings.SettingsError):
+                settings.set_stop_on_every_turn("default", bad)
+        settings.set_idle_suspend("default", 120)
+        settings.set_stop_on_tool_call("default", True)
+        self.assertTrue(settings.set_stop_on_every_turn("default", True))
+        config = {"models": {
+            "qwen": {"chat_template": "qwen3.8-27b"},
+            "other": {"chat_template": "granite-4.0-h-small"},
+        }}
+        applied = settings.apply_to_config("default", config)
+        self.assertEqual(applied["models"]["qwen"]["pressure_suspend"], {
+            "client_tool_idle_seconds": 120, "client_tool_stop_on_call": True,
+            "client_tool_stop_on_every_turn": True})
+        self.assertNotIn("pressure_suspend", applied["models"]["other"])
+        settings.set_idle_suspend("default", 0)
+        settings.set_stop_on_tool_call("default", False)
+        applied = settings.apply_to_config("default", {"models": {
+            "qwen": {"chat_template": "qwen3.8-27b"}}})
+        self.assertEqual(applied["models"]["qwen"]["pressure_suspend"],
+                         {"client_tool_stop_on_every_turn": True})
+        self.assertTrue(settings.load("default")["memory"]["stop_on_every_turn"],
+                        "turning the other options off preserves the independent option")
+        self.assertFalse(settings.set_stop_on_every_turn("default", False))
+        self.assertFalse(settings.load("default")["memory"]["stop_on_every_turn"])
+
     def test_environment_follows_what_was_saved(self):
         moirae, moirai = Path("/m1"), Path("/m2")
         catalog = settings.environment("default", moirae, moirai).pop("ANANKE_CHAT_TEMPLATES")    # where a checkout keeps it
@@ -483,6 +511,16 @@ class CliSettingsTest(HomeCase):
         self.assertTrue(api.settings_view("box", self.root)["stop_on_tool_call"])
         self.assertTrue(settings.summary("box")["stop_on_tool_call"])
         self.assertIn("off", self.run_cli("stop-on-tool-call", "box", "off")[1][0])
+
+    def test_stop_on_every_turn_command_and_view(self):
+        moirae, moirai = make_installation(self.root / "box")
+        registry.attach(self.root / "box", "box")
+        code, out, _ = self.run_cli("stop-on-every-turn", "box", "on")
+        self.assertEqual(code, 0)
+        self.assertIn("on", out[0])
+        self.assertTrue(api.settings_view("box", self.root)["stop_on_every_turn"])
+        self.assertTrue(settings.summary("box")["stop_on_every_turn"])
+        self.assertIn("off", self.run_cli("stop-on-every-turn", "box", "off")[1][0])
 
     def test_allocator_command_and_view(self):
         moirae, moirai = make_installation(self.root / "box")

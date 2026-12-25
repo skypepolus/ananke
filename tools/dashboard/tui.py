@@ -7,7 +7,7 @@ into a sandbox, a attach a sandbox, d detach, f forget, o export the selected in
 settings, l import an export into a new sandbox, p edit the default system prompt, m turn a built-in MCP server
 on or off, x show how to run a gateway by hand, u start a gateway for the selected installation (detached; it keeps running
 when the dashboard quits) and h stop it, s conversations (e edits the system prompt of one that no
-gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of the OpenAI proxy that u starts beside the gateway (8888 unless set; off for none; h stops both), A switch the gateway allocator between system and Proteus, z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s), Z toggle stopping the model after every client tool-call reply,
+gateway has open), v the questions a client asks the gateway whether its tool calls may run (y approves, n denies, s approves and stops the model meanwhile), w set the port of the OpenAI proxy that u starts beside the gateway (8888 unless set; off for none; h stops both), A switch the gateway allocator between system and Proteus, z cycle the idle suspend of a model that waits for its client's tool results (off, 60, 120, 300, 600 s), Z toggle stopping the model after every client tool-call reply, Y toggle stopping the model after every turn,
 t show or hide the realtime reasoning and tool calls of the selected installation's gateway (followed through its native
 socket), n the models that can be installed (i installs one after
 you accept its license, k cancels), q quit.
@@ -314,10 +314,11 @@ def _settings_line(entry):
         else "not chosen (the configuration file decides)"
     idle = info.get("idle_suspend_seconds") or 0
     quota = info.get("disk_quota_gib") or 0
-    return "   system prompt: %s    built-in MCP: %s    live activity: %s    allocator: %s    idle suspend: %s    tool-call stop: %s    disk quota: %s    proxy: %s" % (
+    return "   system prompt: %s    built-in MCP: %s    live activity: %s    allocator: %s    idle suspend: %s    tool-call stop: %s    every-turn stop: %s    disk quota: %s    proxy: %s" % (
         "set" if info.get("prompt") else "none", chosen, "shown" if info.get("tool_calls") else "hidden",
         info.get("allocator") or settings.DEFAULT_ALLOCATOR,
         "%d s" % idle if idle else "off", "on" if info.get("stop_on_tool_call") else "off",
+        "on" if info.get("stop_on_every_turn") else "off",
         "%g GiB" % quota if quota else "none",
         "port %d" % info["proxy_port"] if info.get("proxy_port") else "none")
 
@@ -428,7 +429,7 @@ def _render_main(state, width, height):
                 lines.append(("     nothing yet: the display shows activity received while it is open", "dim"))
     return _footer(state, width, height, lines,
                    (" c clone a attach d detach f forget o export l import p prompt m mcp s convs t activity n models",
-                    " u start h stop w proxy A allocator z idle Z tool-stop b quota v approvals q quit r auto i rate g refresh"))
+                    " u start h stop w proxy A allocator z idle Z tool-stop Y every-turn b quota v approvals q quit r auto i rate g refresh"))
 
 
 def _prompt(screen, label, default=""):
@@ -609,6 +610,12 @@ def _act(state, screen, key):
             before = bool((entry.get("settings") or {}).get("stop_on_tool_call"))
             api.set_stop_on_tool_call(entry["name"], not before, state.home)
             state.message = "stop on every tool call %s for %s (applies on the next gateway start)" % (
+                "on" if not before else "off", entry["name"])
+            state.read_scan()
+        elif key == ord("Y") and entry is not None:
+            before = bool((entry.get("settings") or {}).get("stop_on_every_turn"))
+            api.set_stop_on_every_turn(entry["name"], not before, state.home)
+            state.message = "stop on every turn %s for %s (applies on the next gateway start)" % (
                 "on" if not before else "off", entry["name"])
             state.read_scan()
         elif key == ord("b") and entry is not None:

@@ -63,6 +63,7 @@ typedef struct {
     bool tool_calls;
     long idle;
     bool stop_on_tool_call;
+    bool stop_on_every_turn;
     double quota;
     bool quota_seen;
     long proxy_port;
@@ -427,16 +428,30 @@ static int admin_settings_mutation(const AdminPaths *paths, const char *operatio
             return 2;
         }
         section = "memory";
-        snprintf(number, sizeof number, "idle_suspend_seconds = %ld\nstop_on_tool_call = %s",
-                 seconds, settings.stop_on_tool_call ? "true" : "false");
+        snprintf(number, sizeof number,
+                 "idle_suspend_seconds = %ld\nstop_on_tool_call = %s\nstop_on_every_turn = %s",
+                 seconds, settings.stop_on_tool_call ? "true" : "false",
+                 settings.stop_on_every_turn ? "true" : "false");
     } else if (!strcmp(operation, "stop-on-tool-call")) {
         if (strcmp(value, "on") && strcmp(value, "off")) {
             admin_error("stop on tool call is on or off");
             return 2;
         }
         section = "memory";
-        snprintf(number, sizeof number, "idle_suspend_seconds = %ld\nstop_on_tool_call = %s",
-                 settings.idle, !strcmp(value, "on") ? "true" : "false");
+        snprintf(number, sizeof number,
+                 "idle_suspend_seconds = %ld\nstop_on_tool_call = %s\nstop_on_every_turn = %s",
+                 settings.idle, !strcmp(value, "on") ? "true" : "false",
+                 settings.stop_on_every_turn ? "true" : "false");
+    } else if (!strcmp(operation, "stop-on-every-turn")) {
+        if (strcmp(value, "on") && strcmp(value, "off")) {
+            admin_error("stop on every turn is on or off");
+            return 2;
+        }
+        section = "memory";
+        snprintf(number, sizeof number,
+                 "idle_suspend_seconds = %ld\nstop_on_tool_call = %s\nstop_on_every_turn = %s",
+                 settings.idle, settings.stop_on_tool_call ? "true" : "false",
+                 !strcmp(value, "on") ? "true" : "false");
     } else if (!strcmp(operation, "allocator")) {
         char *library;
         if (strcmp(value, "system") && strcmp(value, "proteus")) {
@@ -684,6 +699,8 @@ static bool admin_settings_load(const AdminPaths *paths, AdminSettings *settings
                 if (admin_parse_nonnegative(value, 86400, &number)) settings->idle = number;
             } else if (strcmp(key, "stop_on_tool_call") == 0) {
                 settings->stop_on_tool_call = strcmp(value, "true") == 0;
+            } else if (strcmp(key, "stop_on_every_turn") == 0) {
+                settings->stop_on_every_turn = strcmp(value, "true") == 0;
             }
         } else if (strcmp(section, "disk") == 0 && strcmp(key, "quota_gib") == 0) {
             char *end;
@@ -2207,15 +2224,33 @@ done:
     return result;
 }
 
+/* Joins the non-empty field strings in order, with commas, into out. */
+static void admin_join_fields(char *out, size_t out_size, const char *first, const char *second,
+                              const char *third) {
+    const char *fields[] = {first, second, third};
+    size_t at = 0;
+    out[0] = '\0';
+    for (size_t index = 0; index < sizeof fields / sizeof fields[0]; ++index) {
+        if (!fields[index][0]) continue;
+        int written = snprintf(out + at, out_size - at, "%s%s", at ? "," : "", fields[index]);
+        if (written < 0) break;
+        at += (size_t)written;
+        if (at >= out_size) break;
+    }
+}
+
 static char *admin_add_suspend_policy_to_model(const char *model, size_t model_length,
-                                               long seconds, bool stop_on_tool_call) {
+                                               long seconds, bool stop_on_tool_call,
+                                               bool stop_on_every_turn) {
     const char *pressure, *object_end;
     AdminBuffer output = {0};
-    char idle_field[96] = "", stop_field[64] = "", fields[160] = "";
+    char idle_field[96] = "", stop_field[64] = "", every_field[64] = "", fields[256] = "";
     bool idle = seconds > 0;
     if (idle) snprintf(idle_field, sizeof idle_field, "\"client_tool_idle_seconds\":%ld", seconds);
     if (stop_on_tool_call) snprintf(stop_field, sizeof stop_field,
                                     "\"client_tool_stop_on_call\":true");
+    if (stop_on_every_turn) snprintf(every_field, sizeof every_field,
+                                     "\"client_tool_stop_on_every_turn\":true");
     if (!model_length || model[model_length - 1] != '}') return NULL;
     object_end = model + model_length - 1;
     pressure = strstr(model, "\"pressure_suspend\"");
@@ -2228,11 +2263,10 @@ static char *admin_add_suspend_policy_to_model(const char *model, size_t model_l
                 if (!idle || strstr(value, "\"client_tool_idle_seconds\"")) idle_field[0] = '\0';
                 if (!stop_on_tool_call || strstr(value, "\"client_tool_stop_on_call\""))
                     stop_field[0] = '\0';
-                if (!idle_field[0] && !stop_field[0]) return admin_strdup(model);
-                if (idle_field[0] && stop_field[0])
-                    snprintf(fields, sizeof fields, "%s,%s", idle_field, stop_field);
-                else
-                    snprintf(fields, sizeof fields, "%s", idle_field[0] ? idle_field : stop_field);
+                if (!stop_on_every_turn || strstr(value, "\"client_tool_stop_on_every_turn\""))
+                    every_field[0] = '\0';
+                if (!idle_field[0] && !stop_field[0] && !every_field[0]) return admin_strdup(model);
+                admin_join_fields(fields, sizeof fields, idle_field, stop_field, every_field);
                 if (!admin_buffer_add(&output, model, (size_t)(value_end - 1 - model)) ||
                     !admin_buffer_string(&output, value_end - 1 == value ? fields : ",") ||
                     !(value_end - 1 == value || admin_buffer_string(&output, fields)) ||
@@ -2246,10 +2280,7 @@ static char *admin_add_suspend_policy_to_model(const char *model, size_t model_l
         }
         return admin_strdup(model);
     }
-    if (idle && stop_on_tool_call)
-        snprintf(fields, sizeof fields, "%s,%s", idle_field, stop_field);
-    else
-        snprintf(fields, sizeof fields, "%s", idle ? idle_field : stop_field);
+    admin_join_fields(fields, sizeof fields, idle_field, stop_field, every_field);
     if (!admin_buffer_add(&output, model, model_length - 1) ||
         !admin_buffer_string(&output, model_length > 2 ? ",\"pressure_suspend\":{" : "\"pressure_suspend\":{") ||
         !admin_buffer_string(&output, fields) || !admin_buffer_string(&output, "}}")) {
@@ -2276,11 +2307,13 @@ static bool admin_model_uses_qwen_tools(const char *name, size_t name_length,
     return false;
 }
 
-static char *admin_apply_tool_suspension(const char *json, long seconds, bool stop_on_tool_call) {
+static char *admin_apply_tool_suspension(const char *json, long seconds, bool stop_on_tool_call,
+                                         bool stop_on_every_turn) {
     const char *models_key = strstr(json, "\"models\"");
     const char *object, *object_end, *cursor;
     AdminBuffer output = {0};
-    if ((!seconds && !stop_on_tool_call) || !models_key) return admin_strdup(json);
+    if ((!seconds && !stop_on_tool_call && !stop_on_every_turn) || !models_key)
+        return admin_strdup(json);
     cursor = strchr(models_key + strlen("\"models\""), ':');
     if (!cursor) return admin_strdup(json);
     object = admin_skip_space(cursor + 1);
@@ -2309,7 +2342,8 @@ static char *admin_apply_tool_suspension(const char *json, long seconds, bool st
         if (*value == '{' && admin_model_uses_qwen_tools(name, strlen(name), value,
                                                         (size_t)(value_end - value)))
             changed = admin_add_suspend_policy_to_model(
-                value, (size_t)(value_end - value), seconds, stop_on_tool_call);
+                value, (size_t)(value_end - value), seconds, stop_on_tool_call,
+                stop_on_every_turn);
         free(name);
         if (changed) {
             if (!admin_buffer_string(&output, changed)) {
@@ -3216,7 +3250,7 @@ static int admin_start(const AdminPaths *paths, int proxy_port, bool proxy_expli
     if (!config) goto failure;
     {
         char *with_idle = admin_apply_tool_suspension(
-            config, settings.idle, settings.stop_on_tool_call);
+            config, settings.idle, settings.stop_on_tool_call, settings.stop_on_every_turn);
         if (with_idle) {
             free(config);
             config = with_idle;
@@ -3586,6 +3620,8 @@ static int admin_settings_json(const AdminPaths *paths) {
         admin_buffer_string(&output, number);
         admin_buffer_string(&output, ",\"stop_on_tool_call\":");
         admin_buffer_string(&output, settings.stop_on_tool_call ? "true" : "false");
+        admin_buffer_string(&output, ",\"stop_on_every_turn\":");
+        admin_buffer_string(&output, settings.stop_on_every_turn ? "true" : "false");
         admin_buffer_string(&output, ",\"disk_quota_gib\":");
         snprintf(number, sizeof(number), "%.17g", settings.quota);
         admin_buffer_string(&output, number);
@@ -3700,6 +3736,8 @@ static void admin_settings_summary_json(AdminBuffer *output, const AdminPaths *p
     admin_buffer_string(output, number);
     admin_buffer_string(output, ",\"stop_on_tool_call\":");
     admin_buffer_string(output, settings.stop_on_tool_call ? "true" : "false");
+    admin_buffer_string(output, ",\"stop_on_every_turn\":");
+    admin_buffer_string(output, settings.stop_on_every_turn ? "true" : "false");
     admin_buffer_string(output, ",\"disk_quota_gib\":");
     snprintf(number, sizeof number, "%.17g", settings.quota);
     admin_buffer_string(output, number);
@@ -4061,6 +4099,7 @@ static void admin_usage(void) {
           "  allocator NAME system|proteus\n"
           "  idle-suspend NAME SECONDS|off\n"
           "  stop-on-tool-call NAME on|off\n"
+          "  stop-on-every-turn NAME on|off\n"
           "  display NAME on|off\n"
           "  mcp NAME on|off SERVER [--force]\n"
           "  disk NAME --quota GIB|off\n", stderr);
@@ -4397,6 +4436,7 @@ int main(int argc, char **argv) {
         } else if (strcmp(command, "proxy") == 0 || strcmp(command, "allocator") == 0 ||
                    strcmp(command, "idle-suspend") == 0 ||
                    strcmp(command, "stop-on-tool-call") == 0 ||
+                   strcmp(command, "stop-on-every-turn") == 0 ||
                    strcmp(command, "display") == 0 || strcmp(command, "mcp") == 0) {
             if (!setting_value) setting_value = argv[index];
             else if (strcmp(command, "mcp") == 0 && server_count < 16)
@@ -4494,6 +4534,7 @@ int main(int argc, char **argv) {
     } else if (strcmp(command, "proxy") == 0 || strcmp(command, "allocator") == 0 ||
                strcmp(command, "idle-suspend") == 0 ||
                strcmp(command, "stop-on-tool-call") == 0 ||
+               strcmp(command, "stop-on-every-turn") == 0 ||
                strcmp(command, "display") == 0 || strcmp(command, "mcp") == 0) {
         if (!setting_value || (strcmp(command, "mcp") == 0 && !server_count)) {
             admin_error("%s is missing an action value", command);

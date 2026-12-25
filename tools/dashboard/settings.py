@@ -5,6 +5,7 @@ They live beside the sandbox registry, never in it (the registry reads only `~/.
     ~/.ananke/settings/<name>.toml          [builtin_mcp] clock = true, timers = false, reflection = false
                                             [memory] idle_suspend_seconds = 120   (absent or 0: off)
                                                       stop_on_tool_call = false
+                                                      stop_on_every_turn = false
                                             [disk] quota_gib = 200                (absent or 0: no quota; disk.py)
                                             [proxy] port = 8081                   (absent: 8888; 0: no OpenAI proxy beside the gateway)
                                             [gateway] allocator = "proteus"        (absent or "system": system malloc)
@@ -31,6 +32,7 @@ MAX_IDLE_SUSPEND = 24 * 60 * 60
 # Idle-model suspension is opt-in: a newly initialized installation leaves it off.
 DEFAULT_IDLE_SUSPEND = 0
 DEFAULT_STOP_ON_TOOL_CALL = False
+DEFAULT_STOP_ON_EVERY_TURN = False
 DEFAULT_PROXY_PORT = 8888
 ALLOCATORS = ("system", "proteus")
 DEFAULT_ALLOCATOR = "system"
@@ -83,7 +85,8 @@ def _data(name):
 
 def load(name):
     """{"managed": bool, "builtin_mcp": {server: bool}, "display": {"tool_calls": bool}, "memory":
-    {"idle_suspend_seconds": int, "stop_on_tool_call": bool}, "disk": {"quota_gib": number}, "proxy": {"port": int},
+    {"idle_suspend_seconds": int, "stop_on_tool_call": bool, "stop_on_every_turn": bool},
+    "disk": {"quota_gib": number}, "proxy": {"port": int},
     "gateway": {"allocator": "system"|"proteus"}}; `managed` is whether the MCP selection was ever saved. Idle suspend is
     off until explicitly set; 0 is off. The proxy port is DEFAULT_PROXY_PORT until it is set; 0 is none."""
     selection = {server: False for server in BUILTIN}
@@ -102,6 +105,9 @@ def load(name):
     stop_on_tool_call = (
         memory.get("stop_on_tool_call") is True
         if isinstance(memory, dict) else DEFAULT_STOP_ON_TOOL_CALL)
+    stop_on_every_turn = (
+        memory.get("stop_on_every_turn") is True
+        if isinstance(memory, dict) else DEFAULT_STOP_ON_EVERY_TURN)
     section = data.get("proxy")
     proxy = section.get("port") if isinstance(section, dict) else None
     section = data.get("gateway")
@@ -114,7 +120,8 @@ def load(name):
         idle = DEFAULT_IDLE_SUSPEND    # not set, or not a usable number
     return {"managed": managed, "builtin_mcp": selection,
             "display": {"tool_calls": isinstance(display, dict) and display.get("tool_calls") is True},
-            "memory": {"idle_suspend_seconds": idle, "stop_on_tool_call": stop_on_tool_call},
+            "memory": {"idle_suspend_seconds": idle, "stop_on_tool_call": stop_on_tool_call,
+                       "stop_on_every_turn": stop_on_every_turn},
             "disk": {"quota_gib": quota if type(quota) in (int, float) and 0 < quota <= MAX_QUOTA_GIB else 0},
             "proxy": {"port": proxy},
             "gateway": {"allocator": allocator}}
@@ -205,6 +212,19 @@ def set_stop_on_tool_call(name, enabled):
     return enabled
 
 
+def set_stop_on_every_turn(name, enabled):
+    """Stops a Qwen engine after every completed turn (False: off for newly started gateways)."""
+    if type(enabled) is not bool:
+        raise SettingsError("stop on every turn is true or false")
+    data = _data(name)
+    current = data.get("memory")
+    memory = dict(current) if isinstance(current, dict) else {}
+    memory["stop_on_every_turn"] = enabled
+    data["memory"] = memory
+    _write(toml_path(name), tomlio.dumps(data).encode("utf-8"))
+    return enabled
+
+
 def set_proxy_port(name, port):
     """Sets the port of the OpenAI proxy that the dashboard starts beside a gateway (0: none, written out so that it is
     not the default, 8888, that an absent setting means). It applies to the next gateway started from the dashboard."""
@@ -240,7 +260,8 @@ def apply_to_config(name, config):
     memory = load(name)["memory"]
     seconds = memory["idle_suspend_seconds"]
     stop_on_tool_call = memory["stop_on_tool_call"]
-    if not seconds and not stop_on_tool_call:
+    stop_on_every_turn = memory["stop_on_every_turn"]
+    if not seconds and not stop_on_tool_call and not stop_on_every_turn:
         return config
     try:
         catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
@@ -255,6 +276,8 @@ def apply_to_config(name, config):
                 fields["client_tool_idle_seconds"] = seconds
             if stop_on_tool_call:
                 fields["client_tool_stop_on_call"] = True
+            if stop_on_every_turn:
+                fields["client_tool_stop_on_every_turn"] = True
             model_config["pressure_suspend"] = fields
     return config
 
@@ -356,6 +379,7 @@ def summary(name):
     return {"prompt": has_prompt(name), "managed": state["managed"], "tool_calls": state["display"]["tool_calls"],
             "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
             "stop_on_tool_call": state["memory"]["stop_on_tool_call"],
+            "stop_on_every_turn": state["memory"]["stop_on_every_turn"],
             "disk_quota_gib": state["disk"]["quota_gib"], "proxy_port": state["proxy"]["port"],
             "allocator": state["gateway"]["allocator"],
             "builtin_mcp": [server for server in BUILTIN if state["builtin_mcp"][server]]}

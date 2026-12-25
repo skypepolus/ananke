@@ -222,6 +222,16 @@ class StartStopTest(GatewayCase):
         self.assertEqual(config["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"],
                          {"client_tool_idle_seconds": 90})
         self.assertNotIn("pressure_suspend", config["models"]["alpha"])
+        gateway.stop([info["pid"]])
+        api.set_idle_suspend("default", 0, self.home)
+        api.set_stop_on_every_turn("default", True, self.home)
+        info = self.start()
+        config = json.loads(Path(info["config"]).read_text())
+        self.assertEqual(config["models"]["qwen3.8-27b-q4_k_m"]["pressure_suspend"],
+                         {"client_tool_stop_on_every_turn": True})
+        self.assertNotIn("pressure_suspend", config["models"]["alpha"])
+        gateway.stop([info["pid"]])
+        api.set_stop_on_every_turn("default", False, self.home)
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS preload variables")
     def test_proteus_preload_reaches_the_gateway_tree_but_not_the_proxy(self):

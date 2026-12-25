@@ -216,7 +216,7 @@ final class BackendTests: XCTestCase {
             XCTAssertFalse(backend.usesAdmin([command]))
         }
         for command in ["sessions", "session-prompt", "detach", "forget", "mcp", "display", "idle-suspend",
-                        "stop-on-tool-call", "proxy"] {
+                        "stop-on-tool-call", "stop-on-every-turn", "proxy"] {
             XCTAssertTrue(backend.usesAdmin([command, "sandbox"]))
         }
         XCTAssertTrue(backend.usesAdmin(["disk", "sandbox", "--quota", "2"]))

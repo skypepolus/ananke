@@ -26,7 +26,7 @@ struct GatewaySection: View {
             } else {
                 startRow
             }
-            if installation.isLive { allocatorRow; proxyRow; idleSuspendRow; stopOnToolCallRow; diskQuotaRow }
+            if installation.isLive { allocatorRow; proxyRow; idleSuspendRow; stopOnToolCallRow; stopOnEveryTurnRow; diskQuotaRow }
             DisclosureGroup("Log", isExpanded: $showLog) {
                 VStack(alignment: .leading, spacing: 4) {
                     ScrollView {
@@ -114,6 +114,14 @@ struct GatewaySection: View {
             set: { model.setStopOnToolCall($0) }))
             .disabled(model.busy)
             .help("Stop the active Qwen engine after each client tool-call reply and resume it from the saved checkpoint when the tool results arrive. This applies to the next gateway started here.")
+    }
+
+    private var stopOnEveryTurnRow: some View {
+        Toggle("Stop a model upon every turn", isOn: Binding(
+            get: { model.settings?.stopOnEveryTurn ?? false },
+            set: { model.setStopOnEveryTurn($0) }))
+            .disabled(model.busy)
+            .help("Stop the active Qwen engine after every completed turn, whether or not it called a tool, and resume it from the saved checkpoint on the next message. This applies to the next gateway started here.")
     }
 
     private static let quotaChoices = [0, 50, 100, 250, 500, 1000, 2000]

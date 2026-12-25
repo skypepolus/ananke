@@ -142,6 +142,7 @@ def settings_view(name, home=None):
             "tool_calls": state["display"]["tool_calls"],
             "idle_suspend_seconds": state["memory"]["idle_suspend_seconds"],
             "stop_on_tool_call": state["memory"]["stop_on_tool_call"],
+            "stop_on_every_turn": state["memory"]["stop_on_every_turn"],
             "disk_quota_gib": state["disk"]["quota_gib"], "proxy_port": state["proxy"]["port"],
             "allocator": state["gateway"]["allocator"], "proteus_available": proteus is not None,
             "proteus_library": str(proteus) if proteus else str(settings.proteus_path(paths["moirai"])),
@@ -176,6 +177,12 @@ def set_stop_on_tool_call(name, enabled, home=None):
     """Stops the Qwen model after every client tool-call reply for this installation's next gateway."""
     _paths(name, home)
     return settings.set_stop_on_tool_call(name, enabled)
+
+
+def set_stop_on_every_turn(name, enabled, home=None):
+    """Stops the Qwen model after every completed turn for this installation's next gateway."""
+    _paths(name, home)
+    return settings.set_stop_on_every_turn(name, enabled)
 
 
 def set_disk_quota(name, gib, home=None):

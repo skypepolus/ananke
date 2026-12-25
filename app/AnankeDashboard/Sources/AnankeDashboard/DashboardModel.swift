@@ -474,6 +474,15 @@ final class DashboardModel: ObservableObject {
         }
     }
 
+    func setStopOnEveryTurn(_ enabled: Bool) {
+        guard let name = selection else { return }
+        change(["stop-on-every-turn", name, enabled ? "on" : "off"],
+               done: "stop on every turn \(enabled ? "on" : "off") for \(name); the next gateway started here applies it") { [weak self] in
+            self?.loadDetail()
+            self?.refresh(full: true)
+        }
+    }
+
     // ---- the disk quota ----
 
     func setDiskQuota(_ gib: Int) {

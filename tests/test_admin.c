@@ -525,6 +525,36 @@ static void test_force_kill_uses_a_detached_process_group(void) {
     }
 }
 
+static void test_top_level_weights_count_toward_their_family(void) {
+    char root[] = "/tmp/ananke-weights-XXXXXX";
+    char minilm[PATH_MAX], rwkv[PATH_MAX], weights[PATH_MAX];
+    char buffer[512];
+    AdminBuffer output = {0};
+    assert(mkdtemp(root));
+    assert(snprintf(minilm, sizeof minilm, "%s/bin/minilm", root) < (int)sizeof minilm);
+    assert(snprintf(rwkv, sizeof rwkv, "%s/bin/rwkv7", root) < (int)sizeof rwkv);
+    assert(snprintf(weights, sizeof weights, "%s/weights", root) < (int)sizeof weights);
+    assert(system(admin_format("mkdir -p %s %s %s", minilm, rwkv, weights)) == 0);
+    write_file(minilm, "minilm", "x");
+    assert(chmod(admin_format("%s/minilm", minilm), 0755) >= 0);
+    write_file(minilm, "minilm.metallib", "k");
+    write_file(rwkv, "rwkv7_backend", "x");
+    assert(chmod(admin_format("%s/rwkv7_backend", rwkv), 0755) >= 0);
+    memset(buffer, 'w', sizeof buffer);
+    buffer[sizeof buffer - 1] = '\0';
+    write_file(weights, "all-MiniLM-L6-v2.aot", buffer);            /* 511 bytes */
+    write_file(weights, "rwkv7-1.5b-20260805-fp16.aot", buffer);    /* 511 bytes */
+    write_file(weights, "unmapped.aot", buffer);                    /* belongs to no family */
+    assert(admin_models_json(&output, root) == 0);
+    assert(output.text);
+    assert(strstr(output.text, "\"name\":\"minilm\""));
+    assert(strstr(output.text, "\"aot\":1,\"aot_bytes\":511"));
+    assert(strstr(output.text, "\"name\":\"rwkv7\""));
+    assert(!strstr(output.text, "unmapped"));
+    admin_buffer_free(&output);
+    assert(system(admin_format("rm -rf %s", root)) == 0);
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--env-probe")) {
         const char *value = getenv("DYLD_INSERT_LIBRARIES");
@@ -539,6 +569,7 @@ int main(int argc, char **argv) {
     test_start_collects_quota_before_gateway_validation();
     test_proxy_arguments_separate_reasoning();
     test_json_and_configuration();
+    test_top_level_weights_count_toward_their_family();
     test_command_socket_parsing();
     test_spawn_preserves_template_and_mcp_settings();
     test_settings_defaults_and_overrides();

@@ -3818,61 +3818,144 @@ static void admin_model_walk(AdminModel *model, const char *root) {
     free(entries);
 }
 
+/* Which bin/ family owns a top-level <root>/weights/ file, or NULL. MiniLM
+ * and RWKV-7 keep their AOT weights in weights/ rather than beside their
+ * programs, so without this their Weights column would read 0. */
+static const char *admin_top_level_weight_family(const char *name) {
+    if (!strcmp(name, "all-MiniLM-L6-v2.aot")) return "minilm";
+    if (!strncmp(name, "rwkv7-", 6) && admin_ends_with(name, ".aot")) return "rwkv7";
+    return NULL;
+}
+
+static AdminModel *admin_find_model(AdminModel *models, size_t count, const char *name) {
+    for (size_t i = 0; i < count; ++i)
+        if (!strcmp(models[i].name, name)) return &models[i];
+    return NULL;
+}
+
 static size_t admin_models_json(AdminBuffer *output, const char *root) {
     char *bin = admin_format("%s/bin", root);
     struct dirent **entries = NULL;
     int count = bin ? scandir(bin, &entries, NULL, alphasort) : -1;
-    size_t first = 0, broken_total = 0;
-    admin_buffer_string(output, "[");
+    AdminModel *models = NULL;
+    size_t nmodels = 0, capacity = 0, broken_total = 0;
     if (count >= 0) for (int i = 0; i < count; ++i) {
         char *path = admin_format("%s/%s", bin, entries[i]->d_name);
         struct stat metadata;
-        if (path && entries[i]->d_name[0] != '.' && stat(path, &metadata) == 0 && S_ISDIR(metadata.st_mode)) {
-            AdminModel model = {.name = entries[i]->d_name};
-            char number[32];
-            admin_model_walk(&model, path);
-            if (first++) admin_buffer_string(output, ",");
-            admin_buffer_string(output, "{\"name\":");
-            admin_json_string(output, model.name);
-            admin_buffer_string(output, ",\"precisions\":[");
-            bool comma = false;
-            if (model.precision_fp16) admin_buffer_string(output, "\"fp16\""), comma = true;
-            if (model.precision_q8) {
-                if (comma) admin_buffer_string(output, ",");
-                admin_buffer_string(output, "\"q8_0\"");
-                comma = true;
+        if (path && entries[i]->d_name[0] != '.' && stat(path, &metadata) == 0 &&
+            S_ISDIR(metadata.st_mode)) {
+            if (nmodels == capacity) {
+                size_t next = capacity ? capacity * 2 : 8;
+                AdminModel *grown = realloc(models, next * sizeof *grown);
+                if (!grown) {
+                    free(path);
+                    free(entries[i]);
+                    break;
+                }
+                models = grown;
+                capacity = next;
             }
-            if (model.precision_q4) {
-                if (comma) admin_buffer_string(output, ",");
-                admin_buffer_string(output, "\"q4_k_m\"");
-            }
-            admin_buffer_string(output, "],\"programs\":");
-            snprintf(number, sizeof number, "%lu", (unsigned long)model.programs);
-            admin_buffer_string(output, number);
-            admin_buffer_string(output, ",\"aot\":");
-            snprintf(number, sizeof number, "%lu", (unsigned long)model.aot);
-            admin_buffer_string(output, number);
-            admin_buffer_string(output, ",\"aot_bytes\":");
-            snprintf(number, sizeof number, "%lld", model.aot_bytes);
-            admin_buffer_string(output, number);
-            admin_buffer_string(output, ",\"linked\":");
-            snprintf(number, sizeof number, "%lu", (unsigned long)model.linked);
-            admin_buffer_string(output, number);
-            admin_buffer_string(output, ",\"broken\":");
-            snprintf(number, sizeof number, "%lu", (unsigned long)model.broken);
-            admin_buffer_string(output, number);
-            admin_buffer_string(output, ",\"own_bytes\":");
-            snprintf(number, sizeof number, "%lld", model.own_bytes);
-            admin_buffer_string(output, number);
-            admin_buffer_string(output, "}");
-            broken_total += model.broken;
+            memset(&models[nmodels], 0, sizeof models[nmodels]);
+            models[nmodels].name = admin_strdup(entries[i]->d_name);
+            admin_model_walk(&models[nmodels], path);
+            ++nmodels;
         }
         free(path);
         free(entries[i]);
     }
     free(entries);
     free(bin);
+    /* Fold <root>/weights/ AOT files into the family that owns them. */
+    {
+        char *weights_dir = admin_format("%s/weights", root);
+        struct dirent **weight_entries = NULL;
+        int weight_count = weights_dir ? scandir(weights_dir, &weight_entries, NULL, alphasort) : -1;
+        if (weight_count >= 0) for (int i = 0; i < weight_count; ++i) {
+            const char *family_name = admin_top_level_weight_family(weight_entries[i]->d_name);
+            char *path = admin_format("%s/%s", weights_dir, weight_entries[i]->d_name);
+            struct stat link, target;
+            if (family_name && path && lstat(path, &link) == 0 &&
+                (S_ISREG(link.st_mode) || S_ISLNK(link.st_mode))) {
+                AdminModel *model = admin_find_model(models, nmodels, family_name);
+                if (!model) {
+                    if (nmodels == capacity) {
+                        size_t next = capacity ? capacity * 2 : 8;
+                        AdminModel *grown = realloc(models, next * sizeof *grown);
+                        if (!grown) {
+                            free(path);
+                            free(weight_entries[i]);
+                            break;
+                        }
+                        models = grown;
+                        capacity = next;
+                    }
+                    memset(&models[nmodels], 0, sizeof models[nmodels]);
+                    models[nmodels].name = admin_strdup(family_name);
+                    model = &models[nmodels++];
+                }
+                if (model) {
+                    bool linked = S_ISLNK(link.st_mode);
+                    bool broken = linked && stat(path, &target);
+                    struct stat effective = linked && !broken ? target : link;
+                    if (broken) effective.st_size = 0;
+                    if (broken) ++model->broken;
+                    if (admin_aot_file(weight_entries[i]->d_name, effective.st_size)) {
+                        ++model->aot;
+                        model->aot_bytes += effective.st_size;
+                        if (linked) ++model->linked;
+                        else model->own_bytes += effective.st_size;
+                    }
+                }
+            }
+            free(path);
+            free(weight_entries[i]);
+        }
+        free(weight_entries);
+        free(weights_dir);
+    }
+    admin_buffer_string(output, "[");
+    for (size_t i = 0; i < nmodels; ++i) {
+        const AdminModel *model = &models[i];
+        char number[32];
+        if (i) admin_buffer_string(output, ",");
+        admin_buffer_string(output, "{\"name\":");
+        admin_json_string(output, model->name);
+        admin_buffer_string(output, ",\"precisions\":[");
+        bool comma = false;
+        if (model->precision_fp16) admin_buffer_string(output, "\"fp16\""), comma = true;
+        if (model->precision_q8) {
+            if (comma) admin_buffer_string(output, ",");
+            admin_buffer_string(output, "\"q8_0\"");
+            comma = true;
+        }
+        if (model->precision_q4) {
+            if (comma) admin_buffer_string(output, ",");
+            admin_buffer_string(output, "\"q4_k_m\"");
+        }
+        admin_buffer_string(output, "],\"programs\":");
+        snprintf(number, sizeof number, "%lu", (unsigned long)model->programs);
+        admin_buffer_string(output, number);
+        admin_buffer_string(output, ",\"aot\":");
+        snprintf(number, sizeof number, "%lu", (unsigned long)model->aot);
+        admin_buffer_string(output, number);
+        admin_buffer_string(output, ",\"aot_bytes\":");
+        snprintf(number, sizeof number, "%lld", model->aot_bytes);
+        admin_buffer_string(output, number);
+        admin_buffer_string(output, ",\"linked\":");
+        snprintf(number, sizeof number, "%lu", (unsigned long)model->linked);
+        admin_buffer_string(output, number);
+        admin_buffer_string(output, ",\"broken\":");
+        snprintf(number, sizeof number, "%lu", (unsigned long)model->broken);
+        admin_buffer_string(output, number);
+        admin_buffer_string(output, ",\"own_bytes\":");
+        snprintf(number, sizeof number, "%lld", model->own_bytes);
+        admin_buffer_string(output, number);
+        admin_buffer_string(output, "}");
+        broken_total += model->broken;
+    }
     admin_buffer_string(output, "]");
+    for (size_t i = 0; i < nmodels; ++i) free(models[i].name);
+    free(models);
     return broken_total;
 }
 

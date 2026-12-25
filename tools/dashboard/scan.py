@@ -62,18 +62,54 @@ def _walk(base):
     return found
 
 
+# Some models keep their AOT weights outside bin/: MiniLM and RWKV-7 are
+# streamed into <root>/weights/ (see model_registry.py). Their names map to
+# the family directory under bin/ that carries their programs.
+TOP_LEVEL_WEIGHTS = {
+    "all-MiniLM-L6-v2.aot": "minilm",
+}
+
+
+def top_level_weight_family(name):
+    if name in TOP_LEVEL_WEIGHTS:
+        return TOP_LEVEL_WEIGHTS[name]
+    if name.startswith("rwkv7-") and name.endswith(".aot"):
+        return "rwkv7"
+    return None
+
+
 def models(root):
-    """The model families under <root>/bin, each with its files, precisions and sizes."""
-    bin_dir = Path(root) / "bin"
+    """The model families under <root>/bin, each with its files, precisions and sizes.
+
+    Top-level weights under <root>/weights/ are folded into the family that
+    owns them, so a model whose weights live outside bin/ (MiniLM, RWKV-7)
+    still reports its AOT size instead of 0."""
+    root = Path(root)
+    bin_dir = root / "bin"
     families = {}
-    if not bin_dir.is_dir():
+    if bin_dir.is_dir():
+        for path in _walk(bin_dir):
+            parts = path.relative_to(bin_dir).parts
+            if len(parts) < 2 or parts[-1] == ".DS_Store":
+                continue    # a loose file in bin/ belongs to no model
+            family = families.setdefault(parts[0], {"name": parts[0], "files": []})
+            family["files"].append(describe(path, bin_dir / parts[0]))
+    weights_dir = root / "weights"
+    if weights_dir.is_dir():
+        for path in sorted(weights_dir.iterdir(), key=lambda p: p.name):
+            try:
+                mode = os.lstat(path).st_mode
+            except OSError:
+                continue
+            if not (os.path.isfile(path) or os.path.islink(path)) or not is_aot(path.name):
+                continue
+            family_name = top_level_weight_family(path.name)
+            if family_name is None:
+                continue
+            family = families.setdefault(family_name, {"name": family_name, "files": []})
+            family["files"].append(describe(path, root))
+    if not families:
         return []
-    for path in _walk(bin_dir):
-        parts = path.relative_to(bin_dir).parts
-        if len(parts) < 2 or parts[-1] == ".DS_Store":
-            continue    # a loose file in bin/ belongs to no model
-        family = families.setdefault(parts[0], {"name": parts[0], "files": []})
-        family["files"].append(describe(path, bin_dir / parts[0]))
     result = []
     for name, family in sorted(families.items()):
         files = family["files"]

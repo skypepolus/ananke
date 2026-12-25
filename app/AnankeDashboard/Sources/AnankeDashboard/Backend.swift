@@ -254,6 +254,7 @@ struct Backend {
             (arguments[1] == "qwen3.8-27b" ||
              arguments[1] == "qwen3.8-27b-512k-q4_k_m" ||
              arguments[1] == "granite-4.2-30b-512k-q4_k_m" ||
+             arguments[1] == "muse-glimmer-1.5-30b" ||
              arguments[1] == "all-MiniLM-L6-v2")
         if native, let admin {
             process.executableURL = URL(fileURLWithPath: admin)

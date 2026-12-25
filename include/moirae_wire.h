@@ -16,6 +16,7 @@
 #define MOIRAE_WIRE_RS 0x1E
 #define MOIRAE_WIRE_SUB 0x1A
 #define MOIRAE_WIRE_US 0x1F
+#define MOIRAE_WIRE_PROGRESS 0x0E
 
 static inline int moirae_wire_ascii_text(uint8_t c) {
     return (c >= 0x07 && c <= 0x0D) || (c >= 0x20 && c <= 0x7E);

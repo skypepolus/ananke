@@ -21,7 +21,9 @@ socket, and the separate OpenAI proxy is the only HTTP listener.
 
 Prompt and reply text travel as bytes framed by ASCII control characters.
 Standard input and standard output of the two frontends carry nothing but
-this protocol; progress and error messages for a person go to standard error.
+this protocol; human-only progress and error messages go to standard error.
+Structured replay progress below is a reserved client-facing control, not model
+text.
 Between the processes, tokens are never copied: they live in the session's
 shared history, and small datagrams say which part of it to read.
 
@@ -34,6 +36,7 @@ shared history, and small datagrams say which part of it to read.
 | `0x03` | ETX | the message ends | | the model ended the reply |
 | `0x04` | EOT | no more messages | | the stream ends (`--stream`) |
 | `0x06` | ACK | | prompt accepted | |
+| `0x0E` | SO | | | replay progress starts |
 | `0x15` | NAK | | history busy, retry | |
 | `0x17` | ETB | | | the reply was cut off |
 | `0x18` | CAN | | message rejected | the backend failed |
@@ -56,6 +59,7 @@ GS name SUB            a control token by name (input: --raw only); the name is 
                        contain non-ASCII characters, as in DeepSeek's <｜User｜>
 US digits SUB          a token ID in decimal, 0 allowed (input: --raw only)
 US \xXX SUB            any byte
+SO current/total SUB   output-side replay progress in tokens (outside a reply; model text never sees it)
 FS name SUB            a picture or video (input: --raw only, models that take them): name is 1-64 characters
                        of [A-Za-z0-9._-], not starting with a dot
 ```

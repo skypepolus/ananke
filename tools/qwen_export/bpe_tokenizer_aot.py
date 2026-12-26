@@ -16,6 +16,8 @@ merges.  Layout (little-endian, offsets relative to the section start):
 SentencePiece-style tokenizers (byte fallback, with either a Metaspace
 pre-tokenizer that does not split or normalizers that replace spaces) set
 FLAG_METASPACE: spaces become U+2581 and the whole text is merged as one piece.
+Gemma 4's Replace normalizer followed by a Split on " " (MergedWithPrevious)
+is the same layout: the normalizer runs first, so the Split never matches.
 FLAG_PREPEND_FIRST prepends U+2581 unless the text starts with one,
 FLAG_PREPEND_ALWAYS prepends it to any text that is not empty.
 Its symbols are single characters, so the decomposition table then holds
@@ -477,6 +479,15 @@ def metaspace_flags(tokenizer):
         flags = FLAG_METASPACE
     elif pre_tokenizer is None and steps == [{"type": "Prepend", "prepend": METASPACE}, replace]:
         flags = FLAG_METASPACE | FLAG_PREPEND_ALWAYS
+    elif (pre_tokenizer and pre_tokenizer["type"] == "Split"
+            and pre_tokenizer.get("pattern") == {"String": " "}
+            and pre_tokenizer.get("behavior") == "MergedWithPrevious"
+            and not pre_tokenizer.get("invert") and normalizer == replace):
+        # Gemma 4: a single Replace normalizer turns every space into U+2581
+        # before the pre-tokenizer runs, so the Split on " " matches nothing
+        # and MergedWithPrevious never fires.  The text is merged as one
+        # piece with no prepended U+2581, like the plain branch above.
+        flags = FLAG_METASPACE
     else:
         return 0
     if not model.get("byte_fallback") or model.get("ignore_merges"):

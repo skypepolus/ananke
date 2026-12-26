@@ -154,10 +154,10 @@ printf '%s\\n' '{"event":"done"}'
                   if item["name"] in (
                       "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
                       "granite-4.2-30b-512k-q4_k_m",
+                      "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
                       "muse-glimmer-1.5-30b",
                       "all-MiniLM-L6-v2")}
-        for name in native:
-            self.assertEqual(native[name], python[name])
+        self.assertEqual(native, python)
         completed = subprocess.run([admin, "preflight", "default", "qwen3.8-27b",
                                     "--precision", "q4_k_m", "--json"],
                                    env=environment, capture_output=True, text=True, check=True)
@@ -182,16 +182,18 @@ printf '%s\\n' '{"event":"done"}'
         python = install.preflight(moirae, "qwen3.8-27b-512k-q4_k_m", ["q4_k_m"])
         self.assertEqual(native["disk"], python["disk"])
         self.assertEqual(native["memory"], python["memory"])
-        completed = subprocess.run(
-            [admin, "preflight", "default",
-             "granite-4.2-30b-512k-q4_k_m",
-             "--precision", "q4_k_m", "--json"],
-            env=environment, capture_output=True, text=True, check=True)
-        native = json.loads(completed.stdout)
-        python = install.preflight(
-            moirae, "granite-4.2-30b-512k-q4_k_m", ["q4_k_m"])
-        self.assertEqual(native["disk"]["needed"], python["disk"]["needed"])
-        self.assertEqual(native["memory"], python["memory"])
+        for model, reserve in (("granite-4.2-30b-512k-q4_k_m", 70),
+                               ("granite-4.2-30b-512k-kivi8-g128-q4_k_m", 79)):
+            with self.subTest(model=model):
+                completed = subprocess.run(
+                    [admin, "preflight", "default", model, "--json"],
+                    env=environment, capture_output=True, text=True, check=True)
+                native = json.loads(completed.stdout)
+                python = install.preflight(moirae, model, None)
+                self.assertEqual(native["disk"]["needed"], python["disk"]["needed"])
+                self.assertEqual(native["memory"], python["memory"])
+                self.assertEqual(native["memory"]["runs"]["q4_k_m"]["needed"],
+                                 17717919744 + reserve * 1024 ** 3)
 
     def test_the_state_in_the_middle(self):
         job = install.InstallJob([sys.executable, str(self.stub), self.marker, "hang"])
@@ -429,6 +431,9 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(
             found["granite-4.2-30b-512k-q4_k_m"]["precisions"],
             ["q4_k_m"])
+        kivi = found["granite-4.2-30b-512k-kivi8-g128-q4_k_m"]
+        self.assertEqual(kivi["installed"], ["q4_k_m"])
+        self.assertEqual(kivi["precisions"], ["q4_k_m"])
         self.assertEqual(found["muse-glimmer-1.5-30b"]["installed"], ["q4_k"])
         self.assertEqual(found["muse-glimmer-1.5-30b"]["precisions"], ["q4_k"])
         self.assertFalse(found["muse-glimmer-1.5-30b"]["text_assets_only"])

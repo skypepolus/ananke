@@ -205,6 +205,11 @@ SHARDED_MODELS = {
         ),
     },
 }
+# At 512K active: 66.03 GiB of KV, 10 GiB of prefill staging and room for
+# the other Metal buffers. The assets are shared with FP16-cache Extended.
+SHARDED_MODELS["granite-4.2-30b-512k-kivi8-g128-q4_k_m"] = dict(
+    SHARDED_MODELS["granite-4.2-30b-512k-q4_k_m"],
+    run_reserve={"q4_k_m": 79 * 1024 ** 3})
 CHUNK_SIZE = 1024 * 1024
 
 # Qwen3.5-architecture models: installed straight into <prefix>/bin/<family>/ (the layout the engines read), as an
@@ -930,9 +935,10 @@ def preflight(model, precisions, prefix, force=False):
         spec = SHARDED_MODELS.get(model)
         if not spec or "output_dir" not in spec:
             return result
-        precisions = tuple(dict.fromkeys(precisions or (
-            ("q4_k_m",) if model == "granite-4.2-30b-512k-q4_k_m"
-            else ("fp16",))))
+        allowed = spec["precisions"]
+        if precisions and any(p not in allowed for p in precisions):
+            raise ValueError("%s comes in %s" % (model, ", ".join(allowed)))
+        precisions = tuple(dict.fromkeys(precisions or allowed[:1]))
         _files, needed = dense_sharded_work(spec, model, precisions, prefix, force)
         result["disk"].update(needed=needed, ok=free >= needed)
         if not result["disk"]["ok"]:
@@ -1363,15 +1369,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.progress_json:
         EVENTS = lambda fields: print(json.dumps(fields), flush=True)
-    precisions = args.precision or (
-        ["q4_k_m"] if args.model in (
-            "granite-4.2-30b-512k-q4_k_m", "qwen3.8-27b-512k-q4_k_m")
-        else ["q4_k"] if args.model in MUSE_MODELS
-        else ["fp16"])
-    if args.model not in QWEN35_MODELS and len(precisions) > 1:
-        parser.error("%s takes one --precision value per install" % args.model)
     selected_spec = (MODELS.get(args.model) or SHARDED_MODELS.get(args.model)
                      or QWEN35_MODELS.get(args.model) or MUSE_MODELS.get(args.model))
+    precisions = args.precision or list((selected_spec or {}).get("precisions", ("fp16",))[:1])
+    if args.model not in QWEN35_MODELS and len(precisions) > 1:
+        parser.error("%s takes one --precision value per install" % args.model)
     if (selected_spec is not None and args.model not in QWEN35_MODELS
             and any(p not in selected_spec.get("precisions", ("fp16", "q8_0"))
                     for p in precisions)):

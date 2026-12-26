@@ -36,7 +36,7 @@ The Python-free `ananke-tui` is
 currently a separate view that lists registered sandboxes and routes supported
 operations by name; see
 [`docs/DASHBOARD.md`](docs/DASHBOARD.md) for its exact limits.
-Qwen3.8, its static-YaRN 512K Q4 profile, the Granite 4.2 30B 512K Q4 profile, Muse Glimmer 1.5, and all-MiniLM-L6-v2 can be
+Qwen3.8, its static-YaRN 512K Q4 profile, both Granite 4.2 30B 512K Q4 profiles, Muse Glimmer 1.5, and all-MiniLM-L6-v2 can be
 installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
 vocabulary AOT files, and packs BF16 matrix tensors directly as Q4_K_M. For MiniLM it
@@ -126,8 +126,8 @@ python3 tools/aot_install.py mamba-codestral-7b \
 ```
 
 Granite 4.2 30B is also streamed into the engine's shared AOT layout. Q4_K_M is
-packed directly from the BF16 source and can be used by both
-the ordinary and 512K managed-context profiles without duplicating weights.
+packed directly from the BF16 source and can be used by the ordinary and
+both 512K managed-context profiles without duplicating weights.
 The installed native dashboard uses:
 
 ```bash
@@ -135,6 +135,12 @@ The installed native dashboard uses:
   --prefix ~/.moirae --precision q4_k_m \
   --accept-license apache-2.0
 ```
+
+`granite-4.2-30b-512k-kivi8-g128-q4_k_m` is an alternative ID for installing
+the same assets. Both use the 30B manifest and native install lock. The
+dashboard budgets 79 GiB beyond the weights for 524,288 active KIVI-8 tokens
+(66.03 GiB of K/V, 10 GiB of prefill staging and room for other buffers),
+versus 70 GiB for the FP16-cache profile's 278,528 active tokens.
 
 Use `--precision` values supported by the selected converter and provide the
 model's SPDX license with `--accept-license apache-2.0`. The target currently

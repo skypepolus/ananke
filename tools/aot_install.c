@@ -78,6 +78,7 @@ static const char *RUNTIME_FILES[] = {
     "video_preprocessor_config.json", "vocab.json"
 };
 static const char *GRANITE_NATIVE_MODEL = "granite-4.2-30b-512k-q4_k_m";
+static const char *GRANITE_KIVI_MODEL = "granite-4.2-30b-512k-kivi8-g128-q4_k_m";
 static const char *GRANITE_ASSET_MODEL = "granite-4.2-30b";
 static const char *GRANITE_REPOSITORY = "ibm-granite/granite-4.2-30b";
 static const char *GRANITE_REVISION = "9e668ce1c538387ef24d3644e9b0606647762636";
@@ -2142,13 +2143,13 @@ static int granite_disk_preflight(const GraniteWork *work, char *error, size_t e
     return 0;
 }
 
-static void emit_granite_plan(const GraniteWork *work) {
+static void emit_granite_plan(const GraniteWork *work, const char *model) {
     Buf out = {0};
     const char *phases[3] = {"metadata", "vocabulary", "weights_q4_k_m"};
     int wanted[3] = {1, work->make_vocabulary, work->make_q4};
     int any = 0;
     buf_puts(&out, "{\"event\":\"plan\",\"model\":");
-    json_put_string(&out, GRANITE_NATIVE_MODEL, strlen(GRANITE_NATIVE_MODEL));
+    json_put_str(&out, model);
     buf_printf(&out, ",\"revision\":\"%s\",\"precisions\":[\"q4_k_m\"],\"phases\":[",
                GRANITE_REVISION);
     for (size_t i = 0; i < sizeof(phases) / sizeof(phases[0]); i++) {
@@ -2183,24 +2184,25 @@ static void cleanup_granite_source(const GraniteWork *work) {
         (int)sizeof path) rmdir(path);
 }
 
-static int install_granite(GraniteWork *work, const char *explicit_quantizer,
+static int install_granite(GraniteWork *work, const char *model,
                            char *error, size_t error_size) {
     Manifest manifest = {0};
     Remote remote = {0};
     Qwen35Source source;
     char index_path[MAX_PATH], tokenizer_path[MAX_PATH];
     int result = -1;
-    (void)explicit_quantizer;
+    char message[128];
     if (!work->make_q4 && !work->make_vocabulary &&
         granite_manifest_complete(work)) {
-        phase("finish", "granite-4.2-30b-512k-q4_k_m is already installed");
+        snprintf(message, sizeof message, "%s is already installed", model);
+        phase("finish", message);
         return 0;
     }
     if (cancelled) return snprintf(error, error_size, "installation cancelled"), -1;
     if (granite_disk_preflight(work, error, error_size) ||
         invalidate_manifest(work->prefix, GRANITE_ASSET_MODEL,
                             error, error_size)) return -1;
-    emit_granite_plan(work);
+    emit_granite_plan(work, model);
     snprintf(remote.base, sizeof remote.base,
              "https://huggingface.co/%s/resolve/%s",
              GRANITE_REPOSITORY, GRANITE_REVISION);
@@ -2236,7 +2238,8 @@ static int install_granite(GraniteWork *work, const char *explicit_quantizer,
     if (cancelled || copy_granite_runtime(work, error, error_size) ||
         cancelled || write_granite_manifest(work, &manifest,
                                             error, error_size)) goto done;
-    phase("finish", "Installed granite-4.2-30b-512k-q4_k_m");
+    snprintf(message, sizeof message, "Installed %s", model);
+    phase("finish", message);
     result = 0;
 done:
     if (cancelled && !error[0])
@@ -2338,7 +2341,7 @@ static void usage(FILE *file) {
             "       ananke-aot-install qwen3.8-27b-512k-q4_k_m [--prefix PATH]\n"
             "       --accept-license apache-2.0 [--precision q4_k_m] [--quantizer PATH]\n"
             "       [--force] [--progress-json]\n"
-            "       ananke-aot-install granite-4.2-30b-512k-q4_k_m [--prefix PATH]\n"
+            "       ananke-aot-install granite-4.2-30b-512k-q4_k_m|granite-4.2-30b-512k-kivi8-g128-q4_k_m [--prefix PATH]\n"
             "       --accept-license apache-2.0 [--precision q4_k_m] [--quantizer PATH]\n"
             "       [--force] [--progress-json]\n"
             "       ananke-aot-install muse-glimmer-1.5-30b [--prefix PATH]\n"
@@ -2354,7 +2357,8 @@ int main(int argc, char **argv) {
     MuseWork muse;
     int lock_fd = -1;
     char error[2048] = {0};
-    int is_granite = argc >= 2 && !strcmp(argv[1], GRANITE_NATIVE_MODEL);
+    int is_granite = argc >= 2 && (!strcmp(argv[1], GRANITE_NATIVE_MODEL) ||
+                                   !strcmp(argv[1], GRANITE_KIVI_MODEL));
     int is_qwen_512k = argc >= 2 && !strcmp(argv[1], QWEN_512K_NATIVE_MODEL);
     int is_muse = argc >= 2 && !strcmp(argv[1], MUSE_MODEL);
     for (int i = 2; i < argc; i++)
@@ -2387,7 +2391,7 @@ int main(int argc, char **argv) {
                 goto fail;
             } else if (is_granite) {
                 snprintf(error, sizeof error,
-                         "granite-4.2-30b-512k-q4_k_m comes in q4_k_m");
+                         "%s comes in q4_k_m", argv[1]);
                 goto fail;
             } else if (is_qwen_512k) {
                 snprintf(error, sizeof error,
@@ -2476,7 +2480,7 @@ int main(int argc, char **argv) {
         }
         if (install_minilm(prefix, force, error, sizeof error)) goto fail;
     } else if (is_granite) {
-        if (install_granite(&granite, quantizer, error, sizeof error)) goto fail;
+        if (install_granite(&granite, argv[1], error, sizeof error)) goto fail;
     } else if (is_muse) {
         if (install_muse(&muse, error, sizeof error)) goto fail;
     } else if (install_model(&work, quantizer, error, sizeof error)) goto fail;

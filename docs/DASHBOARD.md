@@ -140,8 +140,10 @@ status JSON therefore carry `model`, `precision`, and `default_model`.
 Attach/detach/forget and settings mutations route to the native admin in the
 Swift window. Tool events, conversation listing and approval list/answer use
 the gateway's Unix socket.
-For Qwen3.8 (including its 512K YaRN profile), Granite 4.2 30B Extended Q4, Muse Glimmer 1.5, and MiniLM, the native admin starts and observes
-`ananke-aot-install` when it is present and executable. The native TUI and
+For Qwen3.8 (including its 512K YaRN profile), both Granite 4.2 30B Extended Q4 profiles, Muse Glimmer 1.5, and MiniLM, the native admin starts and observes
+`ananke-aot-install` when it is present and executable. The Granite entries
+share installed weights; select `granite-4.2-30b-512k-kivi8-g128-q4_k_m`
+for 524,288 active tokens and a 95.5 GiB runtime estimate. The native TUI and
 installed Swift window use this path directly. The legacy Python dashboard
 falls back to Python for unsupported model families. The Muse text, vision,
 vocabulary and controls artifacts are all converted by the C streaming
@@ -464,8 +466,9 @@ metadata header; the 2,048 special IDs are emitted as a C control/decode table.
 The native installer has fixed Unicode 13 tables; only the development
 tokenizer oracle needs a matching Python Unicode database. The frontend
 handles Spark reasoning, user, commentary and ATEM tool recipients. The Q4_K
-backend accepts text, images and video. Managed Muse conversations compact at
-50% of the 1M context, and `/compact` can force the checkpoint earlier. The
+backend accepts text, images and video. Managed Muse conversations compact at 50% of the 1M context. Granite
+30B KIVI-8 does so at 50% of its 512K context, and `/compact` can force
+either checkpoint earlier. The
 Models list and disk preflight
 check the manifest's `vision_sha256` and `tokenizer_sha256`; the [corrected
 Q4_1 projector](../README.md) has the same size as its predecessor. Install

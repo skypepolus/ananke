@@ -978,7 +978,7 @@ static int dashboard_main(Dashboard *state) {
         } else if (key == 'I') {
             char model[128], precision[32];
             if (prompt_line(" Model (qwen3.8-27b, qwen3.8-27b-512k-q4_k_m, granite-4.2-30b-512k-q4_k_m, "
-                            "muse-glimmer-1.5-30b, "
+                            "granite-4.2-30b-512k-kivi8-g128-q4_k_m, muse-glimmer-1.5-30b, "
                             "or all-MiniLM-L6-v2): ", model, sizeof model) &&
                 prompt_line(" Precision (empty uses installer default): ", precision, sizeof precision)) {
                 char name[65];
@@ -986,7 +986,8 @@ static int dashboard_main(Dashboard *state) {
                 const char *default_precision =
                     !strcmp(model, "muse-glimmer-1.5-30b") ? "q4_k" :
                     (!strcmp(model, "qwen3.8-27b-512k-q4_k_m") ||
-                     !strcmp(model, "granite-4.2-30b-512k-q4_k_m")) ?
+                     !strcmp(model, "granite-4.2-30b-512k-q4_k_m") ||
+                     !strcmp(model, "granite-4.2-30b-512k-kivi8-g128-q4_k_m")) ?
                     "q4_k_m" : "fp16";
                 const char *const check[] = {"preflight", name, model, "--precision",
                                             *precision ? precision : default_precision,

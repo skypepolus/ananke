@@ -17,6 +17,11 @@ import time
 from pathlib import Path
 
 INSTALLER = Path(__file__).resolve().parents[1] / "aot_install.py"
+NATIVE_MODELS = (
+    "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
+    "granite-4.2-30b-512k-q4_k_m", "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
+    "muse-glimmer-1.5-30b", "all-MiniLM-L6-v2",
+)
 PHASE_NAMES = {"metadata": "downloading metadata", "vocabulary": "converting the vocabulary",
                "weights": "streaming FP16 weights", "weights_q4_k": "streaming Q4_K weights",
                "weights_q4_k_m": "streaming Q4_K_M weights",
@@ -106,8 +111,7 @@ def catalog(moirae_root, moirai_root=None):
                     if spec.get("output_dir"):
                         entry["sizes"] = dict(spec["sizes"], download=spec["download_bytes"])
                         entry["quantizer"] = (
-                            (native_ready and name ==
-                             "granite-4.2-30b-512k-q4_k_m") or
+                            (native_ready and name in NATIVE_MODELS) or
                             installer.find_quantizer(root) is not None)
                         entry["installed"] = [
                             p for p in entry["precisions"]
@@ -155,16 +159,10 @@ def command(model, prefix, precisions, accept, quantizer=None, force=False, nati
     if accept != license_id:
         raise InstallError("the %s license of %s has not been accepted (it is %s)" % (
             license_id, table[model]["repo_id"], "not given" if not accept else "for %s" % accept))
-    native_models = (
-        "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
-        "granite-4.2-30b-512k-q4_k_m",
-        "muse-glimmer-1.5-30b",
-        "all-MiniLM-L6-v2",
-    )
-    if native_installer is not None and model not in native_models:
+    if native_installer is not None and model not in NATIVE_MODELS:
         raise InstallError(
             "the native installer supports only Qwen3.8, its 512K Q4 profile, "
-            "the Granite 4.2 30B 512K Q4 profile, Muse Glimmer 1.5, "
+            "the Granite 4.2 30B 512K Q4 profiles, Muse Glimmer 1.5, "
             "and MiniLM")
     if native_installer is not None and (
             not Path(native_installer).is_file() or not os.access(native_installer, os.X_OK)):
@@ -297,10 +295,7 @@ def preflight(moirae_root, model, precisions=None, force=False):
              **installer.MUSE_MODELS}
     if model not in table:
         raise InstallError("unknown model %s" % model)
-    default = (("q4_k",) if model in installer.MUSE_MODELS else
-               ("q4_k_m",) if model in (
-                   "qwen3.8-27b-512k-q4_k_m", "granite-4.2-30b-512k-q4_k_m")
-               else ("fp16",))
+    default = table[model].get("precisions", ("fp16",))[:1]
     return installer.preflight(model, precisions or default, Path(moirae_root), force)
 
 

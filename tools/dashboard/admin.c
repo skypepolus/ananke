@@ -1355,9 +1355,11 @@ static int admin_install(const AdminPaths *paths, const char *model,
     if (strcmp(model, "qwen3.8-27b") && strcmp(model, "qwen3.8-27b-512k-q4_k_m") &&
         strcmp(model, "all-MiniLM-L6-v2") &&
         strcmp(model, "granite-4.2-30b-512k-q4_k_m") &&
+        strcmp(model, "granite-4.2-30b-512k-kivi8-g128-q4_k_m") &&
         strcmp(model, "muse-glimmer-1.5-30b")) {
         admin_error("the native installer supports qwen3.8-27b, qwen3.8-27b-512k-q4_k_m, "
-                    "granite-4.2-30b-512k-q4_k_m, muse-glimmer-1.5-30b, "
+                    "granite-4.2-30b-512k-q4_k_m, granite-4.2-30b-512k-kivi8-g128-q4_k_m, "
+                    "muse-glimmer-1.5-30b, "
                     "and all-MiniLM-L6-v2");
         free(installer);
         return 2;
@@ -1472,6 +1474,12 @@ typedef struct {
     uint64_t download, fp16, q4, vision, reserve;
 } AdminModelCatalog;
 
+#define GRANITE_30B_PROFILE(id, gib) \
+    {id, "ibm-granite/granite-4.2-30b", \
+     "9e668ce1c538387ef24d3644e9b0606647762636", "apache-2.0", \
+     "granite-4.2/30b", "granite-4.2-30b", "granite42", \
+     58553607904ULL, 58554646528ULL, 17717919744ULL, 0, (gib) * (1ULL << 30)}
+
 static const AdminModelCatalog ADMIN_MODELS[] = {
     {"qwen3.8-27b", "Qwen/Qwen3.8-27B",
      "37561816e66b5b9153b1b64c10968c18c1e6f4a0", "apache-2.0",
@@ -1487,11 +1495,8 @@ static const AdminModelCatalog ADMIN_MODELS[] = {
      "1110a243fdf4706b3f48f1d95db1a4f5529b4d41", "apache-2.0",
      "all-MiniLM-L6-v2", "all-MiniLM-L6-v2", "small",
      0, 0, 0, 0, 0},
-    {"granite-4.2-30b-512k-q4_k_m", "ibm-granite/granite-4.2-30b",
-     "9e668ce1c538387ef24d3644e9b0606647762636", "apache-2.0",
-     "granite-4.2/30b", "granite-4.2-30b", "granite42",
-     58553607904ULL, 58554646528ULL, 17717919744ULL, 0,
-     70ULL * 1024ULL * 1024ULL * 1024ULL},
+    GRANITE_30B_PROFILE("granite-4.2-30b-512k-q4_k_m", 70),
+    GRANITE_30B_PROFILE("granite-4.2-30b-512k-kivi8-g128-q4_k_m", 79),
     {"muse-glimmer-1.5-30b", "meta-models/Muse-Glimmer-1.5-30B-GGUF",
      "916bf4e6737f6e99751310a7d4c569f21da516aa", "apache-2.0",
      "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b", "muse",

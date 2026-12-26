@@ -82,9 +82,12 @@ struct InstallSheet: View {
     @State private var companions: Set<String> = []
 
     private var choosesPrecision: Bool { entry.kind == "qwen35" }
+    private var isGraniteExtended: Bool {
+        entry.name == "granite-4.2-30b-512k-q4_k_m" ||
+        entry.name == "granite-4.2-30b-512k-kivi8-g128-q4_k_m"
+    }
     private var missingGraniteQuantizer: Bool {
-        entry.name == "granite-4.2-30b-512k-q4_k_m" &&
-        entry.quantizer == false
+        isGraniteExtended && entry.quantizer == false
     }
 
     private var precisions: [String] {
@@ -100,7 +103,7 @@ struct InstallSheet: View {
             return (entry.sizes["q4_k"] ?? 0) + (entry.sizes["vocabulary"] ?? 0) +
                 (entry.sizes["controls"] ?? 0) + (entry.sizes["vision"] ?? 0)
         }
-        if entry.name == "granite-4.2-30b-512k-q4_k_m" {
+        if isGraniteExtended {
             return (entry.sizes["fp16"] ?? 0) + (entry.sizes["q4_k_m"] ?? 0)
         }
         guard choosesPrecision else { return entry.downloadBytes }

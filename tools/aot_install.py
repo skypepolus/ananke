@@ -177,6 +177,35 @@ SHARDED_MODELS = {
             "tokenizer_config.json", "special_tokens_map.json", "vocab.json",
         ),
     },
+    "gemma-4-31B-it": {
+        "repo_id": "google/gemma-4-31B-it",
+        "revision": "842da3794eaa0b77d5f08bae87a17459d91ff475",
+        "license": "apache-2.0",
+        "converter": ROOT / "gemma4_export/convert_safetensors_aot.py",
+        "converter_kind": "gemma4",
+        "output_dir": "bin/gemma-4/31b",
+        "weights_file": "gemma_weights_aot.bin",
+        "vocabulary": True,
+        "vocabulary_file": "gemma_vocab_aot.bin",
+        "precisions": ("fp16", "q8_0", "q4_k_m"),
+        "download_bytes": 62546177752,
+        "sizes": {
+            "fp16": 61402939392,
+            "q8_0": 32625426432,
+            "q4_k_m": 18688819200,
+        },
+        # Weights plus a full-context FP16 KV cache (10.4 GiB) and activations;
+        # revisit with the engine's context-cap policy.
+        "run_reserve": {
+            "fp16": 96 * 1024 ** 3,
+            "q8_0": 80 * 1024 ** 3,
+            "q4_k_m": 48 * 1024 ** 3,
+        },
+        "runtime_files": (
+            "README.md", "config.json", "generation_config.json", "chat_template.jinja",
+            "tokenizer.json", "tokenizer_config.json",
+        ),
+    },
     "rwkv7-1.5b-20260805": {
         "repo_id": "RWKV/RWKV7-1.5B-20260805",
         "revision": "bfb3a69a63e6681f729651c357f13ce0c774ea9c",
@@ -593,6 +622,10 @@ def install(name, prefix, accepted_licenses):
     print("Installed %s AOT weights and runtime metadata under %s" % (name, prefix))
 
 
+def _vocabulary_file(spec):
+    return spec.get("vocabulary_file", "qwen_vocab_aot.bin")
+
+
 def install_sharded(name, prefix, accepted_licenses, precision="fp16",
                     quantizer=None, force=False):
     spec = SHARDED_MODELS[name]
@@ -608,7 +641,7 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
               prefix / "weights" / (name + "-" + precision + ".aot"))
     asset_model = spec.get("asset_model", name)
     manifest = prefix / "models" / asset_model / "aot-manifest.json"
-    vocabulary = (prefix / spec["output_dir"] / "qwen_vocab_aot.bin"
+    vocabulary = (prefix / spec["output_dir"] / _vocabulary_file(spec)
                   if spec.get("vocabulary") else None)
     if (not force and output.is_file() and manifest.is_file()
             and (vocabulary is None or vocabulary.is_file())):
@@ -710,6 +743,12 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
                 source_dir, conversion_output, 64 * 1024 * 1024,
                 provider=provider, progress=progress,
                 quantizer=quantizer if precision == "q4_k_m" else None)
+        elif kind == "gemma4":
+            converter.PRECISION = precision
+            converter.convert(
+                source_dir, conversion_output, 64 * 1024 * 1024,
+                provider=provider, progress=progress,
+                quantizer=quantizer if precision == "q4_k_m" else None)
         elif kind == "rwkv7":
             converter.convert(
                 source_dir, conversion_output, 64, precision,
@@ -740,7 +779,7 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
         if tokenizer_size != tokenizer_output.stat().st_size:
             raise ValueError("RWKV tokenizer converter reported the wrong size")
     if spec.get("vocabulary"):
-        vocabulary = prefix / spec["output_dir"] / "qwen_vocab_aot.bin"
+        vocabulary = prefix / spec["output_dir"] / _vocabulary_file(spec)
         _stream_convert(
             lambda output, **_: _run_vocab_converter(
                 source_dir / "tokenizer.json", output),
@@ -839,7 +878,7 @@ def dense_sharded_work(spec, model, precisions, prefix, force=False):
     for precision in dict.fromkeys(precisions):
         output = Path(prefix) / spec["output_dir"] / precision / spec["weights_file"]
         files.append(output)
-        vocabulary = Path(prefix) / spec["output_dir"] / "qwen_vocab_aot.bin"
+        vocabulary = Path(prefix) / spec["output_dir"] / _vocabulary_file(spec)
         complete = (output.is_file() and manifest.is_file()
                     and (not spec.get("vocabulary") or vocabulary.is_file()))
         if force or not complete:

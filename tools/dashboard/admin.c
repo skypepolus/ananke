@@ -383,12 +383,13 @@ static bool admin_settings_write_section(const AdminPaths *paths, const char *se
     char *directory = admin_format("%s/settings", paths->ananke);
     char *path = admin_format("%s/settings/%s.toml", paths->ananke, paths->name);
     char *contents = path ? admin_read_file(path, 8 * 1024 * 1024) : NULL;
+    bool missing = path && !contents && errno == ENOENT;
     char *empty = NULL, *updated = NULL;
     bool result = false;
     if (!directory || !path || !admin_mkdir_private(paths->ananke) ||
         !admin_mkdir_private(directory)) goto done;
     if (!contents) {
-        if (errno != ENOENT) goto done;
+        if (!missing) goto done;
         empty = admin_strdup("");
         contents = empty;
     }

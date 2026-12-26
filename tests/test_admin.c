@@ -434,6 +434,13 @@ static void test_settings_defaults_and_overrides(void) {
     assert(admin_settings_load(&paths, &settings));
     assert(settings.idle == 0 && settings.proxy_port == 8888 && !settings.proteus);
     path = admin_format("%s/settings/default.toml", paths.ananke);
+    assert(admin_settings_write_section(
+        &paths, "proxy", "port = 9999"));
+    char *created = admin_read_file(path, 1024 * 1024);
+    assert(created && !strcmp(
+        created, "[proxy]\nport = 9999\n"));
+    free(created);
+    assert(unlink(path) == 0);
     descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     assert(descriptor >= 0);
     assert(write(descriptor, text, strlen(text)) == (ssize_t)strlen(text));

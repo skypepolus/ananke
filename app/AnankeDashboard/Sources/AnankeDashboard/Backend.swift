@@ -250,18 +250,22 @@ struct Backend {
     func install(_ arguments: [String], onState: @escaping @Sendable (InstallState) -> Void,
                  finish: @escaping @Sendable (Int32, String) -> Void) throws -> Process {
         let process = Process()
-        let native = arguments.count > 1 && admin != nil &&
+        let nativeModel = arguments.count > 1 &&
             (arguments[1] == "qwen3.8-27b" ||
              arguments[1] == "qwen3.8-27b-512k-q4_k_m" ||
              arguments[1] == "granite-4.2-30b-512k-q4_k_m" ||
              arguments[1] == "muse-glimmer-1.5-30b" ||
              arguments[1] == "all-MiniLM-L6-v2")
-        if native, let admin {
+        if nativeModel {
+            guard let admin else {
+                throw CommandError(message: "native admin is required to install \(arguments[1])")
+            }
             process.executableURL = URL(fileURLWithPath: admin)
             process.arguments = ["install"] + arguments + ["--json"]
         } else {
             guard let python, let script else {
-                throw CommandError(message: "native admin is required for this install")
+                let model = arguments.count > 1 ? arguments[1] : "this model"
+                throw CommandError(message: "Python dashboard support is required to install \(model)")
             }
             process.executableURL = URL(fileURLWithPath: python)
             process.arguments = [script] + ["install"] + arguments + ["--json"]

@@ -68,6 +68,18 @@ final class BackendTests: XCTestCase {
         XCTAssertEqual(museProcess.executableURL?.path, admin.path)
     }
 
+    func testUnsupportedInstallExplainsMissingPythonFallback() throws {
+        let backend = Backend(python: nil, script: nil, admin: "/tmp/admin")
+        XCTAssertThrowsError(try backend.install(
+            ["default", "qwen3.5-27b", "--accept-license", "apache-2.0"],
+            onState: { _ in },
+            finish: { _, _ in })) { error in
+                XCTAssertEqual(
+                    error.localizedDescription,
+                    "Python dashboard support is required to install qwen3.5-27b")
+            }
+    }
+
     func testNativeCatalogRoutingUsesAdmin() async throws {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

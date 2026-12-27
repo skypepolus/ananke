@@ -53,3 +53,12 @@ dkms.conf
 
 # debug information files
 *.dwo
+__pycache__/
+*.py[cod]
+.venv
+.venv-*
+.venv_*
+
+# The dashboard application bundle (app/AnankeDashboard/bundle.sh) and SwiftPM's build directory
+app/AnankeDashboard/build/
+app/AnankeDashboard/.build/

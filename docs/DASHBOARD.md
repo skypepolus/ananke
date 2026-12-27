@@ -143,7 +143,13 @@ the gateway's Unix socket.
 For Qwen3.8 (including its 512K YaRN profile), both Granite 4.2 30B Extended Q4 profiles, Muse Glimmer 1.5, and MiniLM, the native admin starts and observes
 `ananke-aot-install` when it is present and executable. The Granite entries
 share installed weights; select `granite-4.2-30b-512k-kivi8-g128-q4_k_m`
-for 524,288 active tokens and a 95.5 GiB runtime estimate. The native TUI and
+for 524,288 active tokens and a 95.5 GiB runtime estimate. A model's green
+precision badge means its AOT weights are present. Granite profiles also
+report `runtime_available`; when weights exist without the matching engine
+frontends/backend, Settings explains that the suite needs `make upgrade`.
+The model appears in Settings' default-model picker only after the runtime is
+present. Finishing an AOT install or pressing **Refresh** reloads this list;
+if the running app itself was replaced by an upgrade, reopen it. The native TUI and
 installed Swift window use this path directly. The legacy Python dashboard
 falls back to Python for unsupported model families. The Muse text, vision,
 vocabulary and controls artifacts are all converted by the C streaming

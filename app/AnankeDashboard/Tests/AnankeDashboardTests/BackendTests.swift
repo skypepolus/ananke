@@ -98,13 +98,14 @@ final class BackendTests: XCTestCase {
         let admin = directory.appendingPathComponent("admin")
         try """
         #!/bin/sh
-        printf '%s\n' '[{"name":"granite-4.2-30b-512k-kivi8-g128-q4_k_m","kind":"sharded","repo_id":"ibm-granite/granite-4.2-30b","revision":"rev","license":"apache-2.0","license_url":"license","repo_url":"repo","installed":["q4_k_m"],"precisions":["q4_k_m"],"sizes":{"fp16":1,"q4_k_m":2,"download":3},"quantizer":true}]'
+        printf '%s\n' '[{"name":"granite-4.2-30b-512k-kivi8-g128-q4_k_m","kind":"sharded","repo_id":"ibm-granite/granite-4.2-30b","revision":"rev","license":"apache-2.0","license_url":"license","repo_url":"repo","installed":["q4_k_m"],"precisions":["q4_k_m"],"sizes":{"fp16":1,"q4_k_m":2,"download":3},"quantizer":true,"runtime_available":false}]'
         """.write(to: admin, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: admin.path)
         let backend = Backend(python: "/bin/false", script: "/bin/false", admin: admin.path)
         let result = try await backend.models("sandbox")
         XCTAssertEqual(result.map(\.name), ["granite-4.2-30b-512k-kivi8-g128-q4_k_m"])
         XCTAssertEqual(result.first?.installed, ["q4_k_m"])
+        XCTAssertEqual(result.first?.runtimeAvailable, false)
     }
 
     func testFullPythonCatalogIsPreferredWhenAvailable() async throws {

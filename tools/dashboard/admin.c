@@ -1515,6 +1515,30 @@ static bool admin_file_exists(const char *path) {
     return stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode);
 }
 
+static bool admin_granite_runtime_available(const AdminPaths *paths, const char *name) {
+    const char *profile =
+        !strcmp(name, "granite-4.2-30b-512k-kivi8-g128-q4_k_m")
+            ? "granite-4.2/30b-512k-kivi8-g128"
+            : "granite-4.2/30b-512k";
+    char *create = admin_format("%s/bin/%s/granite_session_create", paths->moirae, profile);
+    char *input = admin_format("%s/bin/%s/granite_input_frontend", paths->moirae, profile);
+    char *output = admin_format("%s/bin/%s/granite_output_frontend", paths->moirae, profile);
+    char *shutdown = admin_format("%s/bin/%s/granite_shutdown", paths->moirae, profile);
+    char *backend = admin_format("%s/bin/%s/q4_k_m/granite_backend", paths->moirae, profile);
+    char *kernels = admin_format(
+        "%s/bin/%s/q4_k_m/granite_kernels.metallib", paths->moirae, profile);
+    bool available = admin_executable(create) && admin_executable(input) &&
+                     admin_executable(output) && admin_executable(shutdown) &&
+                     admin_executable(backend) && kernels && admin_file_exists(kernels);
+    free(create);
+    free(input);
+    free(output);
+    free(shutdown);
+    free(backend);
+    free(kernels);
+    return available;
+}
+
 static bool admin_muse_digest_current(
     const char *manifest, const char *key, const char *expected) {
     if (!manifest || !admin_file_exists(manifest)) return false;
@@ -1572,6 +1596,11 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
         if (i) admin_buffer_string(output, ",");
         admin_buffer_string(output, "{\"name\":");
         admin_json_string(output, item->name);
+        if (!strcmp(item->kind, "granite42")) {
+            admin_buffer_string(output, ",\"runtime_available\":");
+            admin_buffer_string(output,
+                admin_granite_runtime_available(paths, item->name) ? "true" : "false");
+        }
         admin_buffer_string(output, ",\"kind\":");
         admin_json_string(output,
             !strcmp(item->kind, "granite42") ? "sharded" :

@@ -62,6 +62,28 @@ def _muse_manifest_current(manifest, spec):
     )
 
 
+def _granite_runtime_available(root, name):
+    profile = {
+        "granite-4.2-30b": "granite-4.2/30b",
+        "granite-4.2-30b-512k-q4_k_m": "granite-4.2/30b-512k",
+        "granite-4.2-30b-512k-kivi8-g128-q4_k_m":
+            "granite-4.2/30b-512k-kivi8-g128",
+    }.get(name)
+    if profile is None:
+        return None
+    tools = root / "bin" / profile
+    backend = tools / "q4_k_m"
+    needed = (
+        tools / "granite_session_create",
+        tools / "granite_input_frontend",
+        tools / "granite_output_frontend",
+        tools / "granite_shutdown",
+        backend / "granite_backend",
+        backend / "granite_kernels.metallib",
+    )
+    return all(path.is_file() and os.access(path, os.X_OK) for path in needed[:5]) and needed[5].is_file()
+
+
 def catalog(moirae_root, moirai_root=None):
     """Every model the installer knows, as dictionaries, with what is installed under `moirae_root`."""
     installer = installer_module()
@@ -79,6 +101,9 @@ def catalog(moirae_root, moirai_root=None):
             entry = {"name": name, "kind": kind, "repo_id": spec["repo_id"], "revision": spec["revision"],
                      "license": spec["license"], "license_url": _license_url(installer, spec["license"]),
                      "repo_url": "https://huggingface.co/" + spec["repo_id"], "installed": [], "sizes": {}}
+            runtime_available = _granite_runtime_available(root, name)
+            if runtime_available is not None:
+                entry["runtime_available"] = runtime_available
             if kind == "qwen35":
                 precisions = spec.get("precisions", installer.QWEN35_PRECISIONS)
                 entry["precisions"] = list(precisions)

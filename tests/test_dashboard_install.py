@@ -434,6 +434,7 @@ class CommandTest(unittest.TestCase):
         kivi = found["granite-4.2-30b-512k-kivi8-g128-q4_k_m"]
         self.assertEqual(kivi["installed"], ["q4_k_m"])
         self.assertEqual(kivi["precisions"], ["q4_k_m"])
+        self.assertFalse(kivi["runtime_available"])
         self.assertEqual(found["muse-glimmer-1.5-30b"]["installed"], ["q4_k"])
         self.assertEqual(found["muse-glimmer-1.5-30b"]["precisions"], ["q4_k"])
         self.assertFalse(found["muse-glimmer-1.5-30b"]["text_assets_only"])
@@ -449,6 +450,34 @@ class CommandTest(unittest.TestCase):
                          + len(install.installer_module().SHARDED_MODELS)
                          + len(install.installer_module().QWEN35_MODELS)
                          + len(install.installer_module().MUSE_MODELS))
+
+    def test_granite_runtime_readiness_is_distinct_from_installed_weights(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weights = root / "bin/granite-4.2/30b/q4_k_m/qwen_weights_aot.bin"
+            weights.parent.mkdir(parents=True)
+            weights.write_bytes(b"x")
+            kivi = "granite-4.2-30b-512k-kivi8-g128-q4_k_m"
+
+            def entry():
+                return next(item for item in install.catalog(root) if item["name"] == kivi)
+
+            self.assertEqual(entry()["installed"], ["q4_k_m"])
+            self.assertFalse(entry()["runtime_available"])
+            profile = root / "bin/granite-4.2/30b-512k-kivi8-g128"
+            for name in ("granite_session_create", "granite_input_frontend",
+                         "granite_output_frontend", "granite_shutdown"):
+                path = profile / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n")
+                path.chmod(0o755)
+            backend = profile / "q4_k_m"
+            backend.mkdir(parents=True, exist_ok=True)
+            executable = backend / "granite_backend"
+            executable.write_text("#!/bin/sh\n")
+            executable.chmod(0o755)
+            (backend / "granite_kernels.metallib").write_bytes(b"x")
+            self.assertTrue(entry()["runtime_available"])
 
 
 class CliInstallTest(HomeCase):

@@ -76,8 +76,8 @@ def main():
     logits = result.logits[0].float().cpu().numpy()          # (seq, 262144)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(args.output, token_ids=np.asarray(token_ids, dtype=np.int64),
-             hidden_states=hidden, logits=logits)
+    np.savez_compressed(args.output, token_ids=np.asarray(token_ids, dtype=np.int64),
+                        hidden_states=hidden, logits=logits)
     print(f"Wrote {args.output}: tokens={token_ids} hidden={hidden.shape} logits={logits.shape}")
 
 

@@ -256,6 +256,7 @@ struct Backend {
              arguments[1] == "granite-4.2-30b-512k-q4_k_m" ||
              arguments[1] == "granite-4.2-30b-512k-kivi8-g128-q4_k_m" ||
              arguments[1] == "muse-glimmer-1.5-30b" ||
+             arguments[1] == "muse-glimmer-1.5-30b-kivi8-g128-q4_k" ||
              arguments[1] == "all-MiniLM-L6-v2")
         if nativeModel {
             guard let admin else {

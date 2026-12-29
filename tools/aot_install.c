@@ -33,7 +33,6 @@ enum { DISK_MARGIN_GIB = 2, MAX_URL = 2048, MAX_PATH = 4096 };
 #define QWEN_VISION "qwen3_5_vision_aot.bin"
 #define QWEN_VOCAB "qwen_vocab_aot.bin"
 
-static const char *MUSE_MODEL = "muse-glimmer-1.5-30b";
 static const char *MUSE_REPOSITORY =
     "meta-models/Muse-Glimmer-1.5-30B-GGUF";
 static const char *MUSE_REVISION =
@@ -1027,7 +1026,7 @@ static int muse_disk_preflight(
     return 0;
 }
 
-static void emit_muse_plan(const MuseWork *work) {
+static void emit_muse_plan(const MuseWork *work, const char *model) {
     const char *names[] = {
         "metadata", "weights_q4_k", "vision", "vocabulary"
     };
@@ -1037,10 +1036,9 @@ static void emit_muse_plan(const MuseWork *work) {
     };
     int any = 0;
     Buf output = {0};
-    buf_puts(
-        &output,
-        "{\"event\":\"plan\",\"model\":\""
-        "muse-glimmer-1.5-30b\",\"revision\":\"");
+    buf_puts(&output, "{\"event\":\"plan\",\"model\":");
+    json_put_str(&output, model);
+    buf_puts(&output, ",\"revision\":\"");
     buf_puts(&output, MUSE_REVISION);
     buf_puts(&output, "\",\"precisions\":[\"q4_k\"],\"phases\":[");
     for (size_t index = 0;
@@ -1185,7 +1183,7 @@ static int write_muse_manifest(
 }
 
 static int install_muse(
-    MuseWork *work, char *error, size_t error_size) {
+    MuseWork *work, const char *model, char *error, size_t error_size) {
     Manifest manifest = {0};
     Remote remote = {0};
     Qwen35Source source;
@@ -1206,7 +1204,7 @@ static int install_muse(
         invalidate_manifest(
             work->prefix, MUSE_MODEL, error, error_size))
         return -1;
-    emit_muse_plan(work);
+    emit_muse_plan(work, model);
     snprintf(
         remote.base, sizeof remote.base,
         "https://huggingface.co/%s/resolve/%s",
@@ -2344,7 +2342,7 @@ static void usage(FILE *file) {
             "       ananke-aot-install granite-4.2-30b-512k-q4_k_m|granite-4.2-30b-512k-kivi8-g128-q4_k_m [--prefix PATH]\n"
             "       --accept-license apache-2.0 [--precision q4_k_m] [--quantizer PATH]\n"
             "       [--force] [--progress-json]\n"
-            "       ananke-aot-install muse-glimmer-1.5-30b [--prefix PATH]\n"
+            "       ananke-aot-install " MUSE_MODEL "|" MUSE_KIVI_MODEL " [--prefix PATH]\n"
             "       --accept-license apache-2.0 [--precision q4_k] [--force] [--progress-json]\n"
             "       ananke-aot-install all-MiniLM-L6-v2 [--prefix PATH] --accept-license apache-2.0 [--force] [--progress-json]\n");
 }
@@ -2360,7 +2358,7 @@ int main(int argc, char **argv) {
     int is_granite = argc >= 2 && (!strcmp(argv[1], GRANITE_NATIVE_MODEL) ||
                                    !strcmp(argv[1], GRANITE_KIVI_MODEL));
     int is_qwen_512k = argc >= 2 && !strcmp(argv[1], QWEN_512K_NATIVE_MODEL);
-    int is_muse = argc >= 2 && !strcmp(argv[1], MUSE_MODEL);
+    int is_muse = argc >= 2 && (!strcmp(argv[1], MUSE_MODEL) || !strcmp(argv[1], MUSE_KIVI_MODEL));
     for (int i = 2; i < argc; i++)
         if (!strcmp(argv[i], "--progress-json")) progress_json = 1;
     if (argc < 2 || (strcmp(argv[1], MODEL) &&
@@ -2387,7 +2385,7 @@ int main(int argc, char **argv) {
                 q4 = 1;
             } else if (is_muse) {
                 snprintf(error, sizeof error,
-                         "muse-glimmer-1.5-30b comes in q4_k");
+                         "%s comes in q4_k", argv[1]);
                 goto fail;
             } else if (is_granite) {
                 snprintf(error, sizeof error,
@@ -2444,6 +2442,7 @@ int main(int argc, char **argv) {
     signal(SIGINT, terminated);
     lock_fd = lock_install(prefix,
                            is_granite ? GRANITE_ASSET_MODEL :
+                           is_muse ? MUSE_MODEL :
                            is_qwen_512k ? MODEL : argv[1],
                            error, sizeof error);
     if (lock_fd < 0) goto fail;
@@ -2482,7 +2481,7 @@ int main(int argc, char **argv) {
     } else if (is_granite) {
         if (install_granite(&granite, argv[1], error, sizeof error)) goto fail;
     } else if (is_muse) {
-        if (install_muse(&muse, error, sizeof error)) goto fail;
+        if (install_muse(&muse, argv[1], error, sizeof error)) goto fail;
     } else if (install_model(&work, quantizer, error, sizeof error)) goto fail;
     event("done", NULL, NULL, NULL, 0, 0);
     close(lock_fd);

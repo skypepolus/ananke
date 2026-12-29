@@ -144,7 +144,7 @@ For Qwen3.8 (including its 512K YaRN profile), both Granite 4.2 30B Extended Q4 
 `ananke-aot-install` when it is present and executable. The Granite entries
 share installed weights; select `granite-4.2-30b-512k-kivi8-g128-q4_k_m`
 for 524,288 active tokens and a 95.5 GiB runtime estimate. A model's green
-precision badge means its AOT weights are present. Granite profiles also
+precision badge means its AOT weights are present. Granite and Muse profiles also
 report `runtime_available`; when weights exist without the matching engine
 frontends/backend, Settings explains that the suite needs `make upgrade`.
 The model appears in Settings' default-model picker only after the runtime is
@@ -462,6 +462,7 @@ downloaded in full before conversion:
 | `qwen3.8-27b`, `qwen3.5-27b` | `fp16`, `q4_k_m` | `bin/<model>/fp16/`, `bin/<model>/q4_k_m/`, the vision tower and the vocabulary beside them: what the engines read |
 | `qwen3.8-27b-512k-q4_k_m` | `q4_k_m` | the standard `bin/qwen3.8-27b/q4_k_m/` weights, vision tower and vocabulary; only the engine/session binaries are a separate 512K profile |
 | `muse-glimmer-1.5-30b` | `q4_k` | the streamed text weights, `muse_vocab_aot.bin`, `muse_glimmer_vision_aot.bin`, `models/muse-glimmer-1.5-30b/muse_tokens.c` and `tokenizer.json`; `muse_all` supplies the multimodal backend and input/output/session programs |
+| `muse-glimmer-1.5-30b-kivi8-g128-q4_k` | `q4_k` | the same Muse assets and manifest; `muse_kivi8_g128_q4_k` supplies a separate experimental runtime with packed global K/V and FP16 sliding windows |
 | `granite-4.2-30b` | `fp16`, `q8_0`, `q4_k_m` | `bin/granite-4.2/30b/<precision>/qwen_weights_aot.bin`, plus the shared vocabulary; used by ordinary and 512K profiles |
 | the sharded models (Codestral, Granite-H, DeepSeek, Kanana, RWKV-7) | `fp16`, `q8_0` | `weights/<model>-<precision>.aot` and `models/<model>/` |
 | MiniLM, TinyRoBERTa | (fixed) | `weights/<model>.aot` and `models/<model>/` |

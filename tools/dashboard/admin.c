@@ -1356,10 +1356,10 @@ static int admin_install(const AdminPaths *paths, const char *model,
         strcmp(model, "all-MiniLM-L6-v2") &&
         strcmp(model, "granite-4.2-30b-512k-q4_k_m") &&
         strcmp(model, "granite-4.2-30b-512k-kivi8-g128-q4_k_m") &&
-        strcmp(model, "muse-glimmer-1.5-30b")) {
+        strcmp(model, MUSE_MODEL) && strcmp(model, MUSE_KIVI_MODEL)) {
         admin_error("the native installer supports qwen3.8-27b, qwen3.8-27b-512k-q4_k_m, "
                     "granite-4.2-30b-512k-q4_k_m, granite-4.2-30b-512k-kivi8-g128-q4_k_m, "
-                    "muse-glimmer-1.5-30b, "
+                    MUSE_MODEL ", " MUSE_KIVI_MODEL ", "
                     "and all-MiniLM-L6-v2");
         free(installer);
         return 2;
@@ -1480,6 +1480,12 @@ typedef struct {
      "granite-4.2/30b", "granite-4.2-30b", "granite42", \
      58553607904ULL, 58554646528ULL, 17717919744ULL, 0, (gib) * (1ULL << 30)}
 
+#define MUSE_PROFILE(id, gib) \
+    {id, "meta-models/Muse-Glimmer-1.5-30B-GGUF", \
+     "916bf4e6737f6e99751310a7d4c569f21da516aa", "apache-2.0", \
+     MUSE_MODEL, MUSE_MODEL, "muse", 17350567200ULL, 0, \
+     MUSE_OFFICIAL_TEXT_AOT_SIZE, MUSE_OFFICIAL_VISION_AOT_SIZE, (gib) * (1ULL << 30)}
+
 static const AdminModelCatalog ADMIN_MODELS[] = {
     {"qwen3.8-27b", "Qwen/Qwen3.8-27B",
      "37561816e66b5b9153b1b64c10968c18c1e6f4a0", "apache-2.0",
@@ -1497,11 +1503,8 @@ static const AdminModelCatalog ADMIN_MODELS[] = {
      0, 0, 0, 0, 0},
     GRANITE_30B_PROFILE("granite-4.2-30b-512k-q4_k_m", 70),
     GRANITE_30B_PROFILE("granite-4.2-30b-512k-kivi8-g128-q4_k_m", 79),
-    {"muse-glimmer-1.5-30b", "meta-models/Muse-Glimmer-1.5-30B-GGUF",
-     "916bf4e6737f6e99751310a7d4c569f21da516aa", "apache-2.0",
-     "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b", "muse",
-     17350567200ULL, 0, 15677014016ULL, 3851386880ULL,
-     19ULL * 1024ULL * 1024ULL * 1024ULL}
+    MUSE_PROFILE(MUSE_MODEL, 19),
+    MUSE_PROFILE(MUSE_KIVI_MODEL, 13),
 };
 
 static const AdminModelCatalog *admin_catalog_entry(const char *name) {
@@ -1515,28 +1518,29 @@ static bool admin_file_exists(const char *path) {
     return stat(path, &metadata) == 0 && S_ISREG(metadata.st_mode);
 }
 
-static bool admin_granite_runtime_available(const AdminPaths *paths, const char *name) {
-    const char *profile =
-        !strcmp(name, "granite-4.2-30b-512k-kivi8-g128-q4_k_m")
-            ? "granite-4.2/30b-512k-kivi8-g128"
-            : "granite-4.2/30b-512k";
-    char *create = admin_format("%s/bin/%s/granite_session_create", paths->moirae, profile);
-    char *input = admin_format("%s/bin/%s/granite_input_frontend", paths->moirae, profile);
-    char *output = admin_format("%s/bin/%s/granite_output_frontend", paths->moirae, profile);
-    char *shutdown = admin_format("%s/bin/%s/granite_shutdown", paths->moirae, profile);
-    char *backend = admin_format("%s/bin/%s/q4_k_m/granite_backend", paths->moirae, profile);
-    char *kernels = admin_format(
-        "%s/bin/%s/q4_k_m/granite_kernels.metallib", paths->moirae, profile);
-    bool available = admin_executable(create) && admin_executable(input) &&
-                     admin_executable(output) && admin_executable(shutdown) &&
-                     admin_executable(backend) && kernels && admin_file_exists(kernels);
-    free(create);
-    free(input);
-    free(output);
-    free(shutdown);
-    free(backend);
-    free(kernels);
-    return available;
+static bool admin_runtime_available(const AdminPaths *paths, const AdminModelCatalog *item) {
+    const bool muse = !strcmp(item->kind, "muse");
+    const char *profile;
+    if (muse)
+        profile = !strcmp(item->name, MUSE_KIVI_MODEL) ? MUSE_KIVI_PROFILE "/q4_k" : MUSE_MODEL "/q4_k";
+    else
+        profile = !strcmp(item->name, "granite-4.2-30b-512k-kivi8-g128-q4_k_m")
+            ? "granite-4.2/30b-512k-kivi8-g128" : "granite-4.2/30b-512k";
+    const char *files[] = {
+        muse ? "muse_session_create" : "granite_session_create",
+        muse ? "muse_input_frontend" : "granite_input_frontend",
+        muse ? "muse_output_frontend" : "granite_output_frontend",
+        muse ? "muse_shutdown" : "granite_shutdown",
+        muse ? "muse_glimmer_backend" : "q4_k_m/granite_backend",
+        muse ? "muse_glimmer_kernels.metallib" : "q4_k_m/granite_kernels.metallib"
+    };
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i) {
+        char *path = admin_format("%s/bin/%s/%s", paths->moirae, profile, files[i]);
+        bool available = path && (i == 5 ? admin_file_exists(path) : admin_executable(path));
+        free(path);
+        if (!available) return false;
+    }
+    return true;
 }
 
 static bool admin_muse_digest_current(
@@ -1596,10 +1600,10 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
         if (i) admin_buffer_string(output, ",");
         admin_buffer_string(output, "{\"name\":");
         admin_json_string(output, item->name);
-        if (!strcmp(item->kind, "granite42")) {
+        if (is_muse || !strcmp(item->kind, "granite42")) {
             admin_buffer_string(output, ",\"runtime_available\":");
             admin_buffer_string(output,
-                admin_granite_runtime_available(paths, item->name) ? "true" : "false");
+                admin_runtime_available(paths, item) ? "true" : "false");
         }
         admin_buffer_string(output, ",\"kind\":");
         admin_json_string(output,

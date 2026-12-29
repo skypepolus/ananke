@@ -257,8 +257,10 @@ QWEN35_MODELS = {
 QWEN35_WEIGHTS = "qwen3_5_weights_aot.bin"
 QWEN35_VISION = "qwen3_5_vision_aot.bin"
 QWEN35_VOCAB = "qwen_vocab_aot.bin"
+MUSE_MODEL = "muse-glimmer-1.5-30b"
+MUSE_KIVI_PROFILE = MUSE_MODEL + "-kivi8-g128"
 MUSE_MODELS = {
-    "muse-glimmer-1.5-30b": {
+    MUSE_MODEL: {
         "repo_id": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
         "revision": "916bf4e6737f6e99751310a7d4c569f21da516aa",
         "license": "apache-2.0",
@@ -290,11 +292,13 @@ MUSE_MODELS = {
             "3db8b81e9a0a00e338a4f7b2c19456f73f6fad1465cd15274594bd4f70ae2bfc",
         "tokenizer_sha256":
             "9911769d730b83c742651fde7c96f0e728f07cf464ba3325277594b6f2ecca71",
-        "family": "muse-glimmer-1.5-30b",
+        "family": MUSE_MODEL,
         "weights_file": "muse_glimmer_weights_aot.bin",
         "runtime_files": (),
     },
 }
+MUSE_MODELS[MUSE_KIVI_PROFILE + "-q4_k"] = dict(
+    MUSE_MODELS[MUSE_MODEL], asset_model=MUSE_MODEL, runtime_family=MUSE_KIVI_PROFILE)
 LICENSE_URLS = {"apache-2.0": "https://www.apache.org/licenses/LICENSE-2.0"}
 
 # Set by --progress-json: a callable that takes one dict per event, in place of the progress bar.
@@ -873,9 +877,10 @@ def preflight(model, precisions, prefix, force=False):
         output = family / "q4_k" / spec["weights_file"]
         vocabulary = family / spec["vocabulary_file"]
         vision = family / spec["vision_file"]
-        controls = prefix / "models" / model / spec["controls_file"]
-        tokenizer = prefix / "models" / model / spec["tokenizer_file"]
-        manifest = prefix / "models" / model / "aot-manifest.json"
+        model_dir = prefix / "models" / spec.get("asset_model", model)
+        controls = model_dir / spec["controls_file"]
+        tokenizer = model_dir / spec["tokenizer_file"]
+        manifest = model_dir / "aot-manifest.json"
         pinned_manifest = weight_recorded = (
             vocabulary_recorded) = vision_recorded = False
         if manifest.is_file():
@@ -1029,7 +1034,7 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
     output = family / "q4_k" / spec["weights_file"]
     vocabulary = family / spec["vocabulary_file"]
     vision = family / spec["vision_file"]
-    model_dir = prefix / "models" / name
+    model_dir = prefix / "models" / spec.get("asset_model", name)
     controls = model_dir / spec["controls_file"]
     tokenizer = model_dir / spec["tokenizer_file"]
     manifest = model_dir / "aot-manifest.json"
@@ -1402,7 +1407,7 @@ def main(argv=None):
                     spec["repo_id"], spec["license"])).strip().lower()
             if answer in ("y", "yes"):
                 accepted.add(spec["license"])
-    if args.model == "muse-glimmer-1.5-30b":
+    if args.model in (MUSE_MODEL, MUSE_KIVI_PROFILE + "-q4_k"):
         native = native_installer()
         if not native:
             parser.exit(

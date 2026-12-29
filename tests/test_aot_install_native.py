@@ -113,22 +113,17 @@ class NativeQwenInstallTests(unittest.TestCase):
         self.assertEqual(events[0]["phase"], "finish")
 
     def test_muse_is_a_supported_native_model_before_network_access(self):
-        with tempfile.TemporaryDirectory() as directory:
-            no_license = self.run_installer(
-                "muse-glimmer-1.5-30b", "--prefix", directory,
-                "--precision", "q4_k", "--progress-json")
-            wrong_precision = self.run_installer(
-                "muse-glimmer-1.5-30b", "--prefix", directory,
-                "--accept-license", "apache-2.0",
-                "--precision", "q4_k_m", "--progress-json")
-        self.assertEqual(no_license.returncode, 1)
-        self.assertIn(
-            "not accepted",
-            json.loads(no_license.stdout.splitlines()[-1])["message"])
-        self.assertEqual(wrong_precision.returncode, 1)
-        self.assertIn(
-            "comes in q4_k",
-            json.loads(wrong_precision.stdout.splitlines()[-1])["message"])
+        for model in ("muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k"):
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as directory:
+                no_license = self.run_installer(
+                    model, "--prefix", directory, "--precision", "q4_k", "--progress-json")
+                wrong_precision = self.run_installer(
+                    model, "--prefix", directory, "--accept-license", "apache-2.0",
+                    "--precision", "q4_k_m", "--progress-json")
+                self.assertEqual(no_license.returncode, 1)
+                self.assertIn("not accepted", json.loads(no_license.stdout.splitlines()[-1])["message"])
+                self.assertEqual(wrong_precision.returncode, 1)
+                self.assertIn("comes in q4_k", json.loads(wrong_precision.stdout.splitlines()[-1])["message"])
 
     def test_extended_qwen_q4_is_a_native_no_op_over_shared_assets(self):
         with tempfile.TemporaryDirectory() as directory:

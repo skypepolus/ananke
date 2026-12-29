@@ -22,7 +22,7 @@ socket, and the separate OpenAI proxy is the only HTTP listener.
 Prompt and reply text travel as bytes framed by ASCII control characters.
 Standard input and standard output of the two frontends carry nothing but
 this protocol; human-only progress and error messages go to standard error.
-Structured replay progress below is a reserved client-facing control, not model
+Structured prefill and replay progress below are reserved client-facing controls, not model
 text.
 Between the processes, tokens are never copied: they live in the session's
 shared history, and small datagrams say which part of it to read.
@@ -37,6 +37,7 @@ shared history, and small datagrams say which part of it to read.
 | `0x04` | EOT | no more messages | | the stream ends (`--stream`) |
 | `0x06` | ACK | | prompt accepted | |
 | `0x0E` | SO | | | replay progress starts |
+| `0x0F` | SI | | | prompt prefill progress starts |
 | `0x15` | NAK | | history busy, retry | |
 | `0x17` | ETB | | | the reply was cut off |
 | `0x18` | CAN | | message rejected | the backend failed |
@@ -59,7 +60,8 @@ GS name SUB            a control token by name (input: --raw only); the name is 
                        contain non-ASCII characters, as in DeepSeek's <｜User｜>
 US digits SUB          a token ID in decimal, 0 allowed (input: --raw only)
 US \xXX SUB            any byte
-SO current/total SUB   output-side replay progress in tokens (outside a reply; model text never sees it)
+SO current/total SUB   output-side progress including replay of saved history
+SI current/total SUB   output-side progress for newly submitted input only
 FS name SUB            a picture or video (input: --raw only, models that take them): name is 1-64 characters
                        of [A-Za-z0-9._-], not starting with a dot
 ```
@@ -176,6 +178,15 @@ template makes for the same message. `--raw` adds nothing: for RWKV, which start
 reports them as control tokens).
 
 ## Reading replies
+
+Before STX, long prompts may produce progress frames about once per second
+as work completes. The counts are unsigned decimal integers, with
+`0 <= current <= total` and `total > 0`. The total excludes any checkpoint
+prefix already restored. Within a batch, `current` includes the fraction of
+its tokens' layer work that has completed on the GPU. It is a progress
+measure, not a resumable offset. A gateway can label SI as replay when it
+submitted a whole conversation as a new prompt. Only forward movement
+renews the reply inactivity timer; neither frame is assistant content.
 
 The output frontend writes each reply to standard output as
 

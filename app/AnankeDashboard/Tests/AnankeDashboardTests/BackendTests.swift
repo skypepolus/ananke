@@ -43,6 +43,18 @@ final class BackendTests: XCTestCase {
         await fulfillment(of: [graniteExpectation], timeout: 5)
         XCTAssertEqual(graniteProcess.executableURL?.path, admin.path)
 
+        let graniteKiviExpectation = XCTestExpectation(description: "Granite KIVI install finished")
+        let graniteKiviProcess = try backend.install(
+            ["default", "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
+             "--accept-license", "apache-2.0"],
+            onState: { _ in },
+            finish: { code, _ in
+                XCTAssertEqual(code, 0)
+                graniteKiviExpectation.fulfill()
+            })
+        await fulfillment(of: [graniteKiviExpectation], timeout: 5)
+        XCTAssertEqual(graniteKiviProcess.executableURL?.path, admin.path)
+
         let qwen512Expectation = XCTestExpectation(description: "Qwen 512K install finished")
         let qwen512Process = try backend.install(
             ["default", "qwen3.8-27b-512k-q4_k_m",
@@ -55,17 +67,18 @@ final class BackendTests: XCTestCase {
         await fulfillment(of: [qwen512Expectation], timeout: 5)
         XCTAssertEqual(qwen512Process.executableURL?.path, admin.path)
 
-        let museExpectation = XCTestExpectation(description: "Muse install finished")
-        let museProcess = try backend.install(
-            ["default", "muse-glimmer-1.5-30b",
-             "--accept-license", "apache-2.0", "--precision", "q4_k"],
-            onState: { _ in },
-            finish: { code, _ in
-                XCTAssertEqual(code, 0)
-                museExpectation.fulfill()
-            })
-        await fulfillment(of: [museExpectation], timeout: 5)
-        XCTAssertEqual(museProcess.executableURL?.path, admin.path)
+        for model in ["muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k"] {
+            let museExpectation = XCTestExpectation(description: "\(model) install finished")
+            let museProcess = try backend.install(
+                ["default", model, "--accept-license", "apache-2.0", "--precision", "q4_k"],
+                onState: { _ in },
+                finish: { code, _ in
+                    XCTAssertEqual(code, 0)
+                    museExpectation.fulfill()
+                })
+            await fulfillment(of: [museExpectation], timeout: 5)
+            XCTAssertEqual(museProcess.executableURL?.path, admin.path)
+        }
     }
 
     func testUnsupportedInstallExplainsMissingPythonFallback() throws {
@@ -84,11 +97,16 @@ final class BackendTests: XCTestCase {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let admin = directory.appendingPathComponent("admin")
-        try "#!/bin/sh\nprintf '[]\\n'\n".write(to: admin, atomically: true, encoding: .utf8)
+        try """
+        #!/bin/sh
+        printf '%s\n' '[{"name":"granite-4.2-30b-512k-kivi8-g128-q4_k_m","kind":"sharded","repo_id":"ibm-granite/granite-4.2-30b","revision":"rev","license":"apache-2.0","license_url":"license","repo_url":"repo","installed":["q4_k_m"],"precisions":["q4_k_m"],"sizes":{"fp16":1,"q4_k_m":2,"download":3},"quantizer":true,"runtime_available":false}]'
+        """.write(to: admin, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: admin.path)
         let backend = Backend(python: "/bin/false", script: "/bin/false", admin: admin.path)
         let result = try await backend.models("sandbox")
-        XCTAssertTrue(result.isEmpty)
+        XCTAssertEqual(result.map(\.name), ["granite-4.2-30b-512k-kivi8-g128-q4_k_m"])
+        XCTAssertEqual(result.first?.installed, ["q4_k_m"])
+        XCTAssertEqual(result.first?.runtimeAvailable, false)
     }
 
     func testFullPythonCatalogIsPreferredWhenAvailable() async throws {

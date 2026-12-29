@@ -63,6 +63,15 @@ struct ModelsTab: View {
                 Text("\(entry.repoId) · \(entry.license)" +
                      (entry.downloadBytes > 0 ? " · \(formatBytes(entry.downloadBytes)) to stream" : ""))
                     .font(.caption).foregroundStyle(.secondary)
+                if !entry.installed.isEmpty && entry.runtimeAvailable == false {
+                    Label("Weights are installed, but this engine runtime is missing. Run `make upgrade` or " +
+                          "reinstall the suite, then reload the dashboard.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                } else if entry.runtimeAvailable == true {
+                    Label("Gateway runtime installed", systemImage: "checkmark.circle")
+                        .font(.caption).foregroundStyle(.green)
+                }
             }
             Spacer()
             Button(entry.installed.isEmpty ? "Install…" : "Add or rebuild…") { choosing = entry }
@@ -82,9 +91,12 @@ struct InstallSheet: View {
     @State private var companions: Set<String> = []
 
     private var choosesPrecision: Bool { entry.kind == "qwen35" }
+    private var isGraniteExtended: Bool {
+        entry.name == "granite-4.2-30b-512k-q4_k_m" ||
+        entry.name == "granite-4.2-30b-512k-kivi8-g128-q4_k_m"
+    }
     private var missingGraniteQuantizer: Bool {
-        entry.name == "granite-4.2-30b-512k-q4_k_m" &&
-        entry.quantizer == false
+        isGraniteExtended && entry.quantizer == false
     }
 
     private var precisions: [String] {
@@ -100,7 +112,7 @@ struct InstallSheet: View {
             return (entry.sizes["q4_k"] ?? 0) + (entry.sizes["vocabulary"] ?? 0) +
                 (entry.sizes["controls"] ?? 0) + (entry.sizes["vision"] ?? 0)
         }
-        if entry.name == "granite-4.2-30b-512k-q4_k_m" {
+        if isGraniteExtended {
             return (entry.sizes["fp16"] ?? 0) + (entry.sizes["q4_k_m"] ?? 0)
         }
         guard choosesPrecision else { return entry.downloadBytes }
@@ -117,6 +129,12 @@ struct InstallSheet: View {
                 .foregroundStyle(.secondary)
             if entry.textAssetsOnly == true {
                 Label("This stage installs only the text assets; the execution engine is not included yet.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            if !entry.installed.isEmpty && entry.runtimeAvailable == false {
+                Label("The AOT installer writes shared weights only. Installing these weights does not add the "
+                      + "Granite engine programs; Settings can offer this model after `make upgrade` or a suite reinstall.",
                       systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange)
             }

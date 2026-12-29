@@ -99,7 +99,9 @@ class RegistryTest(HomeCase):
             "  \"default_model\": \"alpha-q4_k_m\",\n"
             "  \"models\": {\n"
             "    \"alpha-q4_k_m\": {\"chat_template\": \"alpha\"},\n"
-            "    \"beta-fp16\": {\"chat_template\": \"beta\"}\n"
+            "    \"beta-fp16\": {\"chat_template\": \"beta\"},\n"
+            "    \"granite-4.2-30b-512k-kivi8-g128-q4_k_m\": "
+            "{\"chat_template\": \"granite-4.2-30b-512k-kivi8-g128\"}\n"
             "  }\n"
             "}\n"
             "JSON\n")
@@ -114,7 +116,8 @@ class RegistryTest(HomeCase):
             env=environment, capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(completed.stdout), {
             "default": "alpha-q4_k_m",
-            "models": ["alpha-q4_k_m", "beta-fp16"],
+            "models": ["alpha-q4_k_m", "beta-fp16",
+                       "granite-4.2-30b-512k-kivi8-g128-q4_k_m"],
         })
 
     def test_native_clone_matches_structure_and_registration(self):

@@ -88,6 +88,7 @@ final class DashboardModel: ObservableObject {
                     processes = snapshot.processes ?? [:]
                     lastScan = Date()
                     if !installations.contains(where: { $0.name == selection }) { selection = "default" }
+                    if let name = selection { loadGatewayModels(name) }
                 } else {
                     let data = try await backend.run(["processes", "--json"])
                     processes = try JSONDecoder().decode([String: ProcessGroup].self, from: data)
@@ -247,6 +248,7 @@ final class DashboardModel: ObservableObject {
     /// Reads the selected installation's settings and conversations.
     func loadDetail() {
         guard let backend, let name = selection else { return }
+        loadModels()
         if !feedKey.hasPrefix(name + "|") {    // another installation: its calls are not these
             stopFeed()
             toolEvents = []
@@ -429,6 +431,7 @@ final class DashboardModel: ObservableObject {
             fail("install of \(name) failed: \(detail.isEmpty ? "exit status \(status)" : detail)")
         }
         loadModels()
+        if let name = selection { loadGatewayModels(name) }
         refresh(full: true)
     }
 

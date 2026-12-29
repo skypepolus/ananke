@@ -203,15 +203,26 @@ struct GatewaySection: View {
 
     @ViewBuilder private var startRow: some View {
         if let list = model.gatewayModels {
-            HStack {
-                Picker("Default model", selection: $chosen) {
-                    ForEach(list.models, id: \.self) { Text($0).tag($0) }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Picker("Default model", selection: $chosen) {
+                        ForEach(list.models, id: \.self) { Text($0).tag($0) }
+                    }
+                    .frame(maxWidth: 420)
+                    Button("Start") { model.startGateway(installation.name, model: chosen) }
+                        .disabled(model.busy || chosen.isEmpty)
+                        .help("Start a gateway for this installation")
+                    if model.busy { ProgressView().controlSize(.small) }
                 }
-                .frame(maxWidth: 420)
-                Button("Start") { model.startGateway(installation.name, model: chosen) }
-                    .disabled(model.busy || chosen.isEmpty)
-                .help("Start a gateway for this installation")
-                if model.busy { ProgressView().controlSize(.small) }
+                let unavailable = model.modelEntries.filter {
+                !$0.installed.isEmpty && $0.runtimeAvailable == false
+                }
+                if !unavailable.isEmpty {
+                Label("Weights installed but runtime unavailable for \(unavailable.map(\.name).joined(separator: ", ")). "
+                      + "Run `make upgrade` for the suite, then reload.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+                }
             }
             .onAppear { adopt(list) }
             .onChange(of: list) { new in adopt(new) }

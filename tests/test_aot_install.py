@@ -212,6 +212,8 @@ class AotInstallTests(unittest.TestCase):
                     mock.patch.object(INSTALLER, "find_quantizer") as quantizer:
                 INSTALLER.install_sharded(
                     "granite-4.2-30b", prefix, {"apache-2.0"}, "q4_k_m")
+                INSTALLER.main(["granite-4.2-30b-512k-kivi8-g128-q4_k_m",
+                                "--prefix", directory, "--accept-license", "apache-2.0"])
             manifest.assert_not_called()
             quantizer.assert_not_called()
 

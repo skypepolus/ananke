@@ -15,6 +15,7 @@ ADMIN = PROGRAM.with_name("ananke-admin")
 MINILM_DRIVER = PROGRAM.with_name("minilm-native-test")
 QWEN_REVISION = "37561816e66b5b9153b1b64c10968c18c1e6f4a0"
 GRANITE_MODEL = "granite-4.2-30b-512k-q4_k_m"
+GRANITE_KIVI_MODEL = "granite-4.2-30b-512k-kivi8-g128-q4_k_m"
 GRANITE_ASSET = "granite-4.2-30b"
 GRANITE_REVISION = "9e668ce1c538387ef24d3644e9b0606647762636"
 QWEN_512K_MODEL = "qwen3.8-27b-512k-q4_k_m"
@@ -112,22 +113,17 @@ class NativeQwenInstallTests(unittest.TestCase):
         self.assertEqual(events[0]["phase"], "finish")
 
     def test_muse_is_a_supported_native_model_before_network_access(self):
-        with tempfile.TemporaryDirectory() as directory:
-            no_license = self.run_installer(
-                "muse-glimmer-1.5-30b", "--prefix", directory,
-                "--precision", "q4_k", "--progress-json")
-            wrong_precision = self.run_installer(
-                "muse-glimmer-1.5-30b", "--prefix", directory,
-                "--accept-license", "apache-2.0",
-                "--precision", "q4_k_m", "--progress-json")
-        self.assertEqual(no_license.returncode, 1)
-        self.assertIn(
-            "not accepted",
-            json.loads(no_license.stdout.splitlines()[-1])["message"])
-        self.assertEqual(wrong_precision.returncode, 1)
-        self.assertIn(
-            "comes in q4_k",
-            json.loads(wrong_precision.stdout.splitlines()[-1])["message"])
+        for model in ("muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k"):
+            with self.subTest(model=model), tempfile.TemporaryDirectory() as directory:
+                no_license = self.run_installer(
+                    model, "--prefix", directory, "--precision", "q4_k", "--progress-json")
+                wrong_precision = self.run_installer(
+                    model, "--prefix", directory, "--accept-license", "apache-2.0",
+                    "--precision", "q4_k_m", "--progress-json")
+                self.assertEqual(no_license.returncode, 1)
+                self.assertIn("not accepted", json.loads(no_license.stdout.splitlines()[-1])["message"])
+                self.assertEqual(wrong_precision.returncode, 1)
+                self.assertIn("comes in q4_k", json.loads(wrong_precision.stdout.splitlines()[-1])["message"])
 
     def test_extended_qwen_q4_is_a_native_no_op_over_shared_assets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -151,15 +147,29 @@ class NativeQwenInstallTests(unittest.TestCase):
     def test_granite_extended_q4_install_is_native_and_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:
             self.write_granite_metadata(directory)
-            result = self.run_installer(
-                GRANITE_MODEL, "--prefix", directory,
-                "--accept-license", "apache-2.0",
-                "--precision", "q4_k_m", "--progress-json")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        events = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual([event["event"] for event in events], ["phase", "done"])
-        self.assertEqual(events[0]["phase"], "finish")
-        self.assertIn("already installed", events[0]["message"])
+            for model in (GRANITE_MODEL, GRANITE_KIVI_MODEL):
+                with self.subTest(model=model):
+                    result = self.run_installer(
+                        model, "--prefix", directory,
+                        "--accept-license", "apache-2.0",
+                        "--precision", "q4_k_m", "--progress-json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    events = [json.loads(line) for line in result.stdout.splitlines()]
+                    self.assertEqual([event["event"] for event in events], ["phase", "done"])
+                    self.assertEqual(events[0]["phase"], "finish")
+                    self.assertIn(model + " is already installed", events[0]["message"])
+
+    def test_granite_kivi_respects_the_shared_asset_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.write_granite_metadata(directory)
+            lock_path = Path(directory) / "models/granite-4.2-30b/.install.lock"
+            with lock_path.open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                result = self.run_installer(
+                    GRANITE_KIVI_MODEL, "--prefix", directory,
+                    "--accept-license", "apache-2.0", "--progress-json")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("lock", json.loads(result.stdout.splitlines()[-1])["message"])
 
     def test_admin_installs_granite_through_the_native_installer(self):
         with tempfile.TemporaryDirectory() as directory:

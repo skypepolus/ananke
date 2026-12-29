@@ -17,6 +17,11 @@ import time
 from pathlib import Path
 
 INSTALLER = Path(__file__).resolve().parents[1] / "aot_install.py"
+NATIVE_MODELS = (
+    "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
+    "granite-4.2-30b-512k-q4_k_m", "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
+    "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k", "all-MiniLM-L6-v2",
+)
 PHASE_NAMES = {"metadata": "downloading metadata", "vocabulary": "converting the vocabulary",
                "weights": "streaming FP16 weights", "weights_q4_k": "streaming Q4_K weights",
                "weights_q4_k_m": "streaming Q4_K_M weights",
@@ -57,6 +62,28 @@ def _muse_manifest_current(manifest, spec):
     )
 
 
+def _granite_runtime_available(root, name):
+    profile = {
+        "granite-4.2-30b": "granite-4.2/30b",
+        "granite-4.2-30b-512k-q4_k_m": "granite-4.2/30b-512k",
+        "granite-4.2-30b-512k-kivi8-g128-q4_k_m":
+            "granite-4.2/30b-512k-kivi8-g128",
+    }.get(name)
+    if profile is None:
+        return None
+    tools = root / "bin" / profile
+    backend = tools / "q4_k_m"
+    needed = (
+        tools / "granite_session_create",
+        tools / "granite_input_frontend",
+        tools / "granite_output_frontend",
+        tools / "granite_shutdown",
+        backend / "granite_backend",
+        backend / "granite_kernels.metallib",
+    )
+    return all(path.is_file() and os.access(path, os.X_OK) for path in needed[:5]) and needed[5].is_file()
+
+
 def catalog(moirae_root, moirai_root=None):
     """Every model the installer knows, as dictionaries, with what is installed under `moirae_root`."""
     installer = installer_module()
@@ -74,6 +101,9 @@ def catalog(moirae_root, moirai_root=None):
             entry = {"name": name, "kind": kind, "repo_id": spec["repo_id"], "revision": spec["revision"],
                      "license": spec["license"], "license_url": _license_url(installer, spec["license"]),
                      "repo_url": "https://huggingface.co/" + spec["repo_id"], "installed": [], "sizes": {}}
+            runtime_available = _granite_runtime_available(root, name)
+            if runtime_available is not None:
+                entry["runtime_available"] = runtime_available
             if kind == "qwen35":
                 precisions = spec.get("precisions", installer.QWEN35_PRECISIONS)
                 entry["precisions"] = list(precisions)
@@ -87,13 +117,20 @@ def catalog(moirae_root, moirai_root=None):
                 entry["precisions"] = list(spec["precisions"])
                 entry["sizes"] = dict(spec["sizes"], download=spec["download_bytes"])
                 family = root / "bin" / spec["family"]
-                manifest = root / "models" / name / "aot-manifest.json"
+                runtime = root / "bin" / spec.get("runtime_family", spec["family"]) / "q4_k"
+                entry["runtime_available"] = (
+                    all((runtime / tool).is_file() and os.access(runtime / tool, os.X_OK)
+                        for tool in ("muse_session_create", "muse_input_frontend", "muse_output_frontend",
+                                     "muse_shutdown", "muse_glimmer_backend"))
+                    and (runtime / "muse_glimmer_kernels.metallib").is_file())
+                model_dir = root / "models" / spec.get("asset_model", name)
+                manifest = model_dir / "aot-manifest.json"
                 assets = (
                     family / "q4_k" / spec["weights_file"],
                     family / spec["vision_file"],
                     family / spec["vocabulary_file"],
-                    root / "models" / name / spec["controls_file"],
-                    root / "models" / name / spec["tokenizer_file"],
+                    model_dir / spec["controls_file"],
+                    model_dir / spec["tokenizer_file"],
                     manifest,
                 )
                 if all(path.is_file() for path in assets) and _muse_manifest_current(manifest, spec):
@@ -106,8 +143,7 @@ def catalog(moirae_root, moirai_root=None):
                     if spec.get("output_dir"):
                         entry["sizes"] = dict(spec["sizes"], download=spec["download_bytes"])
                         entry["quantizer"] = (
-                            (native_ready and name ==
-                             "granite-4.2-30b-512k-q4_k_m") or
+                            (native_ready and name in NATIVE_MODELS) or
                             installer.find_quantizer(root) is not None)
                         entry["installed"] = [
                             p for p in entry["precisions"]
@@ -155,16 +191,10 @@ def command(model, prefix, precisions, accept, quantizer=None, force=False, nati
     if accept != license_id:
         raise InstallError("the %s license of %s has not been accepted (it is %s)" % (
             license_id, table[model]["repo_id"], "not given" if not accept else "for %s" % accept))
-    native_models = (
-        "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
-        "granite-4.2-30b-512k-q4_k_m",
-        "muse-glimmer-1.5-30b",
-        "all-MiniLM-L6-v2",
-    )
-    if native_installer is not None and model not in native_models:
+    if native_installer is not None and model not in NATIVE_MODELS:
         raise InstallError(
             "the native installer supports only Qwen3.8, its 512K Q4 profile, "
-            "the Granite 4.2 30B 512K Q4 profile, Muse Glimmer 1.5, "
+            "the Granite 4.2 30B 512K Q4 profiles, Muse Glimmer 1.5, "
             "and MiniLM")
     if native_installer is not None and (
             not Path(native_installer).is_file() or not os.access(native_installer, os.X_OK)):
@@ -297,10 +327,7 @@ def preflight(moirae_root, model, precisions=None, force=False):
              **installer.MUSE_MODELS}
     if model not in table:
         raise InstallError("unknown model %s" % model)
-    default = (("q4_k",) if model in installer.MUSE_MODELS else
-               ("q4_k_m",) if model in (
-                   "qwen3.8-27b-512k-q4_k_m", "granite-4.2-30b-512k-q4_k_m")
-               else ("fp16",))
+    default = table[model].get("precisions", ("fp16",))[:1]
     return installer.preflight(model, precisions or default, Path(moirae_root), force)
 
 

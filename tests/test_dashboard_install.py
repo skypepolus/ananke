@@ -154,10 +154,10 @@ printf '%s\\n' '{"event":"done"}'
                   if item["name"] in (
                       "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
                       "granite-4.2-30b-512k-q4_k_m",
-                      "muse-glimmer-1.5-30b",
+                      "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
+                      "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k",
                       "all-MiniLM-L6-v2")}
-        for name in native:
-            self.assertEqual(native[name], python[name])
+        self.assertEqual(native, python)
         completed = subprocess.run([admin, "preflight", "default", "qwen3.8-27b",
                                     "--precision", "q4_k_m", "--json"],
                                    env=environment, capture_output=True, text=True, check=True)
@@ -182,16 +182,18 @@ printf '%s\\n' '{"event":"done"}'
         python = install.preflight(moirae, "qwen3.8-27b-512k-q4_k_m", ["q4_k_m"])
         self.assertEqual(native["disk"], python["disk"])
         self.assertEqual(native["memory"], python["memory"])
-        completed = subprocess.run(
-            [admin, "preflight", "default",
-             "granite-4.2-30b-512k-q4_k_m",
-             "--precision", "q4_k_m", "--json"],
-            env=environment, capture_output=True, text=True, check=True)
-        native = json.loads(completed.stdout)
-        python = install.preflight(
-            moirae, "granite-4.2-30b-512k-q4_k_m", ["q4_k_m"])
-        self.assertEqual(native["disk"]["needed"], python["disk"]["needed"])
-        self.assertEqual(native["memory"], python["memory"])
+        for model, reserve in (("granite-4.2-30b-512k-q4_k_m", 70),
+                               ("granite-4.2-30b-512k-kivi8-g128-q4_k_m", 79)):
+            with self.subTest(model=model):
+                completed = subprocess.run(
+                    [admin, "preflight", "default", model, "--json"],
+                    env=environment, capture_output=True, text=True, check=True)
+                native = json.loads(completed.stdout)
+                python = install.preflight(moirae, model, None)
+                self.assertEqual(native["disk"]["needed"], python["disk"]["needed"])
+                self.assertEqual(native["memory"], python["memory"])
+                self.assertEqual(native["memory"]["runs"]["q4_k_m"]["needed"],
+                                 17717919744 + reserve * 1024 ** 3)
 
     def test_the_state_in_the_middle(self):
         job = install.InstallJob([sys.executable, str(self.stub), self.marker, "hang"])
@@ -375,13 +377,14 @@ class CommandTest(unittest.TestCase):
                 }))
                 catalog = json.loads(subprocess.check_output(
                     [admin, "models", "default", "--json"], env=env))
-                self.assertEqual(next(item["installed"] for item in catalog if item["name"] == name), installed)
-                self.assertEqual(install.find(moirae, name)["installed"], installed)
-                native = json.loads(subprocess.check_output(
-                    [admin, "preflight", "default", name, "--precision", "q4_k", "--json"], env=env))
-                needed = outputs + (installer.DISK_MARGIN if outputs else 0)
-                self.assertEqual(native["disk"]["needed"], needed)
-                self.assertEqual(install.preflight(moirae, name, ["q4_k"])["disk"]["needed"], needed)
+                for profile in (name, "muse-glimmer-1.5-30b-kivi8-g128-q4_k"):
+                    self.assertEqual(next(item["installed"] for item in catalog if item["name"] == profile), installed)
+                    self.assertEqual(install.find(moirae, profile)["installed"], installed)
+                    native = json.loads(subprocess.check_output(
+                        [admin, "preflight", "default", profile, "--precision", "q4_k", "--json"], env=env))
+                    needed = outputs + (installer.DISK_MARGIN if outputs else 0)
+                    self.assertEqual(native["disk"]["needed"], needed)
+                    self.assertEqual(install.preflight(moirae, profile, ["q4_k"])["disk"]["needed"], needed)
 
     def test_the_catalog_says_what_is_installed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -429,9 +432,16 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(
             found["granite-4.2-30b-512k-q4_k_m"]["precisions"],
             ["q4_k_m"])
+        kivi = found["granite-4.2-30b-512k-kivi8-g128-q4_k_m"]
+        self.assertEqual(kivi["installed"], ["q4_k_m"])
+        self.assertEqual(kivi["precisions"], ["q4_k_m"])
+        self.assertFalse(kivi["runtime_available"])
         self.assertEqual(found["muse-glimmer-1.5-30b"]["installed"], ["q4_k"])
         self.assertEqual(found["muse-glimmer-1.5-30b"]["precisions"], ["q4_k"])
         self.assertFalse(found["muse-glimmer-1.5-30b"]["text_assets_only"])
+        packed = found["muse-glimmer-1.5-30b-kivi8-g128-q4_k"]
+        self.assertEqual(packed["installed"], ["q4_k"])
+        self.assertFalse(packed["runtime_available"])
         self.assertGreater(found["qwen3.8-27b"]["sizes"]["download"], 50 * 10 ** 9)
         # A Qwen model offers the embedder of history search until it is installed.
         self.assertEqual([c["name"] for c in found["qwen3.8-27b"]["companions"]], ["all-MiniLM-L6-v2"])
@@ -444,6 +454,54 @@ class CommandTest(unittest.TestCase):
                          + len(install.installer_module().SHARDED_MODELS)
                          + len(install.installer_module().QWEN35_MODELS)
                          + len(install.installer_module().MUSE_MODELS))
+
+    def test_granite_runtime_readiness_is_distinct_from_installed_weights(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            weights = root / "bin/granite-4.2/30b/q4_k_m/qwen_weights_aot.bin"
+            weights.parent.mkdir(parents=True)
+            weights.write_bytes(b"x")
+            kivi = "granite-4.2-30b-512k-kivi8-g128-q4_k_m"
+
+            def entry():
+                return next(item for item in install.catalog(root) if item["name"] == kivi)
+
+            self.assertEqual(entry()["installed"], ["q4_k_m"])
+            self.assertFalse(entry()["runtime_available"])
+            profile = root / "bin/granite-4.2/30b-512k-kivi8-g128"
+            for name in ("granite_session_create", "granite_input_frontend",
+                         "granite_output_frontend", "granite_shutdown"):
+                path = profile / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\n")
+                path.chmod(0o755)
+            backend = profile / "q4_k_m"
+            backend.mkdir(parents=True, exist_ok=True)
+            executable = backend / "granite_backend"
+            executable.write_text("#!/bin/sh\n")
+            executable.chmod(0o755)
+            (backend / "granite_kernels.metallib").write_bytes(b"x")
+            self.assertTrue(entry()["runtime_available"])
+
+    def test_muse_profiles_require_their_own_programs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / "bin/muse-glimmer-1.5-30b-kivi8-g128/q4_k"
+            runtime.mkdir(parents=True)
+            for tool in ("muse_session_create", "muse_input_frontend", "muse_output_frontend",
+                         "muse_shutdown", "muse_glimmer_backend"):
+                (runtime / tool).touch(mode=0o755)
+            packed = "muse-glimmer-1.5-30b-kivi8-g128-q4_k"
+            admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+            env = dict(os.environ, MOIRAE_PATH=str(root), MYTH_OF_ER_HOME=str(root))
+            for ready in (False, True):
+                if ready:
+                    (runtime / "muse_glimmer_kernels.metallib").touch()
+                catalog = json.loads(subprocess.check_output([admin, "models", "default", "--json"], env=env))
+                for entries in (catalog, install.catalog(root)):
+                    found = {item["name"]: item for item in entries}
+                    self.assertEqual(found[packed]["runtime_available"], ready)
+                    self.assertFalse(found["muse-glimmer-1.5-30b"]["runtime_available"])
 
 
 class CliInstallTest(HomeCase):

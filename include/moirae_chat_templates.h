@@ -86,6 +86,18 @@
     "\x1D""<|im_start|>""\x1A" "\x1E""user\n%s""\x1A" "\x1D""<|im_end|>""\x1A" "\x1E""\n""\x1A" \
     "\x1D""<|im_start|>""\x1A" "\x1E""assistant\n""\x1A" "\x03"
 
+/* Gemma 4 canonical template, thinking off and no system turn: BOS,
+ * a user turn closed by <turn|>, then the model turn opening with an
+ * empty thought channel. Turn markers are <|turn> / <turn|>. */
+#define MOIRAE_CHAT_TEMPLATE_GEMMA \
+    "\x02" \
+    "\x1D""<bos>""\x1A" \
+    "\x1D""<|turn>""\x1A" "\x1E""user\n%s""\x1A" \
+    "\x1D""<turn|>" "\x1A" "\x1E""\n""\x1A" \
+    "\x1D""<|turn>""\x1A" "\x1E""model\n""\x1A" \
+    "\x1D""<|channel>""\x1A" "\x1E""thought\n""\x1A" \
+    "\x1D""<channel|>""\x1A" "\x03"
+
 #define MOIRAE_CHAT_TEMPLATE_DEEPSEEK_V2 \
     "\x02" "\x1D""<｜begin▁of▁sentence｜>""\x1A" "\x1E""User: %s\n\n""\x1A" \
     "\x1E""Assistant:""\x1A" "\x03"

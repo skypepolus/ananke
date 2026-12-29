@@ -183,7 +183,7 @@ SHARDED_MODELS = {
         "license": "apache-2.0",
         "converter": ROOT / "gemma4_export/convert_safetensors_aot.py",
         "converter_kind": "gemma4",
-        "output_dir": "bin/gemma-4/31b",
+        "output_dir": "bin/gemma-4-31b",
         "weights_file": "gemma_weights_aot.bin",
         "vocabulary": True,
         "vocabulary_file": "gemma_vocab_aot.bin",

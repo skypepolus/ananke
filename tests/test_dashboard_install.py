@@ -153,6 +153,7 @@ printf '%s\\n' '{"event":"done"}'
         python = {item["name"]: item for item in install.catalog(moirae, moirai)
                   if item["name"] in (
                       "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
+                      "qwen3.8-27b-512k-kivi8-g128-q4_k_m",
                       "granite-4.2-30b-512k-q4_k_m",
                       "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
                       "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k",
@@ -174,14 +175,15 @@ printf '%s\\n' '{"event":"done"}'
             moirae, "muse-glimmer-1.5-30b", ["q4_k"])
         self.assertEqual(native["disk"], python["disk"])
         self.assertEqual(native["memory"], python["memory"])
-        completed = subprocess.run(
-            [admin, "preflight", "default", "qwen3.8-27b-512k-q4_k_m",
-             "--precision", "q4_k_m", "--json"],
-            env=environment, capture_output=True, text=True, check=True)
-        native = json.loads(completed.stdout)
-        python = install.preflight(moirae, "qwen3.8-27b-512k-q4_k_m", ["q4_k_m"])
-        self.assertEqual(native["disk"], python["disk"])
-        self.assertEqual(native["memory"], python["memory"])
+        for model in ("qwen3.8-27b-512k-q4_k_m", "qwen3.8-27b-512k-kivi8-g128-q4_k_m"):
+            with self.subTest(model=model):
+                completed = subprocess.run(
+                    [admin, "preflight", "default", model, "--json"],
+                    env=environment, capture_output=True, text=True, check=True)
+                native = json.loads(completed.stdout)
+                python = install.preflight(moirae, model, None)
+                self.assertEqual(native["disk"], python["disk"])
+                self.assertEqual(native["memory"], python["memory"])
         for model, reserve in (("granite-4.2-30b-512k-q4_k_m", 70),
                                ("granite-4.2-30b-512k-kivi8-g128-q4_k_m", 79)):
             with self.subTest(model=model):
@@ -482,6 +484,30 @@ class CommandTest(unittest.TestCase):
             executable.chmod(0o755)
             (backend / "granite_kernels.metallib").write_bytes(b"x")
             self.assertTrue(entry()["runtime_available"])
+
+    def test_qwen_kivi_requires_its_own_runtime_but_reuses_assets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = "qwen3.8-27b-512k-kivi8-g128-q4_k_m"
+            weights = root / "bin/qwen3.8-27b/q4_k_m/qwen3_5_weights_aot.bin"
+            weights.parent.mkdir(parents=True)
+            weights.touch()
+            runtime = root / "bin/qwen3.8-27b-512k-kivi8-g128/q4_k_m"
+            runtime.mkdir(parents=True)
+            for tool in ("qwen3_5_session_create", "qwen3_5_input_frontend", "qwen3_5_output_frontend",
+                         "qwen3_5_shutdown", "qwen3_5_backend"):
+                (runtime / tool).touch(mode=0o755)
+            admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
+            env = dict(os.environ, MOIRAE_PATH=str(root), MYTH_OF_ER_HOME=str(root))
+            for ready in (False, True):
+                if ready:
+                    (runtime / "qwen3_5_kernels.metallib").touch()
+                native = json.loads(subprocess.check_output([admin, "models", "default", "--json"], env=env))
+                for entries in (native, install.catalog(root)):
+                    entry = next(item for item in entries if item["name"] == model)
+                    self.assertEqual(entry["installed"], ["q4_k_m"])
+                    self.assertEqual(entry["runtime_available"], ready)
+                    self.assertEqual(entry["precisions"], ["q4_k_m"])
 
     def test_muse_profiles_require_their_own_programs(self):
         with tempfile.TemporaryDirectory() as directory:

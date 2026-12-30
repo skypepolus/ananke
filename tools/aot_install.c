@@ -68,6 +68,7 @@ static const char MUSE_CONTROLS_SHA256[] =
 
 static const char *MODEL = "qwen3.8-27b";
 static const char *QWEN_512K_NATIVE_MODEL = "qwen3.8-27b-512k-q4_k_m";
+static const char *QWEN_512K_KIVI_MODEL = "qwen3.8-27b-512k-kivi8-g128-q4_k_m";
 static const char *REPOSITORY = "Qwen/Qwen3.8-27B";
 static const char *REVISION = "37561816e66b5b9153b1b64c10968c18c1e6f4a0";
 static const char *LICENSE_ID = "apache-2.0";
@@ -2336,7 +2337,7 @@ static void usage(FILE *file) {
     fprintf(file,
             "usage: ananke-aot-install qwen3.8-27b [--prefix PATH] [--accept-license apache-2.0]\n"
             "       [--precision fp16|q4_k_m]... [--quantizer PATH] [--force] [--progress-json]\n"
-            "       ananke-aot-install qwen3.8-27b-512k-q4_k_m [--prefix PATH]\n"
+            "       ananke-aot-install qwen3.8-27b-512k-q4_k_m|qwen3.8-27b-512k-kivi8-g128-q4_k_m [--prefix PATH]\n"
             "       --accept-license apache-2.0 [--precision q4_k_m] [--quantizer PATH]\n"
             "       [--force] [--progress-json]\n"
             "       ananke-aot-install granite-4.2-30b-512k-q4_k_m|granite-4.2-30b-512k-kivi8-g128-q4_k_m [--prefix PATH]\n"
@@ -2357,7 +2358,8 @@ int main(int argc, char **argv) {
     char error[2048] = {0};
     int is_granite = argc >= 2 && (!strcmp(argv[1], GRANITE_NATIVE_MODEL) ||
                                    !strcmp(argv[1], GRANITE_KIVI_MODEL));
-    int is_qwen_512k = argc >= 2 && !strcmp(argv[1], QWEN_512K_NATIVE_MODEL);
+    int is_qwen_512k = argc >= 2 && (!strcmp(argv[1], QWEN_512K_NATIVE_MODEL) ||
+                                   !strcmp(argv[1], QWEN_512K_KIVI_MODEL));
     int is_muse = argc >= 2 && (!strcmp(argv[1], MUSE_MODEL) || !strcmp(argv[1], MUSE_KIVI_MODEL));
     for (int i = 2; i < argc; i++)
         if (!strcmp(argv[i], "--progress-json")) progress_json = 1;
@@ -2393,7 +2395,7 @@ int main(int argc, char **argv) {
                 goto fail;
             } else if (is_qwen_512k) {
                 snprintf(error, sizeof error,
-                         "qwen3.8-27b-512k-q4_k_m comes in q4_k_m");
+                         "%s comes in q4_k_m", argv[1]);
                 goto fail;
             } else if (!strcmp(precision, "fp16")) {
                 fp16 = 1;

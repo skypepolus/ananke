@@ -1353,11 +1353,13 @@ static int admin_install(const AdminPaths *paths, const char *model,
         return 1;
     }
     if (strcmp(model, "qwen3.8-27b") && strcmp(model, "qwen3.8-27b-512k-q4_k_m") &&
+        strcmp(model, "qwen3.8-27b-512k-kivi8-g128-q4_k_m") &&
         strcmp(model, "all-MiniLM-L6-v2") &&
         strcmp(model, "granite-4.2-30b-512k-q4_k_m") &&
         strcmp(model, "granite-4.2-30b-512k-kivi8-g128-q4_k_m") &&
         strcmp(model, MUSE_MODEL) && strcmp(model, MUSE_KIVI_MODEL)) {
         admin_error("the native installer supports qwen3.8-27b, qwen3.8-27b-512k-q4_k_m, "
+                    "qwen3.8-27b-512k-kivi8-g128-q4_k_m, "
                     "granite-4.2-30b-512k-q4_k_m, granite-4.2-30b-512k-kivi8-g128-q4_k_m, "
                     MUSE_MODEL ", " MUSE_KIVI_MODEL ", "
                     "and all-MiniLM-L6-v2");
@@ -1497,6 +1499,11 @@ static const AdminModelCatalog ADMIN_MODELS[] = {
      "qwen3.8-27b", "qwen3.8-27b", "qwen35",
      55586107015ULL, 53801746432ULL, 16250716160ULL, 925433856ULL,
      33ULL * 1024ULL * 1024ULL * 1024ULL},
+    {"qwen3.8-27b-512k-kivi8-g128-q4_k_m", "Qwen/Qwen3.8-27B",
+     "37561816e66b5b9153b1b64c10968c18c1e6f4a0", "apache-2.0",
+     "qwen3.8-27b", "qwen3.8-27b", "qwen35",
+     55586107015ULL, 53801746432ULL, 16250716160ULL, 925433856ULL,
+     18ULL * 1024ULL * 1024ULL * 1024ULL},
     {"all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2",
      "1110a243fdf4706b3f48f1d95db1a4f5529b4d41", "apache-2.0",
      "all-MiniLM-L6-v2", "all-MiniLM-L6-v2", "small",
@@ -1520,19 +1527,22 @@ static bool admin_file_exists(const char *path) {
 
 static bool admin_runtime_available(const AdminPaths *paths, const AdminModelCatalog *item) {
     const bool muse = !strcmp(item->kind, "muse");
+    const bool qwen = !strcmp(item->kind, "qwen35");
     const char *profile;
-    if (muse)
+    if (qwen)
+        profile = "qwen3.8-27b-512k-kivi8-g128/q4_k_m";
+    else if (muse)
         profile = !strcmp(item->name, MUSE_KIVI_MODEL) ? MUSE_KIVI_PROFILE "/q4_k" : MUSE_MODEL "/q4_k";
     else
         profile = !strcmp(item->name, "granite-4.2-30b-512k-kivi8-g128-q4_k_m")
             ? "granite-4.2/30b-512k-kivi8-g128" : "granite-4.2/30b-512k";
     const char *files[] = {
-        muse ? "muse_session_create" : "granite_session_create",
-        muse ? "muse_input_frontend" : "granite_input_frontend",
-        muse ? "muse_output_frontend" : "granite_output_frontend",
-        muse ? "muse_shutdown" : "granite_shutdown",
-        muse ? "muse_glimmer_backend" : "q4_k_m/granite_backend",
-        muse ? "muse_glimmer_kernels.metallib" : "q4_k_m/granite_kernels.metallib"
+        qwen ? "qwen3_5_session_create" : muse ? "muse_session_create" : "granite_session_create",
+        qwen ? "qwen3_5_input_frontend" : muse ? "muse_input_frontend" : "granite_input_frontend",
+        qwen ? "qwen3_5_output_frontend" : muse ? "muse_output_frontend" : "granite_output_frontend",
+        qwen ? "qwen3_5_shutdown" : muse ? "muse_shutdown" : "granite_shutdown",
+        qwen ? "qwen3_5_backend" : muse ? "muse_glimmer_backend" : "q4_k_m/granite_backend",
+        qwen ? "qwen3_5_kernels.metallib" : muse ? "muse_glimmer_kernels.metallib" : "q4_k_m/granite_kernels.metallib"
     };
     for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i) {
         char *path = admin_format("%s/bin/%s/%s", paths->moirae, profile, files[i]);
@@ -1579,7 +1589,8 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
     admin_buffer_string(output, "[");
     for (size_t i = 0; i < sizeof ADMIN_MODELS / sizeof ADMIN_MODELS[0]; ++i) {
         const AdminModelCatalog *item = &ADMIN_MODELS[i];
-        bool q4_only = !strcmp(item->name, "qwen3.8-27b-512k-q4_k_m");
+        bool q4_only = !strcmp(item->name, "qwen3.8-27b-512k-q4_k_m") ||
+                       !strcmp(item->name, "qwen3.8-27b-512k-kivi8-g128-q4_k_m");
         bool is_muse = !strcmp(item->kind, "muse");
         const char *weights_name = is_muse ?
             "muse_glimmer_weights_aot.bin" :
@@ -1600,7 +1611,8 @@ static void admin_model_catalog_json(AdminBuffer *output, const AdminPaths *path
         if (i) admin_buffer_string(output, ",");
         admin_buffer_string(output, "{\"name\":");
         admin_json_string(output, item->name);
-        if (is_muse || !strcmp(item->kind, "granite42")) {
+        if (is_muse || !strcmp(item->kind, "granite42") ||
+            !strcmp(item->name, "qwen3.8-27b-512k-kivi8-g128-q4_k_m")) {
             admin_buffer_string(output, ",\"runtime_available\":");
             admin_buffer_string(output,
                 admin_runtime_available(paths, item) ? "true" : "false");
@@ -1772,7 +1784,8 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
     AdminBuffer output = {0}, problems = {0}, warnings = {0};
     if (!strcmp(entry->kind, "qwen35")) {
         bool fp16 = false, q4 = false;
-        bool q4_only = !strcmp(entry->name, "qwen3.8-27b-512k-q4_k_m");
+        bool q4_only = !strcmp(entry->name, "qwen3.8-27b-512k-q4_k_m") ||
+                       !strcmp(entry->name, "qwen3.8-27b-512k-kivi8-g128-q4_k_m");
         if (!precision_count) {
             if (q4_only) q4 = true;
             else fp16 = true;
@@ -1955,7 +1968,8 @@ static int admin_preflight_json(const AdminPaths *paths, const char *model,
         !strcmp(entry->kind, "granite42")) {
         size_t count = precision_count ? precision_count : 1;
         const char *fallback = !strcmp(entry->kind, "granite42") ||
-            !strcmp(entry->name, "qwen3.8-27b-512k-q4_k_m") ?
+            !strcmp(entry->name, "qwen3.8-27b-512k-q4_k_m") ||
+            !strcmp(entry->name, "qwen3.8-27b-512k-kivi8-g128-q4_k_m") ?
             "q4_k_m" : "fp16";
         for (size_t i = 0; i < count; ++i) {
             const char *precision = precision_count ? precisions[i] : fallback;

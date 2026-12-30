@@ -136,13 +136,15 @@ class NativeQwenInstallTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 self.write_asset(path)
             self.write_qwen_metadata(directory)
-            result = self.run_installer(
-                QWEN_512K_MODEL, "--prefix", directory,
-                "--accept-license", "apache-2.0", "--progress-json")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        events = [json.loads(line) for line in result.stdout.splitlines()]
-        self.assertEqual([event["event"] for event in events], ["phase", "done"])
-        self.assertEqual(events[0]["phase"], "finish")
+            for model in (QWEN_512K_MODEL, "qwen3.8-27b-512k-kivi8-g128-q4_k_m"):
+                with self.subTest(model=model):
+                    result = self.run_installer(
+                        model, "--prefix", directory,
+                        "--accept-license", "apache-2.0", "--progress-json")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    events = [json.loads(line) for line in result.stdout.splitlines()]
+                    self.assertEqual([event["event"] for event in events], ["phase", "done"])
+                    self.assertEqual(events[0]["phase"], "finish")
 
     def test_granite_extended_q4_install_is_native_and_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:

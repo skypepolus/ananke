@@ -284,6 +284,10 @@ QWEN35_MODELS = {
     },
 }
 QWEN35_WEIGHTS = "qwen3_5_weights_aot.bin"
+QWEN35_MODELS["qwen3.8-27b-512k-kivi8-g128-q4_k_m"] = dict(
+    QWEN35_MODELS["qwen3.8-27b-512k-q4_k_m"],
+    runtime_family="qwen3.8-27b-512k-kivi8-g128",
+    run_reserve=18 * 1024 ** 3)
 QWEN35_VISION = "qwen3_5_vision_aot.bin"
 QWEN35_VOCAB = "qwen_vocab_aot.bin"
 MUSE_MODEL = "muse-glimmer-1.5-30b"

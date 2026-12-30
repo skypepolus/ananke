@@ -19,6 +19,7 @@ from pathlib import Path
 INSTALLER = Path(__file__).resolve().parents[1] / "aot_install.py"
 NATIVE_MODELS = (
     "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
+    "qwen3.8-27b-512k-kivi8-g128-q4_k_m",
     "granite-4.2-30b-512k-q4_k_m", "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
     "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k", "all-MiniLM-L6-v2",
 )
@@ -113,6 +114,13 @@ def catalog(moirae_root, moirai_root=None):
                                       if (family / p / installer.QWEN35_WEIGHTS).is_file()]
                 entry["quantizer"] = (
                     native_ready or installer.find_quantizer(root) is not None)
+                if "runtime_family" in spec:
+                    runtime = root / "bin" / spec["runtime_family"] / "q4_k_m"
+                    entry["runtime_available"] = (
+                        all((runtime / tool).is_file() and os.access(runtime / tool, os.X_OK)
+                            for tool in ("qwen3_5_session_create", "qwen3_5_input_frontend",
+                                         "qwen3_5_output_frontend", "qwen3_5_shutdown", "qwen3_5_backend"))
+                        and (runtime / "qwen3_5_kernels.metallib").is_file())
             elif kind == "gguf":
                 entry["precisions"] = list(spec["precisions"])
                 entry["sizes"] = dict(spec["sizes"], download=spec["download_bytes"])

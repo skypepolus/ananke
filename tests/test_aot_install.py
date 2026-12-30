@@ -189,6 +189,65 @@ class AotInstallTests(unittest.TestCase):
         self.assertEqual(profile["asset_model"], "granite-4.2-30b")
         self.assertEqual(profile["precisions"], ("q4_k_m",))
 
+    def test_gemma4_sharded_installer_entry_and_dispatch(self):
+        spec = INSTALLER.SHARDED_MODELS["gemma-4-31B-it"]
+        self.assertEqual(spec["revision"],
+                         "842da3794eaa0b77d5f08bae87a17459d91ff475")
+        self.assertEqual(spec["converter_kind"], "gemma4")
+        self.assertEqual(spec["output_dir"], "bin/gemma-4-31b")
+        self.assertEqual(spec["weights_file"], "gemma_weights_aot.bin")
+        self.assertEqual(spec["vocabulary_file"], "gemma_vocab_aot.bin")
+        self.assertEqual(spec["precisions"], ("fp16", "q8_0", "q4_k_m"))
+        self.assertEqual(spec["sizes"]["q4_k_m"], 18688819200)
+
+        with tempfile.TemporaryDirectory() as directory:
+            metadata = {"sha": spec["revision"],
+                        "cardData": {"license": "apache-2.0"}}
+            files = {
+                "model.safetensors.index.json": {"sha256": "index", "size": 20},
+                "shard.safetensors": {"sha256": "s" * 64, "size": 100},
+            }
+            for relative in spec["runtime_files"]:
+                files.setdefault(relative, {"sha256": None, "size": 10})
+            converter = mock.Mock()
+
+            def convert(_source, output, *args, **kwargs):
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(b"aot")
+
+            converter.convert.side_effect = convert
+
+            def download(_url, destination, _expected):
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if destination.name == "model.safetensors.index.json":
+                    destination.write_text(
+                        '{"weight_map":{"tensor":"shard.safetensors"}}')
+                else:
+                    destination.write_bytes(b"metadata")
+
+            def vocab_converter(_source, output):
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(b"vocab")
+                return output.stat().st_size
+
+            with mock.patch.object(INSTALLER, "_hub_manifest",
+                                   return_value=(metadata, files)), \
+                    mock.patch.object(INSTALLER, "_download",
+                                      side_effect=download), \
+                    mock.patch.object(INSTALLER, "_converter",
+                                      return_value=converter), \
+                    mock.patch.object(INSTALLER, "_run_vocab_converter",
+                                      side_effect=vocab_converter), \
+                    mock.patch.object(INSTALLER, "_free_bytes",
+                                      return_value=1 << 40):
+                INSTALLER.install_sharded("gemma-4-31B-it", Path(directory),
+                                          {"apache-2.0"}, precision="q8_0")
+            converter.convert.assert_called_once()
+            self.assertTrue((Path(directory) / "bin" / "gemma-4-31b" / "q8_0"
+                             / "gemma_weights_aot.bin").is_file())
+            self.assertTrue((Path(directory) / "bin" / "gemma-4-31b"
+                             / "gemma_vocab_aot.bin").is_file())
+
     def test_install_requires_exact_license(self):
         with tempfile.TemporaryDirectory() as name:
             with self.assertRaisesRegex(ValueError, "license apache-2.0 not accepted"):

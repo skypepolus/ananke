@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AOT Vocabulary Generator for Qwen 2.5 32B
+AOT Vocabulary Generator
 Converts a Hugging Face tokenizer.json into a 16 KB page-aligned zero-allocation binary.
 """
 
@@ -344,7 +344,8 @@ def compile_vocabulary(tokenizer_data):
     return bytes(out_binary), control_tokens
 
 
-def convert(input_path, output, control_tokens_output=DEFAULT_CONTROL_TOKENS_OUTPUT):
+def convert(input_path, output, control_tokens_output=DEFAULT_CONTROL_TOKENS_OUTPUT,
+            control_tokens_header="qwen_tokens.h"):
     with open(input_path, "r", encoding="utf-8") as source:
         tokenizer_data = json.load(source)
     binary, control_tokens = compile_vocabulary(tokenizer_data)
@@ -352,7 +353,8 @@ def convert(input_path, output, control_tokens_output=DEFAULT_CONTROL_TOKENS_OUT
     with open(output, "wb") as destination:
         destination.write(binary)
     if control_tokens_output is not None:
-        write_control_tokens_source(control_tokens_output, control_tokens)
+        write_control_tokens_source(control_tokens_output, control_tokens,
+                                    header=control_tokens_header)
     return len(binary), control_tokens
 
 
@@ -362,10 +364,13 @@ def main():
     parser.add_argument("--output", required=True, help="Path to output qwen_vocab_aot.bin")
     parser.add_argument("--control-tokens-output", default=DEFAULT_CONTROL_TOKENS_OUTPUT,
                         help="Path to generated qwen_tokens.c")
+    parser.add_argument("--control-tokens-header", default="qwen_tokens.h",
+                        help="Header the generated control-token source includes")
     args = parser.parse_args()
     print(f"Loading {args.input}...")
     try:
-        size, controls = convert(args.input, args.output, args.control_tokens_output)
+        size, controls = convert(args.input, args.output, args.control_tokens_output,
+                                 control_tokens_header=args.control_tokens_header)
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         raise SystemExit(1) from error

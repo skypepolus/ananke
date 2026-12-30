@@ -79,7 +79,7 @@ $(DASHBOARD_CORE): $(DASHBOARD_OBJECTS)
 $(APPROVALS_TUI): tools/dashboard/approvals_tui.c include/ananke_dashboard.h $(DASHBOARD_CORE) | build
 	$(CC) $(CFLAGS) -I../moirai/src $< $(DASHBOARD_CORE) -lncurses -o $@
 
-$(NATIVE_TUI): tools/dashboard/tui.c include/ananke_dashboard.h $(DASHBOARD_CORE) $(ADMIN) $(APPROVALS_TUI) | build
+$(NATIVE_TUI): tools/dashboard/tui.c include/ananke_dashboard.h include/muse_install.h $(DASHBOARD_CORE) $(ADMIN) $(APPROVALS_TUI) | build
 	$(CC) $(CFLAGS) -I../moirai/src $< $(DASHBOARD_CORE) -lncurses -o $@
 
 build/test_dashboard_tui: tests/test_dashboard_tui.c tools/dashboard/tui.c $(DASHBOARD_CORE) $(ADMIN) $(NATIVE_TUI) | build

@@ -36,7 +36,7 @@ The Python-free `ananke-tui` is
 currently a separate view that lists registered sandboxes and routes supported
 operations by name; see
 [`docs/DASHBOARD.md`](docs/DASHBOARD.md) for its exact limits.
-Qwen3.8, its static-YaRN 512K Q4 profile, both Granite 4.2 30B 512K Q4 profiles, Muse Glimmer 1.5, and all-MiniLM-L6-v2 can be
+Qwen3.8, both static-YaRN 512K Q4 cache profiles, both Granite 4.2 30B 512K Q4 profiles, Muse Glimmer 1.5, and all-MiniLM-L6-v2 can be
 installed by `ananke-aot-install` without
 Python. It reads pinned Qwen Safetensors by range, converts text, vision and
 vocabulary AOT files, and packs BF16 matrix tensors directly as Q4_K_M. For MiniLM it
@@ -87,6 +87,10 @@ The native installer exposes the official pinned revision:
   --prefix ~/.moirae --precision q4_k \
   --accept-license apache-2.0
 ```
+
+`muse-glimmer-1.5-30b-kivi8-g128-q4_k` is an alternative installer ID for
+the same assets, manifest and install lock. Its experimental runtime is
+separate; selecting it in the gateway does not require a second download.
 
 This writes `muse_glimmer_weights_aot.bin`, a 200,000-token
 `muse_vocab_aot.bin`, the 2,048-control `muse_tokens.c` detokenizer table,
@@ -177,14 +181,19 @@ The installed Qwen3.8 path needs no Python process:
   --precision q4_k_m --accept-license apache-2.0
 ~/.moirai/bin/ananke-aot-install qwen3.8-27b-512k-q4_k_m --prefix ~/.moirae \
   --precision q4_k_m --accept-license apache-2.0
+~/.moirai/bin/ananke-aot-install qwen3.8-27b-512k-kivi8-g128-q4_k_m --prefix ~/.moirae \
+  --precision q4_k_m --accept-license apache-2.0
 ~/.moirai/bin/ananke-aot-install all-MiniLM-L6-v2 --prefix ~/.moirae \
   --accept-license apache-2.0
 ```
 
-The Qwen 512K profile is an asset alias: if the ordinary Qwen3.8 Q4 weights are
+The Qwen 512K profiles are asset aliases: if the ordinary Qwen3.8 Q4 weights are
 already present, no model download or conversion is repeated. The dashboard
-selects this binary for both Qwen profiles when it is executable. The C
-converter is checked byte-for-byte against the Python converter on both the
+selects this binary for all three Qwen3.8 profiles when it is executable.
+The experimental KIVI profile still needs its own backend, session tools,
+frontends and Metal library under `bin/qwen3.8-27b-512k-kivi8-g128/q4_k_m`;
+the dashboard reports installed shared assets separately from runtime readiness.
+The C converter is checked byte-for-byte against the Python converter on both the
 language model and vision checkpoint. The native Qwen3.8 vocabulary matches
 the Python 3.9 converter (Unicode 13); Python 3.12 uses Unicode 15 tables and
 produces a different tokenizer section. The Qwen manifest records

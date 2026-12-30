@@ -177,6 +177,35 @@ SHARDED_MODELS = {
             "tokenizer_config.json", "special_tokens_map.json", "vocab.json",
         ),
     },
+    "gemma-4-31B-it": {
+        "repo_id": "google/gemma-4-31B-it",
+        "revision": "842da3794eaa0b77d5f08bae87a17459d91ff475",
+        "license": "apache-2.0",
+        "converter": ROOT / "gemma4_export/convert_safetensors_aot.py",
+        "converter_kind": "gemma4",
+        "output_dir": "bin/gemma-4-31b",
+        "weights_file": "gemma_weights_aot.bin",
+        "vocabulary": True,
+        "vocabulary_file": "gemma_vocab_aot.bin",
+        "precisions": ("fp16", "q8_0", "q4_k_m"),
+        "download_bytes": 62546177752,
+        "sizes": {
+            "fp16": 61402939392,
+            "q8_0": 32625426432,
+            "q4_k_m": 18688819200,
+        },
+        # Weights plus a full-context FP16 KV cache (10.4 GiB) and activations;
+        # revisit with the engine's context-cap policy.
+        "run_reserve": {
+            "fp16": 96 * 1024 ** 3,
+            "q8_0": 80 * 1024 ** 3,
+            "q4_k_m": 48 * 1024 ** 3,
+        },
+        "runtime_files": (
+            "README.md", "config.json", "generation_config.json", "chat_template.jinja",
+            "tokenizer.json", "tokenizer_config.json",
+        ),
+    },
     "rwkv7-1.5b-20260805": {
         "repo_id": "RWKV/RWKV7-1.5B-20260805",
         "revision": "bfb3a69a63e6681f729651c357f13ce0c774ea9c",
@@ -255,10 +284,16 @@ QWEN35_MODELS = {
     },
 }
 QWEN35_WEIGHTS = "qwen3_5_weights_aot.bin"
+QWEN35_MODELS["qwen3.8-27b-512k-kivi8-g128-q4_k_m"] = dict(
+    QWEN35_MODELS["qwen3.8-27b-512k-q4_k_m"],
+    runtime_family="qwen3.8-27b-512k-kivi8-g128",
+    run_reserve=18 * 1024 ** 3)
 QWEN35_VISION = "qwen3_5_vision_aot.bin"
 QWEN35_VOCAB = "qwen_vocab_aot.bin"
+MUSE_MODEL = "muse-glimmer-1.5-30b"
+MUSE_KIVI_PROFILE = MUSE_MODEL + "-kivi8-g128"
 MUSE_MODELS = {
-    "muse-glimmer-1.5-30b": {
+    MUSE_MODEL: {
         "repo_id": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
         "revision": "916bf4e6737f6e99751310a7d4c569f21da516aa",
         "license": "apache-2.0",
@@ -290,11 +325,13 @@ MUSE_MODELS = {
             "3db8b81e9a0a00e338a4f7b2c19456f73f6fad1465cd15274594bd4f70ae2bfc",
         "tokenizer_sha256":
             "9911769d730b83c742651fde7c96f0e728f07cf464ba3325277594b6f2ecca71",
-        "family": "muse-glimmer-1.5-30b",
+        "family": MUSE_MODEL,
         "weights_file": "muse_glimmer_weights_aot.bin",
         "runtime_files": (),
     },
 }
+MUSE_MODELS[MUSE_KIVI_PROFILE + "-q4_k"] = dict(
+    MUSE_MODELS[MUSE_MODEL], asset_model=MUSE_MODEL, runtime_family=MUSE_KIVI_PROFILE)
 LICENSE_URLS = {"apache-2.0": "https://www.apache.org/licenses/LICENSE-2.0"}
 
 # Set by --progress-json: a callable that takes one dict per event, in place of the progress bar.
@@ -598,6 +635,10 @@ def install(name, prefix, accepted_licenses):
     print("Installed %s AOT weights and runtime metadata under %s" % (name, prefix))
 
 
+def _vocabulary_file(spec):
+    return spec.get("vocabulary_file", "qwen_vocab_aot.bin")
+
+
 def install_sharded(name, prefix, accepted_licenses, precision="fp16",
                     quantizer=None, force=False):
     spec = SHARDED_MODELS[name]
@@ -613,7 +654,7 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
               prefix / "weights" / (name + "-" + precision + ".aot"))
     asset_model = spec.get("asset_model", name)
     manifest = prefix / "models" / asset_model / "aot-manifest.json"
-    vocabulary = (prefix / spec["output_dir"] / "qwen_vocab_aot.bin"
+    vocabulary = (prefix / spec["output_dir"] / _vocabulary_file(spec)
                   if spec.get("vocabulary") else None)
     if (not force and output.is_file() and manifest.is_file()
             and (vocabulary is None or vocabulary.is_file())):
@@ -715,6 +756,12 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
                 source_dir, conversion_output, 64 * 1024 * 1024,
                 provider=provider, progress=progress,
                 quantizer=quantizer if precision == "q4_k_m" else None)
+        elif kind == "gemma4":
+            converter.PRECISION = precision
+            converter.convert(
+                source_dir, conversion_output, 64 * 1024 * 1024,
+                provider=provider, progress=progress,
+                quantizer=quantizer if precision == "q4_k_m" else None)
         elif kind == "rwkv7":
             converter.convert(
                 source_dir, conversion_output, 64, precision,
@@ -745,7 +792,7 @@ def install_sharded(name, prefix, accepted_licenses, precision="fp16",
         if tokenizer_size != tokenizer_output.stat().st_size:
             raise ValueError("RWKV tokenizer converter reported the wrong size")
     if spec.get("vocabulary"):
-        vocabulary = prefix / spec["output_dir"] / "qwen_vocab_aot.bin"
+        vocabulary = prefix / spec["output_dir"] / _vocabulary_file(spec)
         _stream_convert(
             lambda output, **_: _run_vocab_converter(
                 source_dir / "tokenizer.json", output),
@@ -844,7 +891,7 @@ def dense_sharded_work(spec, model, precisions, prefix, force=False):
     for precision in dict.fromkeys(precisions):
         output = Path(prefix) / spec["output_dir"] / precision / spec["weights_file"]
         files.append(output)
-        vocabulary = Path(prefix) / spec["output_dir"] / "qwen_vocab_aot.bin"
+        vocabulary = Path(prefix) / spec["output_dir"] / _vocabulary_file(spec)
         complete = (output.is_file() and manifest.is_file()
                     and (not spec.get("vocabulary") or vocabulary.is_file()))
         if force or not complete:
@@ -873,9 +920,10 @@ def preflight(model, precisions, prefix, force=False):
         output = family / "q4_k" / spec["weights_file"]
         vocabulary = family / spec["vocabulary_file"]
         vision = family / spec["vision_file"]
-        controls = prefix / "models" / model / spec["controls_file"]
-        tokenizer = prefix / "models" / model / spec["tokenizer_file"]
-        manifest = prefix / "models" / model / "aot-manifest.json"
+        model_dir = prefix / "models" / spec.get("asset_model", model)
+        controls = model_dir / spec["controls_file"]
+        tokenizer = model_dir / spec["tokenizer_file"]
+        manifest = model_dir / "aot-manifest.json"
         pinned_manifest = weight_recorded = (
             vocabulary_recorded) = vision_recorded = False
         if manifest.is_file():
@@ -1029,7 +1077,7 @@ def install_muse(name, prefix, accepted_licenses, precisions=("q4_k",), force=Fa
     output = family / "q4_k" / spec["weights_file"]
     vocabulary = family / spec["vocabulary_file"]
     vision = family / spec["vision_file"]
-    model_dir = prefix / "models" / name
+    model_dir = prefix / "models" / spec.get("asset_model", name)
     controls = model_dir / spec["controls_file"]
     tokenizer = model_dir / spec["tokenizer_file"]
     manifest = model_dir / "aot-manifest.json"
@@ -1402,7 +1450,7 @@ def main(argv=None):
                     spec["repo_id"], spec["license"])).strip().lower()
             if answer in ("y", "yes"):
                 accepted.add(spec["license"])
-    if args.model == "muse-glimmer-1.5-30b":
+    if args.model in (MUSE_MODEL, MUSE_KIVI_PROFILE + "-q4_k"):
         native = native_installer()
         if not native:
             parser.exit(

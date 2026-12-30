@@ -17,6 +17,7 @@
 #define MOIRAE_WIRE_SUB 0x1A
 #define MOIRAE_WIRE_US 0x1F
 #define MOIRAE_WIRE_PROGRESS 0x0E
+#define MOIRAE_WIRE_PREFILL 0x0F
 
 static inline int moirae_wire_ascii_text(uint8_t c) {
     return (c >= 0x07 && c <= 0x0D) || (c >= 0x20 && c <= 0x7E);
@@ -103,6 +104,19 @@ static inline void moirae_wire_text(const uint8_t* s, size_t n, int bare) {
 static inline void moirae_wire_flush(void) {
     for (size_t i = 0; i < moirae_wire_pending_length; i++) moirae_wire_escape(moirae_wire_pending[i]);
     moirae_wire_pending_length = 0;
+}
+
+static inline void moirae_wire_progress(uint32_t current, uint64_t total, int replay, int color) {
+    moirae_wire_flush();
+    if (color) {
+        printf("\r[%s %u/%llu tokens (%.1f%%)]%s", replay ? "replaying" : "prefilling",
+               current, (unsigned long long)total, total ? 100.0 * current / total : 0.0,
+               current == total ? "\n" : "");
+    } else {
+        printf("%c%u/%llu%c", replay ? MOIRAE_WIRE_PROGRESS : MOIRAE_WIRE_PREFILL,
+               current, (unsigned long long)total, MOIRAE_WIRE_SUB);
+    }
+    fflush(stdout);
 }
 
 #endif

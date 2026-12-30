@@ -55,29 +55,31 @@ final class BackendTests: XCTestCase {
         await fulfillment(of: [graniteKiviExpectation], timeout: 5)
         XCTAssertEqual(graniteKiviProcess.executableURL?.path, admin.path)
 
-        let qwen512Expectation = XCTestExpectation(description: "Qwen 512K install finished")
-        let qwen512Process = try backend.install(
-            ["default", "qwen3.8-27b-512k-q4_k_m",
-             "--accept-license", "apache-2.0", "--precision", "q4_k_m"],
-            onState: { _ in },
-            finish: { code, _ in
-                XCTAssertEqual(code, 0)
-                qwen512Expectation.fulfill()
-            })
-        await fulfillment(of: [qwen512Expectation], timeout: 5)
-        XCTAssertEqual(qwen512Process.executableURL?.path, admin.path)
+        for model in ["qwen3.8-27b-512k-q4_k_m", "qwen3.8-27b-512k-kivi8-g128-q4_k_m"] {
+            let qwen512Expectation = XCTestExpectation(description: "\(model) install finished")
+            let qwen512Process = try backend.install(
+                ["default", model, "--accept-license", "apache-2.0", "--precision", "q4_k_m"],
+                onState: { _ in },
+                finish: { code, _ in
+                    XCTAssertEqual(code, 0)
+                    qwen512Expectation.fulfill()
+                })
+            await fulfillment(of: [qwen512Expectation], timeout: 5)
+            XCTAssertEqual(qwen512Process.executableURL?.path, admin.path)
+        }
 
-        let museExpectation = XCTestExpectation(description: "Muse install finished")
-        let museProcess = try backend.install(
-            ["default", "muse-glimmer-1.5-30b",
-             "--accept-license", "apache-2.0", "--precision", "q4_k"],
-            onState: { _ in },
-            finish: { code, _ in
-                XCTAssertEqual(code, 0)
-                museExpectation.fulfill()
-            })
-        await fulfillment(of: [museExpectation], timeout: 5)
-        XCTAssertEqual(museProcess.executableURL?.path, admin.path)
+        for model in ["muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k"] {
+            let museExpectation = XCTestExpectation(description: "\(model) install finished")
+            let museProcess = try backend.install(
+                ["default", model, "--accept-license", "apache-2.0", "--precision", "q4_k"],
+                onState: { _ in },
+                finish: { code, _ in
+                    XCTAssertEqual(code, 0)
+                    museExpectation.fulfill()
+                })
+            await fulfillment(of: [museExpectation], timeout: 5)
+            XCTAssertEqual(museProcess.executableURL?.path, admin.path)
+        }
     }
 
     func testUnsupportedInstallExplainsMissingPythonFallback() throws {

@@ -19,8 +19,9 @@ from pathlib import Path
 INSTALLER = Path(__file__).resolve().parents[1] / "aot_install.py"
 NATIVE_MODELS = (
     "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
+    "qwen3.8-27b-512k-kivi8-g128-q4_k_m",
     "granite-4.2-30b-512k-q4_k_m", "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
-    "muse-glimmer-1.5-30b", "all-MiniLM-L6-v2",
+    "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k", "all-MiniLM-L6-v2",
 )
 PHASE_NAMES = {"metadata": "downloading metadata", "vocabulary": "converting the vocabulary",
                "weights": "streaming FP16 weights", "weights_q4_k": "streaming Q4_K weights",
@@ -113,17 +114,31 @@ def catalog(moirae_root, moirai_root=None):
                                       if (family / p / installer.QWEN35_WEIGHTS).is_file()]
                 entry["quantizer"] = (
                     native_ready or installer.find_quantizer(root) is not None)
+                if "runtime_family" in spec:
+                    runtime = root / "bin" / spec["runtime_family"] / "q4_k_m"
+                    entry["runtime_available"] = (
+                        all((runtime / tool).is_file() and os.access(runtime / tool, os.X_OK)
+                            for tool in ("qwen3_5_session_create", "qwen3_5_input_frontend",
+                                         "qwen3_5_output_frontend", "qwen3_5_shutdown", "qwen3_5_backend"))
+                        and (runtime / "qwen3_5_kernels.metallib").is_file())
             elif kind == "gguf":
                 entry["precisions"] = list(spec["precisions"])
                 entry["sizes"] = dict(spec["sizes"], download=spec["download_bytes"])
                 family = root / "bin" / spec["family"]
-                manifest = root / "models" / name / "aot-manifest.json"
+                runtime = root / "bin" / spec.get("runtime_family", spec["family"]) / "q4_k"
+                entry["runtime_available"] = (
+                    all((runtime / tool).is_file() and os.access(runtime / tool, os.X_OK)
+                        for tool in ("muse_session_create", "muse_input_frontend", "muse_output_frontend",
+                                     "muse_shutdown", "muse_glimmer_backend"))
+                    and (runtime / "muse_glimmer_kernels.metallib").is_file())
+                model_dir = root / "models" / spec.get("asset_model", name)
+                manifest = model_dir / "aot-manifest.json"
                 assets = (
                     family / "q4_k" / spec["weights_file"],
                     family / spec["vision_file"],
                     family / spec["vocabulary_file"],
-                    root / "models" / name / spec["controls_file"],
-                    root / "models" / name / spec["tokenizer_file"],
+                    model_dir / spec["controls_file"],
+                    model_dir / spec["tokenizer_file"],
                     manifest,
                 )
                 if all(path.is_file() for path in assets) and _muse_manifest_current(manifest, spec):

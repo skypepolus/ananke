@@ -121,6 +121,9 @@ class FormatTest(unittest.TestCase):
         self.assertIn("FAIL", tools.format_event(dict(RESULT, ok=False)))
         self.assertEqual(tools.format_event(REASONING),
                          "13:40:03 ~ reasoning [AAAA] Plan it. Then read the file.")
+        self.assertEqual(tools.format_event(dict(
+                             REASONING, purpose="compaction")),
+                         "13:40:03 ~ compaction reasoning [AAAA] Plan it. Then read the file.")
         self.assertTrue(tools.is_tool_event(CALL))
         self.assertTrue(tools.is_tool_event(REASONING))
         compaction = {

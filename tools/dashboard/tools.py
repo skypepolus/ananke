@@ -277,8 +277,9 @@ def format_event(event):
                                           " by " + event["by"] if event.get("by") else "")
     if event.get("type") == "reasoning":
         text = " ".join(str(event.get("text", "")).split())
-        return "%s ~ reasoning [%s] %s" % (
-            clock, str(event.get("conversation", "?"))[-4:], text)
+        label = "compaction reasoning" if event.get("purpose") == "compaction" else "reasoning"
+        return "%s ~ %s [%s] %s" % (
+            clock, label, str(event.get("conversation", "?"))[-4:], text)
     if event.get("type") == "tool_call":
         owner = "client " if event.get("owner") == "client" else ""
         return "%s > %s#%s %s %s" % (clock, owner, number, tool, event.get("arguments", ""))

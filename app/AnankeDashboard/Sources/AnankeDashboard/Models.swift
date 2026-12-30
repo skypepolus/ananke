@@ -247,6 +247,7 @@ struct ToolEvent: Codable, Identifiable, Hashable {
     var result: String?
     var phase: String?
     var mode: String?
+    var purpose: String?
     var part: Int?
     var parts: Int?
     var tokens: Int?
@@ -286,7 +287,8 @@ struct ToolEvent: Codable, Identifiable, Hashable {
             return "\(clock)  \(label)\n\(detail)"
         }
         if type == "reasoning" {
-            let label = suffix.isEmpty ? "reasoning" : "reasoning [\(suffix)]"
+            let kind = purpose == "compaction" ? "compaction reasoning" : "reasoning"
+            let label = suffix.isEmpty ? kind : "\(kind) [\(suffix)]"
             return "\(clock)  \(label)\n\(text ?? "")"
         }
         let number = call ?? 0
@@ -306,7 +308,8 @@ struct ToolEvent: Codable, Identifiable, Hashable {
     var isCompaction: Bool { type == "compaction_progress" }
 
     mutating func append(_ event: ToolEvent) -> Bool {
-        if isReasoning, event.isReasoning, conversation == event.conversation, model == event.model {
+        if isReasoning, event.isReasoning, conversation == event.conversation,
+           model == event.model, purpose == event.purpose {
             text = (text ?? "") + (event.text ?? "")
             sequence = event.sequence
             return true

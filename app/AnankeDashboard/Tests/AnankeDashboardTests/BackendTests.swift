@@ -164,6 +164,20 @@ final class BackendTests: XCTestCase {
         XCTAssertFalse(first.line.contains("reasoning []"))
     }
 
+    func testCompactionReasoningIsLabeledAndKeptSeparateFromTurnReasoning() throws {
+        var compacting = try JSONDecoder().decode(ToolEvent.self, from: Data("""
+        {"type":"reasoning","purpose":"compaction","sequence":7,"time":"2026-12-05T22:50:00-06:00",
+         "conversation":"ABCDEF0123456789","model":"qwen","text":"Check the facts."}
+        """.utf8))
+        let turn = try JSONDecoder().decode(ToolEvent.self, from: Data("""
+        {"type":"reasoning","sequence":8,"time":"2026-12-05T22:50:01-06:00",
+         "conversation":"ABCDEF0123456789","model":"qwen","text":"Answer the user."}
+        """.utf8))
+        XCTAssertFalse(compacting.append(turn))
+        XCTAssertTrue(compacting.line.contains("compaction reasoning [6789]"))
+        XCTAssertTrue(compacting.line.contains("Check the facts."))
+    }
+
     func testClientOwnedToolEventIsLabeled() throws {
         let data = Data("""
         {"type":"tool_call","sequence":8,"time":"2026-12-05T22:50:01-06:00","call":4,

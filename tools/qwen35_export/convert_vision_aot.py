@@ -125,14 +125,15 @@ def convert(input_dir, output, chunk_values=32 * 1024 * 1024, progress=None, pro
     targets = build_targets(dims, checkpoint)
     offset = text.align_offset(text.HEADER_SIZE + len(targets) * text.TENSOR_ENTRY_SIZE)
     for target in targets:
-        target.offset, target.size = offset, text.stored_size(target, "fp16")
+        target.type = text.target_type(target, "fp16", dims.depth)
+        target.offset, target.size = offset, text.stored_size(target, "fp16", dims.depth)
         offset = text.align_offset(offset + target.size)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("wb") as destination:
         destination.write(struct.pack("<4sIIIQQ", b"AOTW", 1, len(targets), 0, offset, 0))
         for target in targets:
             destination.write(struct.pack("<40sIIQQ", target.name.encode("ascii").ljust(40, b"\0"),
-                                          text.stored_type(target, "fp16"), 0, target.offset, target.size))
+                                          target.type, 0, target.offset, target.size))
         position = destination.tell()
         for index, target in enumerate(targets, 1):
             destination.write(b"\0" * (target.offset - position))

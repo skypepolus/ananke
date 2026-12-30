@@ -319,6 +319,8 @@ def target_type(target, precision, layers):
 
 def stored_size(target, precision, layers):
     type_id = target_type(target, precision, layers)
+    if type_id == q8_0.GGML_TYPE_Q8_0:
+        return q8_0.quantized_bytes(target.values)
     return kquant.stored_bytes(type_id, target.values)
 
 

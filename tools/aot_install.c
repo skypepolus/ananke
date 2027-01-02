@@ -2343,7 +2343,7 @@ static void usage(FILE *file) {
             "       ananke-aot-install granite-4.2-30b-512k-q4_k_m|granite-4.2-30b-512k-kivi8-g128-q4_k_m [--prefix PATH]\n"
             "       --accept-license apache-2.0 [--precision q4_k_m] [--quantizer PATH]\n"
             "       [--force] [--progress-json]\n"
-            "       ananke-aot-install " MUSE_MODEL "|" MUSE_KIVI_MODEL " [--prefix PATH]\n"
+            "       ananke-aot-install " MUSE_MODEL "|" MUSE_KIVI_MODEL "|" MUSE_W4A8_MODEL " [--prefix PATH]\n"
             "       --accept-license apache-2.0 [--precision q4_k] [--force] [--progress-json]\n"
             "       ananke-aot-install all-MiniLM-L6-v2 [--prefix PATH] --accept-license apache-2.0 [--force] [--progress-json]\n");
 }
@@ -2360,7 +2360,8 @@ int main(int argc, char **argv) {
                                    !strcmp(argv[1], GRANITE_KIVI_MODEL));
     int is_qwen_512k = argc >= 2 && (!strcmp(argv[1], QWEN_512K_NATIVE_MODEL) ||
                                    !strcmp(argv[1], QWEN_512K_KIVI_MODEL));
-    int is_muse = argc >= 2 && (!strcmp(argv[1], MUSE_MODEL) || !strcmp(argv[1], MUSE_KIVI_MODEL));
+    int is_muse = argc >= 2 && (!strcmp(argv[1], MUSE_MODEL) || !strcmp(argv[1], MUSE_KIVI_MODEL) ||
+                                !strcmp(argv[1], MUSE_W4A8_MODEL));
     for (int i = 2; i < argc; i++)
         if (!strcmp(argv[i], "--progress-json")) progress_json = 1;
     if (argc < 2 || (strcmp(argv[1], MODEL) &&

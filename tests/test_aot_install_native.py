@@ -113,7 +113,8 @@ class NativeQwenInstallTests(unittest.TestCase):
         self.assertEqual(events[0]["phase"], "finish")
 
     def test_muse_is_a_supported_native_model_before_network_access(self):
-        for model in ("muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k"):
+        for model in ("muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k",
+                      "muse-glimmer-1.5-30b-w4a8-q4_k"):
             with self.subTest(model=model), tempfile.TemporaryDirectory() as directory:
                 no_license = self.run_installer(
                     model, "--prefix", directory, "--precision", "q4_k", "--progress-json")

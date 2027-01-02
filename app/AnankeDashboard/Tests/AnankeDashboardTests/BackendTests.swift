@@ -68,7 +68,8 @@ final class BackendTests: XCTestCase {
             XCTAssertEqual(qwen512Process.executableURL?.path, admin.path)
         }
 
-        for model in ["muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k"] {
+        for model in ["muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k",
+                      "muse-glimmer-1.5-30b-w4a8-q4_k"] {
             let museExpectation = XCTestExpectation(description: "\(model) install finished")
             let museProcess = try backend.install(
                 ["default", model, "--accept-license", "apache-2.0", "--precision", "q4_k"],

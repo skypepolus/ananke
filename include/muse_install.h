@@ -9,6 +9,9 @@
 #define MUSE_MODEL "muse-glimmer-1.5-30b"
 #define MUSE_KIVI_PROFILE MUSE_MODEL "-kivi8-g128"
 #define MUSE_KIVI_MODEL MUSE_KIVI_PROFILE "-q4_k"
+/* INT8 activations on the INT4 weights: another runtime on the same assets. */
+#define MUSE_W4A8_PROFILE MUSE_MODEL "-w4a8"
+#define MUSE_W4A8_MODEL MUSE_W4A8_PROFILE "-q4_k"
 
 #define MUSE_OFFICIAL_TEXT_AOT_SIZE UINT64_C(15677014016)
 #define MUSE_OFFICIAL_VISION_AOT_SIZE UINT64_C(3851386880)

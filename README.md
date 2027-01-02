@@ -88,9 +88,12 @@ The native installer exposes the official pinned revision:
   --accept-license apache-2.0
 ```
 
-`muse-glimmer-1.5-30b-kivi8-g128-q4_k` is an alternative installer ID for
-the same assets, manifest and install lock. Its experimental runtime is
-separate; selecting it in the gateway does not require a second download.
+`muse-glimmer-1.5-30b-kivi8-g128-q4_k` and `muse-glimmer-1.5-30b-w4a8-q4_k`
+are alternative installer IDs for the same assets, manifest and install lock.
+Each has a separate runtime: experimental global KIVI-8, and INT8 activations
+on the INT4 weights, which is how Meta's engine multiplies them (faster
+prompts, further from the reference). Selecting either in the gateway does
+not require a second download.
 
 This writes `muse_glimmer_weights_aot.bin`, a 200,000-token
 `muse_vocab_aot.bin`, the 2,048-control `muse_tokens.c` detokenizer table,

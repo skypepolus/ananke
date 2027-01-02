@@ -157,6 +157,7 @@ printf '%s\\n' '{"event":"done"}'
                       "granite-4.2-30b-512k-q4_k_m",
                       "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
                       "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k",
+                      "muse-glimmer-1.5-30b-w4a8-q4_k",
                       "all-MiniLM-L6-v2")}
         self.assertEqual(native, python)
         completed = subprocess.run([admin, "preflight", "default", "qwen3.8-27b",
@@ -379,7 +380,7 @@ class CommandTest(unittest.TestCase):
                 }))
                 catalog = json.loads(subprocess.check_output(
                     [admin, "models", "default", "--json"], env=env))
-                for profile in (name, "muse-glimmer-1.5-30b-kivi8-g128-q4_k"):
+                for profile in (name, "muse-glimmer-1.5-30b-kivi8-g128-q4_k", "muse-glimmer-1.5-30b-w4a8-q4_k"):
                     self.assertEqual(next(item["installed"] for item in catalog if item["name"] == profile), installed)
                     self.assertEqual(install.find(moirae, profile)["installed"], installed)
                     native = json.loads(subprocess.check_output(
@@ -441,9 +442,9 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(found["muse-glimmer-1.5-30b"]["installed"], ["q4_k"])
         self.assertEqual(found["muse-glimmer-1.5-30b"]["precisions"], ["q4_k"])
         self.assertFalse(found["muse-glimmer-1.5-30b"]["text_assets_only"])
-        packed = found["muse-glimmer-1.5-30b-kivi8-g128-q4_k"]
-        self.assertEqual(packed["installed"], ["q4_k"])
-        self.assertFalse(packed["runtime_available"])
+        for profile in ("muse-glimmer-1.5-30b-kivi8-g128-q4_k", "muse-glimmer-1.5-30b-w4a8-q4_k"):
+            self.assertEqual(found[profile]["installed"], ["q4_k"])
+            self.assertFalse(found[profile]["runtime_available"])
         self.assertGreater(found["qwen3.8-27b"]["sizes"]["download"], 50 * 10 ** 9)
         # A Qwen model offers the embedder of history search until it is installed.
         self.assertEqual([c["name"] for c in found["qwen3.8-27b"]["companions"]], ["all-MiniLM-L6-v2"])
@@ -512,22 +513,28 @@ class CommandTest(unittest.TestCase):
     def test_muse_profiles_require_their_own_programs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            runtime = root / "bin/muse-glimmer-1.5-30b-kivi8-g128/q4_k"
-            runtime.mkdir(parents=True)
-            for tool in ("muse_session_create", "muse_input_frontend", "muse_output_frontend",
-                         "muse_shutdown", "muse_glimmer_backend"):
-                (runtime / tool).touch(mode=0o755)
-            packed = "muse-glimmer-1.5-30b-kivi8-g128-q4_k"
             admin = Path(__file__).resolve().parents[1] / "build" / "ananke-admin"
             env = dict(os.environ, MOIRAE_PATH=str(root), MYTH_OF_ER_HOME=str(root))
-            for ready in (False, True):
-                if ready:
-                    (runtime / "muse_glimmer_kernels.metallib").touch()
-                catalog = json.loads(subprocess.check_output([admin, "models", "default", "--json"], env=env))
-                for entries in (catalog, install.catalog(root)):
-                    found = {item["name"]: item for item in entries}
-                    self.assertEqual(found[packed]["runtime_available"], ready)
-                    self.assertFalse(found["muse-glimmer-1.5-30b"]["runtime_available"])
+            profiles = ("muse-glimmer-1.5-30b-kivi8-g128", "muse-glimmer-1.5-30b-w4a8")
+            for index, profile in enumerate(profiles):
+                runtime = root / "bin" / profile / "q4_k"
+                runtime.mkdir(parents=True)
+                for tool in ("muse_session_create", "muse_input_frontend", "muse_output_frontend",
+                             "muse_shutdown", "muse_glimmer_backend"):
+                    (runtime / tool).touch(mode=0o755)
+                for ready in (False, True):
+                    if ready:
+                        (runtime / "muse_glimmer_kernels.metallib").touch()
+                    catalog = json.loads(subprocess.check_output([admin, "models", "default", "--json"], env=env))
+                    for entries in (catalog, install.catalog(root)):
+                        found = {item["name"]: item for item in entries}
+                        self.assertEqual(found[profile + "-q4_k"]["runtime_available"], ready)
+                        self.assertFalse(found["muse-glimmer-1.5-30b"]["runtime_available"])
+                        # A profile's programs make no other profile runnable.
+                        for earlier in profiles[:index]:
+                            self.assertTrue(found[earlier + "-q4_k"]["runtime_available"])
+                        for later in profiles[index + 1:]:
+                            self.assertFalse(found[later + "-q4_k"]["runtime_available"])
 
 
 class CliInstallTest(HomeCase):

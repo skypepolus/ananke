@@ -21,7 +21,8 @@ NATIVE_MODELS = (
     "qwen3.8-27b", "qwen3.8-27b-512k-q4_k_m",
     "qwen3.8-27b-512k-kivi8-g128-q4_k_m",
     "granite-4.2-30b-512k-q4_k_m", "granite-4.2-30b-512k-kivi8-g128-q4_k_m",
-    "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k", "all-MiniLM-L6-v2",
+    "muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-kivi8-g128-q4_k", "muse-glimmer-1.5-30b-w4a8-q4_k",
+    "all-MiniLM-L6-v2",
 )
 PHASE_NAMES = {"metadata": "downloading metadata", "vocabulary": "converting the vocabulary",
                "weights": "streaming FP16 weights", "weights_q4_k": "streaming Q4_K weights",

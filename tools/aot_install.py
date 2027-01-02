@@ -292,6 +292,7 @@ QWEN35_VISION = "qwen3_5_vision_aot.bin"
 QWEN35_VOCAB = "qwen_vocab_aot.bin"
 MUSE_MODEL = "muse-glimmer-1.5-30b"
 MUSE_KIVI_PROFILE = MUSE_MODEL + "-kivi8-g128"
+MUSE_W4A8_PROFILE = MUSE_MODEL + "-w4a8"
 MUSE_MODELS = {
     MUSE_MODEL: {
         "repo_id": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
@@ -332,6 +333,9 @@ MUSE_MODELS = {
 }
 MUSE_MODELS[MUSE_KIVI_PROFILE + "-q4_k"] = dict(
     MUSE_MODELS[MUSE_MODEL], asset_model=MUSE_MODEL, runtime_family=MUSE_KIVI_PROFILE)
+# INT8 activations on the INT4 weights: another runtime on the same assets.
+MUSE_MODELS[MUSE_W4A8_PROFILE + "-q4_k"] = dict(
+    MUSE_MODELS[MUSE_MODEL], asset_model=MUSE_MODEL, runtime_family=MUSE_W4A8_PROFILE)
 LICENSE_URLS = {"apache-2.0": "https://www.apache.org/licenses/LICENSE-2.0"}
 
 # Set by --progress-json: a callable that takes one dict per event, in place of the progress bar.
@@ -1450,7 +1454,7 @@ def main(argv=None):
                     spec["repo_id"], spec["license"])).strip().lower()
             if answer in ("y", "yes"):
                 accepted.add(spec["license"])
-    if args.model in (MUSE_MODEL, MUSE_KIVI_PROFILE + "-q4_k"):
+    if args.model in (MUSE_MODEL, MUSE_KIVI_PROFILE + "-q4_k", MUSE_W4A8_PROFILE + "-q4_k"):
         native = native_installer()
         if not native:
             parser.exit(

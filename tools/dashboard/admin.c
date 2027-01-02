@@ -1357,11 +1357,11 @@ static int admin_install(const AdminPaths *paths, const char *model,
         strcmp(model, "all-MiniLM-L6-v2") &&
         strcmp(model, "granite-4.2-30b-512k-q4_k_m") &&
         strcmp(model, "granite-4.2-30b-512k-kivi8-g128-q4_k_m") &&
-        strcmp(model, MUSE_MODEL) && strcmp(model, MUSE_KIVI_MODEL)) {
+        strcmp(model, MUSE_MODEL) && strcmp(model, MUSE_KIVI_MODEL) && strcmp(model, MUSE_W4A8_MODEL)) {
         admin_error("the native installer supports qwen3.8-27b, qwen3.8-27b-512k-q4_k_m, "
                     "qwen3.8-27b-512k-kivi8-g128-q4_k_m, "
                     "granite-4.2-30b-512k-q4_k_m, granite-4.2-30b-512k-kivi8-g128-q4_k_m, "
-                    MUSE_MODEL ", " MUSE_KIVI_MODEL ", "
+                    MUSE_MODEL ", " MUSE_KIVI_MODEL ", " MUSE_W4A8_MODEL ", "
                     "and all-MiniLM-L6-v2");
         free(installer);
         return 2;
@@ -1512,6 +1512,7 @@ static const AdminModelCatalog ADMIN_MODELS[] = {
     GRANITE_30B_PROFILE("granite-4.2-30b-512k-kivi8-g128-q4_k_m", 79),
     MUSE_PROFILE(MUSE_MODEL, 19),
     MUSE_PROFILE(MUSE_KIVI_MODEL, 13),
+    MUSE_PROFILE(MUSE_W4A8_MODEL, 19),
 };
 
 static const AdminModelCatalog *admin_catalog_entry(const char *name) {
@@ -1532,7 +1533,8 @@ static bool admin_runtime_available(const AdminPaths *paths, const AdminModelCat
     if (qwen)
         profile = "qwen3.8-27b-512k-kivi8-g128/q4_k_m";
     else if (muse)
-        profile = !strcmp(item->name, MUSE_KIVI_MODEL) ? MUSE_KIVI_PROFILE "/q4_k" : MUSE_MODEL "/q4_k";
+        profile = !strcmp(item->name, MUSE_KIVI_MODEL) ? MUSE_KIVI_PROFILE "/q4_k" :
+                  !strcmp(item->name, MUSE_W4A8_MODEL) ? MUSE_W4A8_PROFILE "/q4_k" : MUSE_MODEL "/q4_k";
     else
         profile = !strcmp(item->name, "granite-4.2-30b-512k-kivi8-g128-q4_k_m")
             ? "granite-4.2/30b-512k-kivi8-g128" : "granite-4.2/30b-512k";
